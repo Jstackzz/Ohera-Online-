@@ -1,0 +1,51 @@
+From 6ad19bacd66bec03a823a1c96ae64df17f96af89 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 11:10:42 -0500
+Subject: [PATCH 25/81] OPFG: the wider view: what goes from side to side of
+ the console's screen goes from side to side of it
+
+a draw at one depth w/ every vertex at or past a side of the console's view (not only 1 % past it) is not
+squeezed: one of the two black bands of One Piece's READY reaches 0.3 % past one side and ended 13 units
+short of the wider view's
+---
+ crates/zakuro-gpu/src/raster.rs | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 8dddc9a..7c760e9 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -677,11 +677,12 @@ pub fn set_top_view(width: f32) {
+     TOP_VIEW.store(width.max(400.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+ }
+ 
+-/// a draw at one depth, facing the viewer (a fade, a flash, a dimming: One Piece's fade is a quad before the
+-/// camera, 5 % wider than the screen) w/ every vertex past the console's view and some past each side covers the
+-/// screen: it keeps its place, to cover the wider view as well, as far as it is wide enough for it
++/// a draw at one depth, facing the viewer (a fade, a flash, a dimming, a band across the screen: One Piece's fade
++/// is a quad before the camera, 5 % wider than the screen, and one of READY's two black bands reaches 0.3 % past
++/// one side) w/ every vertex at or past a side of the console's view and some at each side goes from side to
++/// side: it is not squeezed, so it goes from side to side of the wider view as well
+ fn covers(vertices: &[Vertex]) -> bool {
+-    const PAST: f32 = 1.01;
++    const PAST: f32 = 0.999;
+     let Some(first) = vertices.first() else { return false };
+     let (z, w) = (first.clip[2], first.clip[3]);
+     let near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * b.abs().max(1.0);
+@@ -714,8 +715,11 @@ mod top_view_tests {
+         assert!(covers(&[at(210.20378, 199.9999), at(210.20378, 199.9999), at(-210.20378, 199.9999), at(-210.20378, 199.9999)]));
+         // the same w/o a camera
+         assert!(covers(&[at(-1.05, 1.0), at(-1.05, 1.0), at(1.05, 1.0), at(1.05, 1.0)]));
+-        // a layout's background, as wide as the screen: it stays w/ the layout
+-        assert!(!covers(&[at(-1.0, 1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, 1.0)]));
++        // READY's band: just past one side, well past the other. and what is exactly as wide as the screen
++        assert!(covers(&[at(200.56, 199.9999), at(200.56, 199.9999), at(-234.73, 199.9999), at(-234.73, 199.9999)]));
++        assert!(covers(&[at(-1.0, 1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, 1.0)]));
++        // the game's life bar: past one side, and it ends in the picture
++        assert!(!covers(&[at(200.57, 199.9999), at(200.57, 199.9999), at(-68.3, 199.9999), at(-68.3, 199.9999)]));
+         // a sprite off one side, a sprite that crosses a side
+         assert!(!covers(&[at(1.02, 1.0), at(1.02, 1.0), at(1.2, 1.0), at(1.2, 1.0)]));
+         assert!(!covers(&[at(-1.2, 1.0), at(-1.2, 1.0), at(-0.9, 1.0), at(-0.9, 1.0)]));
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,104 @@
+From 96b0792c42bd81bbed0bc7f6f7e4407fad07e49f Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 17:34:13 -0500
+Subject: [PATCH 55/81] rollback: OPFG_TEST_POKE writes words before a frame of
+ the fight
+
+A test's change at a session frame, every time the frame runs (as OPFG_TEST_DESYNC), so a frame run
+again writes it again and both sides write it into the same frame: ZAKURO_POKE counts console frames,
+which fall on different fight frames on the two sides. Used for a draw by a double knock-out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit c73afbf6f7a02c50bbf633f07acf5beb1c978a7d)
+---
+ crates/zakuro-core/src/rollback/net.rs | 32 ++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 06169db..08b7e5b 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -36,6 +36,8 @@
+ //!   OPFG_TEST_ROLE=own|same           each console w/ its own role (the default) or both as side 0
+ //!   OPFG_TEST_BUILD=text              another build id in the greeting (to see a refusal)
+ //!   OPFG_TEST_DESYNC=frame            flips a bit of the fight's random state b4 that frame (to see a desync)
++//!   OPFG_TEST_POKE=frame:addr:value;...  writes a word b4 that frame of the fight, every time it runs (addr a chain
++//!                                     `a>b>c`: a, then the word there + b, ...; both sides the same: a draw by a double KO)
+ //!   OPFG_SIM=regions                  what the state hash covers (see regions.rs); w/o it the lib's own list in a session
+ //!                                     started w/ session_start, all writable memory in the others
+ //!   OPFG_TEST_LOG=file                each match (`m number seeds`), the confirmed words (`w`), the final state hashes
+@@ -803,6 +805,8 @@ pub(crate) struct Net {
+     after: Option<Vec<Choice>>,
+     /// a bit of the random state is flipped b4 this frame (a test)
+     desync_at: Option<u32>,
++    /// words written b4 a frame of the fight (a test)
++    pokes: Vec<(u32, Vec<u64>, u32)>,
+     end: Option<End>,
+     /// ticks left of telling the other side
+     farewell: u32,
+@@ -890,6 +894,23 @@ impl Judged {
+ /// the game's pointer to the object manager, 0 between two fights
+ const OBJMGR: u32 = 0x0052_419C;
+ 
++/// OPFG_TEST_POKE: `frame:addr:value;...`, addr `a>b>c`
++fn pokes_from_env() -> Vec<(u32, Vec<u64>, u32)> {
++    var("OPFG_TEST_POKE")
++        .map(|spec| {
++            spec.split(';')
++                .filter_map(|poke| {
++                    let mut parts = poke.split(':');
++                    let frame = number(parts.next()?)? as u32;
++                    let chain = numbers(parts.next()?, '>')?;
++                    let value = number(parts.next()?)? as u32;
++                    (!chain.is_empty()).then_some((frame, chain, value))
++                })
++                .collect()
++        })
++        .unwrap_or_default()
++}
++
+ fn number(text: &str) -> Option<u64> {
+     let text = text.trim();
+     match text.strip_prefix("0x") {
+@@ -1057,6 +1078,7 @@ struct Console<'a> {
+     parts: &'a mut Parts,
+     sound: &'a mut Sound,
+     desync_at: Option<u32>,
++    pokes: &'a [(u32, Vec<u64>, u32)],
+     /// OPFG_TEST_SHOW=skip: every frame run again skips the game's drawing, as b4 the black pictures were found
+     skip_all: bool,
+ }
+@@ -1107,6 +1129,14 @@ impl Game for Console<'_> {
+             // something else does so every time
+             self.flip();
+         }
++        for (_, chain, value) in self.pokes.iter().filter(|(at, ..)| *at == frame) {
++            // as the desync's fault: every run of the frame, so a frame run again writes it again
++            let mut addr = chain[0] as u32;
++            for step in &chain[1..] {
++                addr = self.system.memory.peek32(addr).wrapping_add(*step as u32);
++            }
++            self.system.memory.write_bytes(addr, &value.to_le_bytes());
++        }
+         let (results, exits) = (self.link.results, self.link.exits);
+         // the fight gets its input from the words alone: the same console on both sides, whatever each player holds
+         self.system.set_input(InputState::default());
+@@ -1217,6 +1247,7 @@ impl Net {
+             asked: None,
+             after: after_from_env(),
+             desync_at: var("OPFG_TEST_DESYNC").and_then(|frame| number(&frame)).map(|frame| frame as u32),
++            pokes: pokes_from_env(),
+             end: None,
+             farewell: 0,
+         }
+@@ -1727,6 +1758,7 @@ impl Net {
+             parts: &mut self.parts,
+             sound: &mut self.sound,
+             desync_at: self.desync_at,
++            pokes: &self.pokes,
+             skip_all: var("OPFG_TEST_SHOW").as_deref() == Some("skip"),
+         };
+         let tick = live.peer.tick(&mut console, &mut live.link, word, now);
+-- 
+2.55.0.windows.2
+

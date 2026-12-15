@@ -1,0 +1,175 @@
+From 25f960869be101566956fbf53b12a55f0e6aff51 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 21:35:35 -0500
+Subject: [PATCH 11/81] OPFG: a team outside the game's own rule is refused
+ when the picks meet; the judge's word in the log
+
+A team is three columns, each one fighter or two assists; the check runs on
+both sides when both greetings are in, before any frame. The log notes what
+the fight's judge and the fighters' life said in the fight's last frame.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/net.rs | 102 +++++++++++++++++++++++++
+ 1 file changed, 102 insertions(+)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index f2beffa..99f7dff 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -61,6 +61,10 @@ const FAREWELL: u32 = 120;
+ const CHOICE: u64 = 90;
+ /// no fighter, no assist
+ const NOBODY: u16 = 0xFFFF;
++/// the ids of this game's fighters, of its assists, and of the other game's fighters as guests
++const FIGHTERS: std::ops::Range<u16> = 500..523;
++const ASSISTS: std::ops::Range<u16> = 523..625;
++const GUESTS: std::ops::Range<u16> = 200..300;
+ 
+ /// a team as the game's own network header carries it: ids of 500 and up are this game's fighters and assists,
+ /// 200 + n is fighter n of the other game, 0xFFFF is an empty place
+@@ -89,6 +93,42 @@ impl Team {
+         Some(team)
+     }
+ 
++    /// the game's own rule for a team (its character select keeps it; nothing in the fight does, and a fight w/ a
++    /// team outside it does not load): three columns, each one fighter or two assists
++    pub fn check(&self) -> Result<(), String> {
++        let count = |ids: &[u16]| -> Result<usize, String> {
++            let count = ids.iter().take_while(|&&id| id != NOBODY).count();
++            match ids[count..].iter().all(|&id| id == NOBODY) {
++                true => Ok(count),
++                false => Err("an empty place before a taken one".into()),
++            }
++        };
++        let (fighters, assists) = (count(&self.fighters)?, count(&self.assists)?);
++        if fighters == 0 {
++            return Err("no fighter".into());
++        }
++        if let Some(id) = self.fighters[..fighters].iter().find(|&&id| !(FIGHTERS.contains(&id) || GUESTS.contains(&id))) {
++            return Err(format!("{id} is not a fighter"));
++        }
++        if let Some(id) = self.assists[..assists].iter().find(|&&id| !ASSISTS.contains(&id)) {
++            return Err(format!("{id} is not an assist"));
++        }
++        let all: Vec<u16> = self.fighters[..fighters].iter().chain(&self.assists[..assists]).copied().collect();
++        if let Some(id) = all.iter().enumerate().find_map(|(at, id)| all[..at].contains(id).then_some(id)) {
++            return Err(format!("{id} is picked twice"));
++        }
++        let room = (3 - fighters) * 2;
++        if assists > room {
++            return Err(format!(
++                "{fighters} fighter{} leave{} room for {room} assist{}, {assists} picked (a team is three columns, each one fighter or two assists)",
++                if fighters == 1 { "" } else { "s" },
++                if fighters == 1 { "s" } else { "" },
++                if room == 1 { "" } else { "s" },
++            ));
++        }
++        Ok(())
++    }
++
+     fn bytes(&self) -> Vec<u8> {
+         let mut out = Vec::with_capacity(Team::BYTES);
+         self.fighters.iter().for_each(|id| out.extend_from_slice(&id.to_le_bytes()));
+@@ -342,8 +382,53 @@ pub(crate) struct Net {
+ struct Marks {
+     result: Option<(u32, u32)>,
+     exit: Option<u32>,
++    /// the fight as its last frame left it, for the log
++    judged: Option<Judged>,
++}
++
++/// what the fight's judge and the fighters' life say, read after a frame while the object manager is there
++#[derive(Clone, Copy)]
++struct Judged {
++    /// objmgr+0x56DC8: 0xFFFFFFFF during the fight, then the winning side, another number a draw
++    winner: u32,
++    /// objmgr+0x56DF8: the local team kept half its life (the role's team, so not the same on both consoles)
++    half: u32,
++    /// life and full life of the three fighters of each team
++    life: [[(u32, u32); 3]; 2],
++}
++
++impl Judged {
++    fn read(system: &mut System) -> Option<Judged> {
++        let objmgr = system.memory.peek32(OBJMGR);
++        let chars = if objmgr == 0 { 0 } else { system.memory.peek32(objmgr + 0x56D8C) };
++        if chars == 0 {
++            return None;
++        }
++        let mut life = [[(0, 0); 3]; 2];
++        for (team, row) in life.iter_mut().enumerate() {
++            for (slot, cell) in row.iter_mut().enumerate() {
++                let at = chars + (team as u32 * 5 + slot as u32) * 0xF3E0;
++                *cell = (system.memory.peek32(at + 0x904), system.memory.peek32(at + 0x908));
++            }
++        }
++        Some(Judged { winner: system.memory.peek32(objmgr + 0x56DC8), half: system.memory.peek32(objmgr + 0x56DF8), life })
++    }
++
++    fn line(&self) -> String {
++        let team = |row: &[(u32, u32); 3]| row.iter().map(|(life, full)| format!("{life:x}/{full:x}")).collect::<Vec<_>>().join(" ");
++        format!(
++            "the fight's last frame: winner word {:x}, the local team kept half its life: {}, life team 0: {}, team 1: {}",
++            self.winner,
++            self.half,
++            team(&self.life[0]),
++            team(&self.life[1])
++        )
++    }
+ }
+ 
++/// the game's pointer to the object manager, 0 between two fights
++const OBJMGR: u32 = 0x0052_419C;
++
+ fn number(text: &str) -> Option<u64> {
+     let text = text.trim();
+     match text.strip_prefix("0x") {
+@@ -489,6 +574,11 @@ impl Game for Console<'_> {
+         } else if self.marks.result.is_some_and(|(at, _)| at == frame) {
+             self.marks.result = None;
+         }
++        if self.marks.result.is_none() {
++            if let Some(judged) = Judged::read(self.system) {
++                self.marks.judged = Some(judged);
++            }
++        }
+         if self.link.exits != exits {
+             self.marks.exit = Some(frame);
+         } else if self.marks.exit == Some(frame) {
+@@ -758,6 +848,10 @@ impl Net {
+         let host = if self.side == 0 { mine } else { theirs };
+         let mut teams = [mine.team; 2];
+         teams[1 - self.side] = theirs.team;
++        for (side, team) in teams.iter().enumerate() {
++            // the same words on both sides
++            team.check().map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))?;
++        }
+         self.fight = Fight { teams: Some(teams), stage: host.stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
+         self.write(format!("# agreed: {:?}", self.fight));
+         Ok(())
+@@ -924,6 +1018,11 @@ impl Net {
+                 let outcome = system.run_frame_synced();
+                 if link.results != results {
+                     self.write(format!("# the result screen comes up w/ frame {}, winner {}", self.frame - 1, link.winner));
++                    if let Some(judged) = self.marks.judged.take() {
++                        self.write(format!("# {}", judged.line()));
++                    }
++                } else if let Some(judged) = Judged::read(system) {
++                    self.marks.judged = Some(judged);
+                 }
+                 outcome
+             }
+@@ -1017,6 +1116,9 @@ impl Net {
+                 self.over = Some(self.ticks);
+                 self.winner = (winner < 2).then_some(winner as u8);
+                 self.write(format!("# match {} is over w/ frame {end}, at tick {}, winner {:?}", self.matches, self.ticks, self.winner));
++                if let Some(judged) = self.marks.judged {
++                    self.write(format!("# {}", judged.line()));
++                }
+             }
+             return;
+         };
+-- 
+2.55.0.windows.2
+

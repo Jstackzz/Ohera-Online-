@@ -1,0 +1,28 @@
+Ohera Online: licences of what is in its sources and in its player package
+
+Ohera Online is not affiliated with, or endorsed by, the rights holders of One Piece: Great Pirate Colosseum or of Dragon Ball Z: Extreme Butoden. Nothing of those games is in these sources or in the package: a player makes the game on their own PC from their own dumps.
+
+The texts are in the licenses folder. This file is made by tools\publish\licenses.py.
+
+- Ohera Online (launcher, server, tools, text, patches, overrides)
+    MIT; text: Ohera Online.txt; in: sources, package
+- Zakuro (the 3DS runtime; our patches are applied to it)
+    MIT; text: Zakuro.txt; in: package (app\)
+- 3dsrecomp (the recompiler)
+    MIT as its Cargo.toml says; no text in its repository; text: 3dsrecomp.txt; in: package (app\)
+- 269 Rust crates in the programs above
+    MIT, Apache-2.0, BSL-1.0, OFL-1.1, Ubuntu-font-1.0 and others; text: Rust crates.txt; in: package (app\)
+- Qt 6.12 (the launcher's windows)
+    LGPL-3.0 (Qt's DLLs, unchanged, replaceable); text: Qt.txt, LGPL-3.0.txt, GPL-3.0.txt; in: package
+- SDL 3.4 (controllers, linked into the launcher)
+    zlib; text: SDL3.txt; in: package
+- LLVM: clang, lld-link, llvm-ar and clang's headers
+    Apache-2.0 with LLVM Exceptions; text: LLVM.txt; in: package (toolchain\)
+- Python (a trimmed copy runs the build scripts)
+    PSF License; text: Python.txt; in: package (python\)
+- Microsoft Visual C++ runtime DLLs
+    Microsoft's redistributable terms (not shown, see below); text: Microsoft C++ runtime.txt; in: package
+
+What this file cannot show:
+- The Microsoft Visual C++ runtime DLLs (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_1.dll): they are Microsoft's 'distributable code' and the terms are Microsoft's, not on the PC that made this package (the Redist.txt of Visual Studio only points to https://aka.ms/vs/18/redistribution). Read them there, and the Visual Studio licence at https://visualstudio.microsoft.com/license-terms/, before you rely on the package carrying these files.
+- 3dsrecomp: its Cargo.toml says `license = "MIT"` and its repository has no licence file and names no copyright holder. The MIT text is given with the holder line left as 'the 3dsrecomp authors (not named in the source)'. The author should add a LICENSE file; until then this is what its own metadata says, not more.

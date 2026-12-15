@@ -1,0 +1,25 @@
+# game files and everything made from them: never in the repository
+/game/
+*.3ds
+*.cci
+*.cia
+*.cxi
+*.pac
+*.hip
+*.awb
+*.acb
+*.bch
+*.moflex
+code.bin
+exheader.bin
+# toolchains, builds, per-session scratch
+/external/
+/build/
+/dist/
+/work/
+target/
+out/
+__pycache__/
+*.log
+*.rep
+*.gpr

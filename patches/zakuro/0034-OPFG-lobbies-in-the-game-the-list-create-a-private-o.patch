@@ -1,0 +1,1251 @@
+From bdc1f480549338c67384a169df179b3d5d965ac1 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 16:53:45 -0500
+Subject: [PATCH 34/81] OPFG: lobbies in the game: the list, create, a private
+ one's digits, the room
+
+The LOBBIES row of the online menu opens the launcher's lobbies as it
+serves them in ui.json (docs\LAUNCHER.md 4.5 in the OPFG repository, the
+launcher's round 10): one mode, a room of two.
+
+The list: CREATE LOBBY first, then each lobby's name and the launcher's
+words, seven rows at once; it is asked for when the page opens and
+every 45 s while it is looked at. A on an open lobby asks to join it.
+
+CREATE LOBBY: the launcher's option rows, stepped w/ left and right,
+then CREATE. A private lobby's password is four digits picked on the
+pad (up and down per digit, left and right between them), for a lobby
+being made and for a locked one being joined. A join refused for the
+password brings the digits back; the other refusals are a line on the
+list.
+
+The room: while ui.json has a `lobby` the menu is the room, w/ its
+members and their wins, the launcher's sentence and last event, and the
+rows of its `actions`. READY writes its ask and loads the character
+select at once, where the select's line says what the room waits for;
+B out of the select is not ready, the room again. B in the room puts
+the cursor on the leave row.
+
+After a lobby's match the launcher's `ask ... lobby=1` is the
+after-match menu w/ BACK TO ROOM as its third row; its park brings the
+room back.
+
+A launcher w/o the `pick` object in ui.json (older than that round) has
+another lobby contract: LOBBIES stays grey there and says so.
+
+The side that waits for the other's pick says so in its log once.
+
+The example online_picture draws the lobby pages
+(page=lobbies|create|password|join|room).
+---
+ crates/zakuro/examples/online_picture.rs |   8 +-
+ crates/zakuro/src/lib.rs                 |   8 +
+ crates/zakuro/src/link.rs                |  36 +-
+ crates/zakuro/src/online.rs              | 827 ++++++++++++++++++++++-
+ 4 files changed, 852 insertions(+), 27 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 6ca5d0b..3feba56 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -1,6 +1,7 @@
+ //! OPFG: our online menu drawn over a picture of the game, by the app's own code (`online.rs`), w/o a window
+ //!
+-//!     online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>]
++//!     online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings|lobbies|create|password|join|room]
++//!                    [cursor=<row>] [frame=<n>]
+ //!                    [client=alone|silent] [select=1] [picking=<seconds left> [stage=1]] [connecting=<name>]
+ //!                    [cover=<line>] [font=<LayoutFont.bffnt>]
+ //!                    [after="<the ask line's keys>" [chosen=rematch|select|leave] [left=<seconds>]]
+@@ -9,7 +10,8 @@
+ //! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale): the
+ //! main menu for the menu itself, the character select w/ select=1 (what is drawn over that screen while a search
+ //! runs), the game's result screen w/ after= (the after-match menu: the words of the launcher's `ask` line w/o
+-//! the `ask`, cursor= its row, frame= how long it has been up, left= the seconds on its clock). ui= is the launcher's `ui.json`; w/o it, or w/ client=, the screen is the one for nobody at the other
++//! the `ask`, cursor= its row, frame= how long it has been up, left= the seconds on its clock). the lobby pages
++//! draw what ui= has (`lobbies`, `lobby_options`, `lobby`): cursor= is the row, on password and join the digit. ui= is the launcher's `ui.json`; w/o it, or w/ client=, the screen is the one for nobody at the other
+ //! end. font= is the game's menu font out of the player's own game (romfs data_n3ds/layout): w/ it the letters
+ //! are the game's, as in the window; w/o it the window's stand-ins. game= reads that font out of the game's image
+ //! itself, as the app does. egui runs here as in the window, its
+@@ -22,7 +24,7 @@ use zakuro::online::{After, Asked, Client, Menu, Select};
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     if args.len() < 2 {
+-        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>] [after=\"<ask keys>\" [chosen=<choice>] [left=<seconds>]]");
++        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings|lobbies|create|password|join|room] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>] [after=\"<ask keys>\" [chosen=<choice>] [left=<seconds>]]");
+         std::process::exit(2);
+     }
+     let named = |name: &str| args[2..].iter().find_map(|piece| piece.strip_prefix(name)?.strip_prefix('='));
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 25c2b57..e99ad6a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1843,6 +1843,14 @@ impl App {
+                     self.online_held = true;
+                     log::info!(target: "opfg::online", "our online screen is closed: a {kind} search, the game is on its character select");
+                 }
++                Some(online::Act::Ready) => {
++                    if let Some(link) = &mut self.link {
++                        link.lobby_ready(&mut game.system);
++                    }
++                    self.online = None;
++                    self.online_held = true;
++                    log::info!(target: "opfg::online", "our online screen is closed: Ready in a lobby, the game is on its character select");
++                }
+                 Some(online::Act::Ask(line)) => {
+                     if let Some(link) = &mut self.link {
+                         link.ask(&line);
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index edd0627..a17da3c 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -302,6 +302,10 @@ pub struct GameLink {
+     online_select: bool,
+     /// since when no search and no series was seen there
+     no_search: Option<Instant>,
++    /// when Ready was taken in a lobby's room
++    readied: Option<Instant>,
++    /// this session's wait for the other player's pick is in the log
++    picks_said: bool,
+     /// the after-match menu the launcher asked for (its `ask` line) and when it came, since when the game could
+     /// show it, and the player's choice there: that stays on the `ready` line till the next match or the menu
+     after: Option<(Asked, Instant)>,
+@@ -378,6 +382,8 @@ impl GameLink {
+             open: var("OPFG_ONLINE_OPEN").is_some_and(|value| value == "1"),
+             online_select: false,
+             no_search: None,
++            readied: None,
++            picks_said: false,
+             after: None,
+             after_up: None,
+             answered: None,
+@@ -872,6 +878,21 @@ impl GameLink {
+         self.to_select(system);
+     }
+ 
++    /// Ready in a lobby's room (docs\LAUNCHER.md 4.5 of the OPFG repository): the ask goes out, and the game goes
++    /// to its character select, where the player picks while the room waits for the other player
++    pub fn lobby_ready(&mut self, system: &mut System) {
++        self.ask("lobby_act what=ready");
++        self.to_select(system);
++        self.readied = Some(Instant::now());
++    }
++
++    /// the launcher's room, and whether this player is ready in it or its match is on: then the select is theirs
++    fn in_lobby(&self) -> Option<bool> {
++        let lobby = self.ui().map(|ui| &ui["lobby"]).filter(|lobby| lobby.is_object())?;
++        let ready = lobby["members"].as_array().into_iter().flatten().any(|member| member["me"].as_bool() == Some(true) && member["ready"].as_bool() == Some(true));
++        Some(ready || matches!(lobby["state"].as_str(), Some("starting" | "match" | "after")))
++    }
++
+     /// to the character select for online
+     fn to_select(&mut self, system: &mut System) {
+         system.session_end();
+@@ -951,16 +972,22 @@ impl GameLink {
+         let (queue, series) = (part("queue"), part("series"));
+         let searching = !matches!(queue.as_str(), "" | "idle");
+         let in_series = matches!(series.as_str(), "playing" | "choosing" | "waiting");
++        let lobby = self.in_lobby();
+         if !self.behind && crate::scene::left_select(system) {
+             log::info!(target: "opfg::link", "menu: the player went back from the select");
+-            if searching {
++            if lobby.is_some() {
++                // not ready any more: the room is on the online menu
++                self.ask("lobby_act what=unready");
++            } else if searching {
+                 self.ask("cancel");
+             } else if in_series {
+                 self.ask("leave");
+             }
+             return self.to_menu(system);
+         }
+-        if searching || in_series || self.client() != Client::Live {
++        // a Ready takes a moment to come back in the launcher's room
++        let readied = lobby == Some(false) && self.readied.is_some_and(|since| since.elapsed() < NO_SEARCH);
++        if searching || in_series || lobby == Some(true) || readied || self.client() != Client::Live {
+             self.no_search = None;
+         } else if self.no_search.get_or_insert_with(Instant::now).elapsed() >= NO_SEARCH {
+             log::info!(target: "opfg::link", "menu: no search and no series: back to the online menu");
+@@ -1311,6 +1338,7 @@ impl GameLink {
+                 self.at = At::Session;
+                 self.again_after = None;
+                 self.connecting = Some(Instant::now());
++                self.picks_said = false;
+                 self.say(&format!("starting match={}", self.match_id));
+             }
+             Err(error) => {
+@@ -1358,6 +1386,10 @@ impl GameLink {
+             SessionState::None => {}
+             // the other player may still be picking: that isn't a start nobody answers
+             SessionState::Connecting if self.other_picks() == Some(true) => {
++                if !std::mem::replace(&mut self.picks_said, true) {
++                    let left = self.ui().map_or(0, |ui| ui["pick"]["secs"].as_i64().unwrap_or(0));
++                    log::info!(target: "opfg::link", "the other player still picks ({left} s left by the launcher): the wait for the connection does not count");
++                }
+                 self.connecting = Some(Instant::now());
+                 self.say(&format!("starting match={id}"));
+             }
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 45a0df9..217fbc4 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -10,7 +10,9 @@
+ //! is the menu's own state (the page, the cursor, the message on show) and turns the pad into an `Act`; `View`
+ //! is one picture of it, and `paint` draws that w/ egui: in the window, and in the example `online_picture` w/o
+ //! one. a search runs while the player picks on the game's own character select: `Select` is what is drawn
+-//! over that screen (the search's state in its top line, a box when a match is found)
++//! over that screen (the search's state in its top line, a box when a match is found). lobbies (step 7 of that
++//! design): the list, CREATE w/ its option rows, a private lobby's four digits picked on the pad, and the room
++//! (its members, its `actions` rows); Ready in a room goes to the character select like a search does
+ 
+ use egui::{Align, Align2, Color32, FontId, Painter, Rect, pos2, vec2};
+ use serde_json::Value;
+@@ -118,6 +120,9 @@ pub enum Act {
+     Queue(&'static str),
+     /// one line for `ask.txt`, w/o its `ask n=<count>`
+     Ask(String),
++    /// Ready in a lobby's room: the ask goes out and the game goes to its character select, where the player
++    /// picks while the room waits
++    Ready,
+     /// the menu closes
+     Close,
+ }
+@@ -127,8 +132,36 @@ enum Page {
+     #[default]
+     Top,
+     Settings,
++    /// the list of lobbies, its first row CREATE LOBBY
++    Lobbies,
++    /// CREATE LOBBY: the launcher's option rows, then CREATE
++    Create,
++    /// the four digits of a private lobby, to make one or to join one
++    Password,
++    /// the room the player is in (`lobby` in `ui.json`): shown whatever page was up, till the room is left
++    Room,
+ }
+ 
++impl Page {
++    /// how far from the top: a page further in comes w/ the game's choose sound, one further out w/ its back
++    fn depth(self) -> u8 {
++        match self {
++            Page::Top => 0,
++            Page::Settings | Page::Lobbies => 1,
++            Page::Create | Page::Room => 2,
++            Page::Password => 3,
++        }
++    }
++}
++
++/// rows of a list that fit on the screen at once
++const ROWS: usize = 7;
++/// frames between two asks for the list of lobbies while it is looked at (the launcher keeps it fresh for a
++/// minute after each ask)
++const LIST_EVERY: u64 = 45 * 60;
++/// frames the launcher has to answer a join (it looks for an ask every 100 ms; the server is asked once)
++const JOIN_ANSWER: u64 = 150;
++
+ const TOP: [&str; 5] = ["CASUAL", "RANKED", "LOBBIES", "SETTINGS", "BACK"];
+ 
+ fn text(value: &Value, key: &str) -> String {
+@@ -152,6 +185,35 @@ fn settings(ui: Option<&Value>) -> &[Value] {
+     ui.and_then(|ui| ui["settings"].as_array()).map_or(&[], Vec::as_slice)
+ }
+ 
++/// the launcher serves lobbies as the game draws them: that came w/ its `pick` object (docs\LAUNCHER.md 4.5 of
++/// the OPFG repository, the launcher's round 10). an older one has other rows and a room that isn't left for
++/// the character select by the game
++fn has_lobbies(ui: Option<&Value>) -> bool {
++    ui.is_some_and(|ui| ui["pick"].is_object())
++}
++
++/// the rows of CREATE LOBBY, the lobbies of the list, and the room the player is in w/ what they may do there
++fn lobby_options(ui: Option<&Value>) -> &[Value] {
++    ui.and_then(|ui| ui["lobby_options"].as_array()).map_or(&[], Vec::as_slice)
++}
++
++fn lobbies(ui: Option<&Value>) -> &[Value] {
++    ui.and_then(|ui| ui["lobbies"]["list"].as_array()).map_or(&[], Vec::as_slice)
++}
++
++fn room(ui: Option<&Value>) -> Option<&Value> {
++    ui.map(|ui| &ui["lobby"]).filter(|lobby| lobby.is_object())
++}
++
++fn actions(ui: Option<&Value>) -> &[Value] {
++    room(ui).and_then(|lobby| lobby["actions"].as_array()).map_or(&[], Vec::as_slice)
++}
++
++/// the values of a row that is stepped through (a setting, an option of CREATE LOBBY)
++fn values(row: &Value) -> Vec<&str> {
++    row["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
++}
++
+ /// a value as the link's files carry it: `A-Z a-z 0-9 _ . : - / \ ~` as they are, every other byte `%XX`
+ pub fn encode(value: &str) -> String {
+     let mut out = String::new();
+@@ -185,6 +247,23 @@ pub struct Menu {
+     /// notes put up so far, and the sound of the last press, till the app takes it
+     notes: u32,
+     sound: Option<Sound>,
++    /// the cursor in the list of lobbies (0 is CREATE LOBBY), on CREATE LOBBY's rows, and in the room
++    lobby: usize,
++    option: usize,
++    action: usize,
++    /// the value chosen in each of CREATE LOBBY's rows, by its place in the row's values
++    options: Vec<usize>,
++    /// the four digits, the one the cursor is on, and the lobby they are for (none: one being made)
++    digits: [u8; 4],
++    digit: usize,
++    digits_for: Option<String>,
++    /// when the list was last asked for, and the last answer to a join that was looked at
++    listed: Option<u64>,
++    joined: String,
++    /// when a join was asked for that has no answer yet
++    join_asked: Option<u64>,
++    /// the act of this frame is the menu's own, not a press: no sound
++    quiet: bool,
+ }
+ 
+ impl Menu {
+@@ -215,6 +294,50 @@ impl Menu {
+                 self.message = (!line.is_empty()).then(|| (cut(&line, 60), MESSAGE));
+             }
+         }
++        // in a room the menu is the room; out of it again, the list
++        match (room(ui).is_some() && has_lobbies(ui), self.page == Page::Room) {
++            (true, false) => {
++                self.page = Page::Room;
++                self.action = 0;
++                log::info!(target: "opfg::online", "the online menu is the lobby's room {}", room(ui).map_or(String::new(), |lobby| text(lobby, "code")));
++            }
++            (false, true) => {
++                log::info!(target: "opfg::online", "the online menu is out of the lobby's room: the list of lobbies");
++                self.page = Page::Lobbies;
++                self.lobby = 0;
++                // asked for anew by the next frame the menu is up
++                self.listed = None;
++            }
++            _ => {}
++        }
++        // the answer to a join, each once: a wrong password asks for the digits again
++        if let Some(join) = ui.map(|ui| &ui["lobbies"]["join"]).filter(|join| join.is_object()) {
++            let (code, state, why) = (join["code"].as_str().unwrap_or(""), join["state"].as_str().unwrap_or(""), join["why"].as_str().unwrap_or(""));
++            let seen = format!("{code} {state} {why}");
++            // the same refusal again (a second wrong password) reads as the first did: it counts once the
++            // launcher has had the time to answer the join that was asked
++            let again = state == "refused" && self.join_asked.is_some_and(|at| self.frame.saturating_sub(at) >= JOIN_ANSWER);
++            if seen != self.joined || again {
++                self.join_asked = None;
++                self.joined = seen;
++                if state == "refused" && self.page != Page::Room {
++                    log::info!(target: "opfg::online", "the join of the lobby {code} was refused: {why}");
++                    match why {
++                        "password" => {
++                            self.page = Page::Password;
++                            self.digits_for = Some(code.to_owned());
++                            self.digit = 0;
++                            self.note("WRONG PASSWORD: TRY AGAIN, OR B");
++                        }
++                        "full" => self.note("THAT LOBBY IS FULL"),
++                        "gone" => self.note("THAT LOBBY IS GONE"),
++                        "build" => self.note("THAT LOBBY PLAYS ANOTHER VERSION OF THE GAME"),
++                        _ => self.note("THE LOBBY COULD NOT BE JOINED"),
++                    }
++                    self.sound = Some(Sound::Refused);
++                }
++            }
++        }
+     }
+ 
+     /// the line at the foot: the menu's own note b4 the launcher's message
+@@ -235,17 +358,22 @@ impl Menu {
+     /// one frame of the pad w/ the menu up: what it comes to. a direction held repeats, A and B count once a press
+     pub fn press(&mut self, pad: Pad, ui: Option<&Value>, client: Client) -> Option<Act> {
+         let was = (self.page, self.cursor, self.setting, self.notes);
++        let moved = |menu: &Menu| (menu.lobby, menu.option, menu.action, menu.options.clone(), menu.digits, menu.digit);
++        let stood = moved(self);
++        self.quiet = false;
+         let act = self.pressed(pad, ui, client);
+         // the game's own sound for what the press did
+         let sound = match &act {
++            _ if self.quiet => None,
+             Some(Act::Close) => Some(Sound::Back),
+-            Some(Act::Queue(_)) => Some(Sound::Choose),
++            Some(Act::Queue(_) | Act::Ready) => Some(Sound::Choose),
+             Some(Act::Ask(line)) if line == "accept" => Some(Sound::Choose),
+-            Some(Act::Ask(line)) if line == "decline" || line == "cancel" => Some(Sound::Back),
++            Some(Act::Ask(line)) if line == "decline" || line == "cancel" || line == "lobby_act what=leave" => Some(Sound::Back),
++            Some(Act::Ask(line)) if line.starts_with("lobb") => Some(Sound::Choose),
+             Some(Act::Ask(_)) => Some(Sound::Cursor),
+             None if self.notes != was.3 => Some(Sound::Refused),
+-            None if self.page != was.0 => Some(if self.page == Page::Settings { Sound::Choose } else { Sound::Back }),
+-            None if (self.cursor, self.setting) != (was.1, was.2) => Some(Sound::Cursor),
++            None if self.page != was.0 => Some(if self.page.depth() > was.0.depth() { Sound::Choose } else { Sound::Back }),
++            None if (self.cursor, self.setting) != (was.1, was.2) || moved(self) != stood => Some(Sound::Cursor),
+             None => None,
+         };
+         self.sound = sound.or(self.sound);
+@@ -301,7 +429,20 @@ impl Menu {
+                             return Some(Act::Queue(if kind == "CASUAL" { "casual" } else { "ranked" }));
+                         }
+                     }
+-                    "LOBBIES" => self.note("LOBBIES ARE IN THE LAUNCHER FOR NOW"),
++                    "LOBBIES" => {
++                        if state(ui, "account") != "signed_in" {
++                            self.note("SIGN IN FROM THE LAUNCHER FIRST");
++                        } else if !has_lobbies(ui) {
++                            self.note("LOBBIES NEED A NEWER LAUNCHER");
++                        } else if searching(ui) {
++                            self.note("A SEARCH IS RUNNING: B CANCELS IT");
++                        } else {
++                            self.page = Page::Lobbies;
++                            self.lobby = 0;
++                            self.listed = Some(self.frame);
++                            return Some(Act::Ask("lobbies".into()));
++                        }
++                    }
+                     "SETTINGS" => {
+                         if settings(ui).is_empty() {
+                             self.note("THE LAUNCHER SENT NO SETTINGS");
+@@ -337,12 +478,176 @@ impl Menu {
+                 };
+                 // the next of the row's values, around
+                 let row = &rows[self.setting];
+-                let values: Vec<&str> = row["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
++                let values = values(row);
+                 let at = values.iter().position(|value| Some(*value) == row["value"].as_str())?;
+                 let next = values[(at as i64 + step).rem_euclid(values.len() as i64) as usize];
+                 Some(Act::Ask(format!("set key={} value={}", encode(row["key"].as_str()?), encode(next))))
+             }
++            Page::Lobbies => {
++                let list = lobbies(ui);
++                let count = 1 + list.len();
++                self.lobby = self.lobby.min(count - 1);
++                match moved {
++                    Some(Direction::Up) => self.lobby = (self.lobby + count - 1) % count,
++                    Some(Direction::Down) => self.lobby = (self.lobby + 1) % count,
++                    _ => {}
++                }
++                if b {
++                    self.page = Page::Top;
++                    return None;
++                }
++                if a && self.lobby == 0 {
++                    self.page = Page::Create;
++                    self.option = 0;
++                    self.options = vec![0; lobby_options(ui).len()];
++                    return None;
++                }
++                if a {
++                    let lobby = &list[self.lobby - 1];
++                    match lobby["state"].as_str().unwrap_or("") {
++                        "open" => {
++                            let code = lobby["code"].as_str()?.to_owned();
++                            if lobby["locked"].as_bool() == Some(true) {
++                                self.page = Page::Password;
++                                self.digits_for = Some(code);
++                                self.digits = [0; 4];
++                                self.digit = 0;
++                                return None;
++                            }
++                            self.join_asked = Some(self.frame);
++                            return Some(Act::Ask(format!("lobby_join code={}", encode(&code))));
++                        }
++                        "playing" => self.note("A MATCH IS ON IN THAT LOBBY"),
++                        _ => self.note("THAT LOBBY IS FULL"),
++                    }
++                    return None;
++                }
++                // the list again while it is looked at
++                if self.listed.is_none_or(|at| self.frame.saturating_sub(at) >= LIST_EVERY) {
++                    self.listed = Some(self.frame);
++                    self.quiet = true;
++                    return Some(Act::Ask("lobbies".into()));
++                }
++                None
++            }
++            Page::Create => {
++                let rows = lobby_options(ui);
++                self.options.resize(rows.len(), 0);
++                let count = rows.len() + 1;
++                self.option = self.option.min(count - 1);
++                if b {
++                    self.page = Page::Lobbies;
++                    return None;
++                }
++                let step = match moved {
++                    Some(Direction::Up) => {
++                        self.option = (self.option + count - 1) % count;
++                        return None;
++                    }
++                    Some(Direction::Down) => {
++                        self.option = (self.option + 1) % count;
++                        return None;
++                    }
++                    Some(Direction::Left) => -1,
++                    Some(Direction::Right) => 1,
++                    None if a => 1,
++                    None => return None,
++                };
++                if let Some(row) = rows.get(self.option) {
++                    // the next of the row's values, around: the launcher hears of it w/ CREATE
++                    let most = values(row).len().max(1) as i64;
++                    self.options[self.option] = (self.options[self.option] as i64 + step).rem_euclid(most) as usize;
++                    return None;
++                }
++                if !a {
++                    return None;
++                }
++                // CREATE: a private lobby's digits first
++                if self.chosen(ui, "private").is_some_and(|value| value.eq_ignore_ascii_case("on")) {
++                    self.page = Page::Password;
++                    self.digits_for = None;
++                    self.digits = [0; 4];
++                    self.digit = 0;
++                    return None;
++                }
++                self.page = Page::Lobbies;
++                Some(Act::Ask(self.create(ui, None)))
++            }
++            Page::Password => {
++                if b {
++                    self.page = if self.digits_for.is_some() { Page::Lobbies } else { Page::Create };
++                    return None;
++                }
++                match moved {
++                    Some(Direction::Up) => self.digits[self.digit] = (self.digits[self.digit] + 1) % 10,
++                    Some(Direction::Down) => self.digits[self.digit] = (self.digits[self.digit] + 9) % 10,
++                    Some(Direction::Left) => self.digit = (self.digit + 3) % 4,
++                    Some(Direction::Right) => self.digit = (self.digit + 1) % 4,
++                    None => {}
++                }
++                if !a {
++                    return None;
++                }
++                let digits: String = self.digits.iter().map(|digit| char::from(b'0' + digit)).collect();
++                // the room comes up when the launcher has it; a join's refusal comes back here (`tick`)
++                self.page = Page::Lobbies;
++                self.join_asked = self.digits_for.is_some().then_some(self.frame);
++                Some(Act::Ask(match &self.digits_for {
++                    Some(code) => format!("lobby_join code={} password={digits}", encode(code)),
++                    None => self.create(ui, Some(&digits)),
++                }))
++            }
++            Page::Room => {
++                let rows = actions(ui);
++                if rows.is_empty() {
++                    return None;
++                }
++                self.action = self.action.min(rows.len() - 1);
++                match moved {
++                    Some(Direction::Up) => self.action = (self.action + rows.len() - 1) % rows.len(),
++                    Some(Direction::Down) => self.action = (self.action + 1) % rows.len(),
++                    _ => {}
++                }
++                // B is not LEAVE: it puts the cursor there
++                if b {
++                    self.action = rows.iter().position(|row| row["key"].as_str() == Some("leave")).unwrap_or(rows.len() - 1);
++                    return None;
++                }
++                if !a {
++                    return None;
++                }
++                let row = &rows[self.action];
++                if row["enabled"].as_bool() == Some(false) {
++                    self.note("NOT NOW");
++                    return None;
++                }
++                match row["key"].as_str()? {
++                    "ready" => Some(Act::Ready),
++                    key => Some(Act::Ask(format!("lobby_act what={}", encode(key)))),
++                }
++            }
++        }
++    }
++
++    /// the value chosen in the row of CREATE LOBBY w/ that key
++    fn chosen<'a>(&self, ui: Option<&'a Value>, key: &str) -> Option<&'a str> {
++        let rows = lobby_options(ui);
++        let at = rows.iter().position(|row| row["key"].as_str() == Some(key))?;
++        values(&rows[at]).get(*self.options.get(at)?).copied()
++    }
++
++    /// the ask that makes the lobby: every row's key w/ the value chosen, and the digits of a private one
++    fn create(&self, ui: Option<&Value>, digits: Option<&str>) -> String {
++        let mut line = "lobby_create".to_owned();
++        for row in lobby_options(ui) {
++            if let (Some(key), Some(value)) = (row["key"].as_str(), row["key"].as_str().and_then(|key| self.chosen(ui, key))) {
++                line.push_str(&format!(" {}={}", encode(key), encode(value)));
++            }
+         }
++        if let Some(digits) = digits {
++            line.push_str(&format!(" password={digits}"));
++        }
++        line
+     }
+ 
+     /// the menu as it stands, to draw
+@@ -360,7 +665,93 @@ impl Menu {
+         if self.page == Page::Settings {
+             let rows = settings(Some(ui)).iter().map(|row| Row { name: text(row, "name"), value: text(row, "value"), grey: false }).collect::<Vec<_>>();
+             let cursor = self.setting.min(rows.len().saturating_sub(1));
+-            return View { title: "ONLINE SETTINGS".to_owned(), server, rows, cursor, wide: true, foot: self.foot(), keys: "<  >  CHANGE     B  BACK".to_owned(), ..View::default() };
++            return View { title: "ONLINE SETTINGS".to_owned(), server, rows, cursor, wide: true, marks: true, foot: self.foot(), keys: "<  >  CHANGE     B  BACK".to_owned(), ..View::default() };
++        }
++        let ui = Some(ui);
++        match self.page {
++            Page::Lobbies => {
++                let list = lobbies(ui);
++                let mut rows = vec![Row { name: "CREATE LOBBY".to_owned(), value: String::new(), grey: false }];
++                rows.extend(list.iter().map(|lobby| Row { name: text(lobby, "name"), value: text(lobby, "text"), grey: lobby["state"].as_str() != Some("open") }));
++                let cursor = self.lobby.min(rows.len() - 1);
++                // the rows that fit, the cursor's among them
++                let first = (cursor + 1).saturating_sub(ROWS);
++                let rows: Vec<Row> = rows.into_iter().skip(first).take(ROWS).collect();
++                let count = match list.len() {
++                    0 => "NO LOBBY IS OPEN".to_owned(),
++                    1 => "1 LOBBY".to_owned(),
++                    n => format!("{n} LOBBIES"),
++                };
++                let joining = ui.is_some_and(|ui| ui["lobbies"]["join"]["state"].as_str() == Some("joining"));
++                let foot = if self.foot().is_empty() && joining { "JOINING".to_owned() } else { self.foot() };
++                return View { title: "LOBBIES".to_owned(), server: count, rows, cursor: cursor - first, wide: true, foot, keys: "A  CHOOSE     B  BACK".to_owned(), ..View::default() };
++            }
++            Page::Create => {
++                let mut rows: Vec<Row> = lobby_options(ui)
++                    .iter()
++                    .enumerate()
++                    .map(|(at, row)| Row { name: text(row, "name"), value: values(row).get(self.options.get(at).copied().unwrap_or(0)).map_or(String::new(), |value| value.to_uppercase()), grey: false })
++                    .collect();
++                rows.push(Row { name: "CREATE".to_owned(), value: String::new(), grey: false });
++                let cursor = self.option.min(rows.len() - 1);
++                return View { title: "CREATE LOBBY".to_owned(), server, rows, cursor, wide: true, marks: true, foot: self.foot(), keys: "<  >  CHANGE     A  CHOOSE     B  BACK".to_owned(), ..View::default() };
++            }
++            Page::Password => {
++                let head = if self.digits_for.is_some() { "THIS LOBBY IS PRIVATE: ITS PASSWORD" } else { "A PASSWORD FOR YOUR LOBBY" };
++                return View {
++                    title: "PASSWORD".to_owned(),
++                    server,
++                    digits: Some((head.to_owned(), self.digits, self.digit)),
++                    foot: self.foot(),
++                    keys: "A  OK     B  BACK".to_owned(),
++                    ..View::default()
++                };
++            }
++            Page::Room => {
++                let Some(lobby) = room(ui) else { return middle("THE LOBBY IS GONE", "") };
++                let rows = actions(ui).iter().map(|row| Row { name: text(row, "name"), value: String::new(), grey: row["enabled"].as_bool() == Some(false) }).collect::<Vec<_>>();
++                let cursor = self.action.min(rows.len().saturating_sub(1));
++                let members = lobby["members"]
++                    .as_array()
++                    .into_iter()
++                    .flatten()
++                    .take(2)
++                    .map(|member| Member { name: text(member, "name"), text: text(member, "text"), wins: number(member, "wins"), me: member["me"].as_bool() == Some(true) })
++                    .collect();
++                let head = match lobby["state"].as_str().unwrap_or("") {
++                    "waiting" => "WAITING".to_owned(),
++                    "starting" => format!("STARTS IN {}", number(lobby, "starts_in")),
++                    "match" => "MATCH".to_owned(),
++                    "after" => "AFTER THE MATCH".to_owned(),
++                    _ => "OPEN".to_owned(),
++                };
++                let mut panel = vec![head];
++                panel.extend(wrap(&text(lobby, "text"), 28).into_iter().take(2));
++                // the room's last event under its sentence
++                if let Some(line) = lobby["lines"].as_array().and_then(|lines| lines.last()).and_then(Value::as_str) {
++                    panel.truncate(3);
++                    panel.push(cut(&line.to_uppercase(), 30));
++                }
++                let password = text(lobby, "password");
++                let code = match password.is_empty() {
++                    true => format!("CODE {}", text(lobby, "code")),
++                    false => format!("CODE {}   PASSWORD {password}", text(lobby, "code")),
++                };
++                let waits = matches!(lobby["state"].as_str(), Some("waiting" | "starting" | "match"));
++                return View {
++                    title: cut(&text(lobby, "name"), 17),
++                    server: code,
++                    rows,
++                    cursor,
++                    members,
++                    panel,
++                    dots: if waits { (self.frame / 20 % 4) as usize } else { 0 },
++                    foot: self.foot(),
++                    keys: "A  CHOOSE".to_owned(),
++                    ..View::default()
++                };
++            }
++            Page::Top | Page::Settings => {}
+         }
+         let signed_in = account["state"].as_str() == Some("signed_in");
+         let account_lines = match account["state"].as_str().unwrap_or("signed_out") {
+@@ -391,26 +782,35 @@ impl Menu {
+             "found" => "A  ACCEPT     B  DECLINE",
+             _ => "B  CANCEL",
+         };
+-        let rows = TOP.iter().map(|name| Row { name: (*name).to_owned(), value: String::new(), grey: matches!(*name, "CASUAL" | "RANKED") && !signed_in || *name == "LOBBIES" }).collect();
++        let lobbies = has_lobbies(ui);
++        let rows = TOP.iter().map(|name| Row { name: (*name).to_owned(), value: String::new(), grey: matches!(*name, "CASUAL" | "RANKED" | "LOBBIES") && !signed_in || *name == "LOBBIES" && !lobbies }).collect();
+         View {
+             title,
+             server,
+             rows,
+             cursor: self.cursor,
+-            wide: false,
+             account: account_lines,
+             panel,
+             dots: (self.frame / 20 % 4) as usize,
+-            middle: Vec::new(),
+             foot: self.foot(),
+             keys: keys.to_owned(),
++            ..View::default()
+         }
+     }
+ 
+     /// a menu put at a row w/o a pad, for the pictures
+     pub fn at(page: &str, cursor: usize, frame: u64) -> Menu {
+-        let page = if page == "settings" { Page::Settings } else { Page::Top };
+-        Menu { page, cursor, setting: cursor, frame, armed: true, ..Menu::default() }
++        // the digits of a lobby to join, or of one being made
++        let digits_for = (page == "join").then(String::new);
++        let page = match page {
++            "settings" => Page::Settings,
++            "lobbies" => Page::Lobbies,
++            "create" => Page::Create,
++            "password" | "join" => Page::Password,
++            "room" => Page::Room,
++            _ => Page::Top,
++        };
++        Menu { page, cursor, setting: cursor, lobby: cursor, option: cursor, action: cursor, options: vec![1; 8], digits: [4, 0, 7, 1], digit: cursor % 4, digits_for, frame, armed: true, ..Menu::default() }
+     }
+ }
+ 
+@@ -463,6 +863,15 @@ pub struct Row {
+     pub grey: bool,
+ }
+ 
++/// one player of a lobby's room: the name, the launcher's words (HOST, READY), the wins in this room
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Member {
++    pub name: String,
++    pub text: String,
++    pub wins: i64,
++    pub me: bool,
++}
++
+ /// what the screen shows
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct View {
+@@ -474,6 +883,12 @@ pub struct View {
+     pub cursor: usize,
+     /// the rows go across the whole screen, each w/ its value (the settings); else at the left, the boxes beside
+     pub wide: bool,
++    /// the cursor's row can be stepped through: its value stands between marks
++    pub marks: bool,
++    /// a lobby's room: who is in it, in the account's box
++    pub members: Vec<Member>,
++    /// the four digits of a private lobby: the line over them, the digits, the one the cursor is on
++    pub digits: Option<(String, [u8; 4], usize)>,
+     /// the account's box: the name, then smaller lines
+     pub account: Vec<String>,
+     /// a waiting panel: its head, then lines; `dots` of three are lit
+@@ -545,6 +960,21 @@ impl Select {
+             "accepted" => format!("WAITING FOR {opponent}"),
+             "connecting" => format!("CONNECTING TO {opponent}"),
+             "starting" => format!("STARTING VS {opponent}"),
++            // Ready in a lobby's room: the room's state, its sentence where a message would go
++            _ if ui["lobby"].is_object() => {
++                let lobby = &ui["lobby"];
++                if message.is_empty() {
++                    message = text(lobby, "text");
++                }
++                let turn = text(lobby, "turn");
++                match lobby["state"].as_str().unwrap_or("") {
++                    "starting" => format!("THE MATCH STARTS IN {}", number(lobby, "starts_in")),
++                    "match" => "THE MATCH STARTS".to_owned(),
++                    "waiting" => "WAITING FOR A PLAYER".to_owned(),
++                    _ if turn.is_empty() => "LOBBY".to_owned(),
++                    _ => format!("WAITING FOR {turn}"),
++                }
++            }
+             _ => {
+                 // between the matches of a series: its sentence goes where a message would
+                 if message.is_empty() && matches!(ui["series"]["state"].as_str().unwrap_or(""), "choosing" | "waiting" | "playing") {
+@@ -554,7 +984,7 @@ impl Select {
+             }
+         };
+         // the dots are for a wait
+-        let dots = if line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
++        let dots = if matches!(line.as_str(), "ONLINE" | "MATCH FOUND" | "LOBBY") || line.starts_with("THE MATCH STARTS IN") { 0 } else { dots };
+         Select { line: cut(&line, 32), dots, clock: String::new(), message, found }
+     }
+ }
+@@ -590,6 +1020,8 @@ pub struct Asked {
+     pub next: Option<u32>,
+     /// a test's choice, taken by itself
+     pub test: String,
++    /// the match was a lobby's: leaving the menu is going back to the room
++    pub lobby: bool,
+ }
+ 
+ impl Asked {
+@@ -614,6 +1046,7 @@ impl Asked {
+             secs: number("secs"),
+             next: get("match").parse().ok(),
+             test: get("test").to_owned(),
++            lobby: get("lobby") == "1",
+         })
+     }
+ 
+@@ -733,7 +1166,7 @@ impl After {
+     /// the menu as it stands, to draw. `left`: seconds left to choose in
+     pub fn view(&self, asked: &Asked, chosen: Option<&str>, left: u32) -> AfterView {
+         let played = asked.mine + asked.theirs;
+-        let title = if asked.ranked { "RANKED SET" } else { "CASUAL" }.to_owned();
++        let title = if asked.lobby { "LOBBY" } else if asked.ranked { "RANKED SET" } else { "CASUAL" }.to_owned();
+         let me = if asked.me.is_empty() { "YOU" } else { asked.me.as_str() };
+         let score = format!("{me}  {} - {}  {}", asked.mine, asked.theirs, asked.opponent);
+         let coming = asked.next.unwrap_or(played + 1);
+@@ -753,7 +1186,7 @@ impl After {
+         let rows = AFTER
+             .iter()
+             .map(|(name, choice)| Row {
+-                name: (*name).to_owned(),
++                name: if asked.lobby && *choice == "leave" { "BACK TO ROOM" } else { name }.to_owned(),
+                 value: if chosen == Some(*choice) { "CHOSEN".to_owned() } else { String::new() },
+                 grey: match *choice {
+                     "leave" => chosen == Some("leave"),
+@@ -764,7 +1197,9 @@ impl After {
+             .collect();
+         // what the other player does, or what this one waits for
+         let them = match (chosen, asked.them.as_str()) {
++            (Some("leave"), _) if asked.lobby => "BACK TO THE ROOM".to_owned(),
+             (Some("leave"), _) => "LEAVING".to_owned(),
++            (_, "leave") if asked.lobby => format!("{} WENT BACK TO THE ROOM", asked.opponent),
+             (_, "leave") => format!("{} LEFT", asked.opponent),
+             (_, "select") => format!("{} WANTS TO CHANGE CHARACTERS", asked.opponent),
+             (Some(_), "rematch") => "THE MATCH STARTS".to_owned(),
+@@ -779,6 +1214,7 @@ impl After {
+             (Some(_), _) => String::new(),
+             _ if !asked.choose => String::new(),
+             (None, "rematch") => format!("REMATCH IN {left}"),
++            (None, "leave") if asked.lobby => format!("BACK TO THE ROOM IN {left}"),
+             (None, "leave") => format!("THE SERIES ENDS IN {left}"),
+             _ => format!("{left} S TO CHOOSE"),
+         };
+@@ -951,13 +1387,14 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Opt
+         canvas.text_in(x0 + 22.0, y + height / 2.0, Align2::LEFT_CENTER, &row.name, size, color, if row.value.is_empty() { room } else { room * 0.5 });
+         if !row.value.is_empty() {
+             // the marks of a row that can be changed stay, whatever the value's length
+-            let marks = if on { canvas.width("<    >", size) } else { 0.0 };
++            let marked = on && view.marks;
++            let marks = if marked { canvas.width("<    >", size) } else { 0.0 };
+             let value: String = {
+                 let mut value = row.value.clone();
+                 while !value.is_empty() && canvas.width(&value, size) > room * 0.5 - marks {
+                     value.pop();
+                 }
+-                if on { format!("<  {}  >", value.trim_end()) } else { value }
++                if marked { format!("<  {}  >", value.trim_end()) } else { value }
+             };
+             canvas.text(x0 + width - 10.0, y + height / 2.0, Align2::RIGHT_CENTER, &value, size, if on { INK } else { GOLD });
+         }
+@@ -973,6 +1410,34 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Opt
+         }
+     }
+ 
++    // a room's players in that box's place: the name and the wins, and the launcher's words under them
++    if !view.members.is_empty() {
++        canvas.framed(box_at, rows_at, 172.0, 52.0, RED, 0.92);
++        for (index, member) in view.members.iter().take(2).enumerate() {
++            let y = rows_at + 9.0 + index as f32 * 25.0;
++            let wins = format!("{} WINS", member.wins);
++            canvas.text_in(box_at + 10.0, y, Align2::LEFT_CENTER, &member.name, 11.0, if member.me { GOLD } else { WHITE }, 152.0 - canvas.width(&wins, 8.0) - 6.0);
++            canvas.text(box_at + 162.0, y, Align2::RIGHT_CENTER, &wins, 8.0, WHITE);
++            canvas.text_in(box_at + 10.0, y + 11.0, Align2::LEFT_CENTER, &member.text, 8.0, GREY, 152.0);
++        }
++    }
++
++    // the four digits of a private lobby: each in its plate, the cursor's gold w/ a mark over and under it
++    if let Some((head, digits, at)) = &view.digits {
++        canvas.text_in(200.0, 66.0, Align2::CENTER_CENTER, head, 11.0, WHITE, x1 - x0);
++        for (index, digit) in digits.iter().enumerate() {
++            let x = 200.0 - 2.0 * 40.0 + index as f32 * 40.0 + 4.0;
++            let on = index == *at;
++            canvas.framed(x, 88.0, 32.0, 40.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.92 });
++            canvas.text(x + 16.0, 108.0, Align2::CENTER_CENTER, &digit.to_string(), 22.0, if on { INK } else { WHITE });
++            if on {
++                canvas.fill(x + 12.0, 82.0, 8.0, 3.0, 1.0, GOLD, 1.0);
++                canvas.fill(x + 12.0, 131.0, 8.0, 3.0, 1.0, GOLD, 1.0);
++            }
++        }
++        canvas.text_in(200.0, 150.0, Align2::CENTER_CENTER, "UP  DOWN  THE DIGIT     LEFT  RIGHT  THE NEXT ONE", 8.5, GOLD, x1 - x0);
++    }
++
+     // the waiting panel, under it
+     if !view.panel.is_empty() {
+         let y = rows_at + 62.0;
+@@ -1105,15 +1570,326 @@ mod tests {
+             ],
+             "queue": {"state": queue, "kind": "casual", "secs": 74, "accept_left": 9, "opponent": "Zoro", "opponent_rank": "", "ping": 23, "text": "Searching for a Casual match."},
+             "series": {"state": "", "text": ""},
++            "pick": {"state": "", "secs": 0, "opponent": "", "me_picked": false, "them_picked": false, "text": ""},
+             "message": {"id": 3, "kind": "info", "text": "Welcome back."}
+         })
+     }
+ 
++    #[test]
++    fn an_older_launcher_has_no_lobbies_for_the_game() {
++        let mut older = ui("signed_in", "idle");
++        older.as_object_mut().unwrap().remove("pick");
++        older["lobby"] = room_of("open", false);
++        let mut menu = up();
++        menu.tick(Some(&older));
++        let view = menu.view(Some(&older), Client::Live);
++        assert_eq!((view.title.as_str(), view.rows[2].name.as_str(), view.rows[2].grey), ("GRAND ONLINE", "LOBBIES", true), "its room is not ours to draw");
++        tap(&mut menu, DOWN, &older);
++        tap(&mut menu, DOWN, &older);
++        assert_eq!(tap(&mut menu, A, &older), None);
++        assert_eq!(menu.view(Some(&older), Client::Live).foot, "LOBBIES NEED A NEWER LAUNCHER");
++        assert!(!menu.view(Some(&ui("signed_in", "idle")), Client::Live).rows[2].grey);
++    }
++
+     const DOWN: Pad = Pad { up: false, down: true, left: false, right: false, a: false, b: false };
+     const RIGHT: Pad = Pad { up: false, down: false, left: false, right: true, a: false, b: false };
++    const UP: Pad = Pad { up: true, down: false, left: false, right: false, a: false, b: false };
++    const LEFT: Pad = Pad { up: false, down: false, left: true, right: false, a: false, b: false };
+     const A: Pad = Pad { up: false, down: false, left: false, right: false, a: true, b: false };
+     const B: Pad = Pad { up: false, down: false, left: false, right: false, a: false, b: true };
+ 
++    /// the launcher's `ui.json` of a signed-in player w/ three lobbies listed, the answer to a join, and a room
++    /// (`null`: in none)
++    fn lobby_ui(join: Value, room: Value) -> Value {
++        let mut ui = ui("signed_in", "idle");
++        ui["lobby_options"] = json!([{"key": "private", "name": "Private", "values": ["Off", "On"]}]);
++        ui["lobbies"] = json!({"at": 1, "join": join, "list": [
++            {"code": "7KX2Q", "name": "Zoro's lobby", "host": "Zoro", "players": 1, "max": 2, "state": "open", "locked": false, "text": "1/2"},
++            {"code": "AB3DE", "name": "Nami's lobby", "host": "Nami", "players": 1, "max": 2, "state": "open", "locked": true, "text": "1/2 LOCKED"},
++            {"code": "ZZ9ZZ", "name": "Sanji's lobby", "host": "Sanji", "players": 2, "max": 2, "state": "playing", "locked": false, "text": "2/2 PLAYING"}
++        ]});
++        ui["lobby"] = room;
++        ui
++    }
++
++    /// Zoro's room w/ Luffy (this player) in it
++    fn room_of(state: &str, ready: bool) -> Value {
++        json!({
++            "code": "7KX2Q", "name": "Zoro's lobby", "host": "Zoro", "state": state, "starts_in": 3, "turn": if ready { "" } else { "Luffy" },
++            "text": "Zoro is here: Ready, and the match starts.", "lines": ["Zoro won. You 1, Zoro 2.", "Luffy joined."], "locked": true, "password": "",
++            "members": [
++                {"name": "Zoro", "me": false, "host": true, "ready": true, "wins": 2, "text": "Host, Ready"},
++                {"name": "Luffy", "me": true, "host": false, "ready": ready, "wins": 1, "text": if ready { "Ready" } else { "Not ready" }}
++            ],
++            "actions": [
++                {"key": if ready { "unready" } else { "ready" }, "name": if ready { "Not ready" } else { "Ready" }, "enabled": state != "match"},
++                {"key": "leave", "name": "Leave", "enabled": true}
++            ]
++        })
++    }
++
++    /// a menu on the list of lobbies, its ask for the list taken
++    fn listed(ui: &Value) -> Menu {
++        let mut menu = up();
++        tap(&mut menu, DOWN, ui);
++        tap(&mut menu, DOWN, ui);
++        assert_eq!(tap(&mut menu, A, ui), Some(Act::Ask("lobbies".into())));
++        menu
++    }
++
++    #[test]
++    fn the_list_of_lobbies_is_walked_and_an_open_one_joined() {
++        let ui = lobby_ui(Value::Null, Value::Null);
++        let mut menu = listed(&ui);
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.title.as_str(), view.server.as_str(), view.cursor, view.wide, view.marks), ("LOBBIES", "3 LOBBIES", 0, true, false));
++        assert_eq!(view.rows.iter().map(|row| (row.name.as_str(), row.value.as_str(), row.grey)).collect::<Vec<_>>(), [
++            ("CREATE LOBBY", "", false),
++            ("ZORO'S LOBBY", "1/2", false),
++            ("NAMI'S LOBBY", "1/2 LOCKED", false),
++            ("SANJI'S LOBBY", "2/2 PLAYING", true)
++        ]);
++        // an open one: the join is asked for, and the list says so while the launcher is at it
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_join code=7KX2Q".into())));
++        let joining = lobby_ui(json!({"code": "7KX2Q", "state": "joining", "why": ""}), Value::Null);
++        menu.note = None;
++        menu.message = None;
++        assert_eq!(menu.view(Some(&joining), Client::Live).foot, "JOINING");
++        // one w/ a match on can't be joined: a note, no ask
++        tap(&mut menu, DOWN, &ui);
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).foot, "A MATCH IS ON IN THAT LOBBY");
++        // around to CREATE LOBBY, and up from it to the last
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 0);
++        tap(&mut menu, UP, &ui);
++        assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 3);
++        // nothing listed
++        let none = self::ui("signed_in", "idle");
++        let view = listed(&none).view(Some(&none), Client::Live);
++        assert_eq!((view.server.as_str(), view.rows.len()), ("NO LOBBY IS OPEN", 1));
++        // the room that comes up is the menu, whatever page was there
++        let inside = lobby_ui(Value::Null, room_of("open", false));
++        menu.tick(Some(&inside));
++        assert_eq!(menu.view(Some(&inside), Client::Live).title, "ZORO'S LOBBY");
++    }
++
++    #[test]
++    fn a_long_list_keeps_the_cursor_on_the_screen() {
++        let mut ui = lobby_ui(Value::Null, Value::Null);
++        let one = ui["lobbies"]["list"][0].clone();
++        ui["lobbies"]["list"] = Value::Array((0..12).map(|at| { let mut lobby = one.clone(); lobby["name"] = json!(format!("Lobby {at}")); lobby }).collect());
++        let mut menu = listed(&ui);
++        for _ in 0..9 {
++            tap(&mut menu, DOWN, &ui);
++        }
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.rows.len(), view.cursor, view.rows[view.cursor].name.as_str(), view.server.as_str()), (ROWS, ROWS - 1, "LOBBY 8", "12 LOBBIES"));
++    }
++
++    #[test]
++    fn the_list_is_asked_for_again_while_it_is_looked_at() {
++        let ui = lobby_ui(Value::Null, Value::Null);
++        let mut menu = listed(&ui);
++        menu.take_sound();
++        let mut asks = 0;
++        for _ in 0..LIST_EVERY * 2 + 10 {
++            menu.tick(Some(&ui));
++            asks += usize::from(menu.press(Pad::default(), Some(&ui), Client::Live) == Some(Act::Ask("lobbies".into())));
++        }
++        assert_eq!((asks, menu.take_sound()), (2, None), "by itself, w/o a sound");
++    }
++
++    #[test]
++    fn create_lobby_steps_its_rows_and_a_private_one_takes_four_digits() {
++        let ui = lobby_ui(Value::Null, Value::Null);
++        let mut menu = listed(&ui);
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.title.as_str(), view.marks, view.cursor), ("CREATE LOBBY", true, 0));
++        assert_eq!(view.rows.iter().map(|row| (row.name.as_str(), row.value.as_str())).collect::<Vec<_>>(), [("PRIVATE", "OFF"), ("CREATE", "")]);
++        // not private: CREATE asks at once
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_create private=Off".into())));
++        assert_eq!(menu.view(Some(&ui), Client::Live).title, "LOBBIES");
++        // private: a step to the side (or A) on the row, then CREATE asks for the digits
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        assert_eq!(tap(&mut menu, RIGHT, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).rows[0].value, "ON");
++        tap(&mut menu, LEFT, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), None, "A on a row steps it too");
++        assert_eq!(menu.view(Some(&ui), Client::Live).rows[0].value, "ON");
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.title.as_str(), view.digits.clone()), ("PASSWORD", Some(("A PASSWORD FOR YOUR LOBBY".to_owned(), [0; 4], 0))));
++        assert!(view.rows.is_empty());
++        // 4071: up four times, a step right, a step right and three down (around from 0), around to the last
++        for pad in [UP, UP, UP, UP, RIGHT, RIGHT, DOWN, DOWN, DOWN, LEFT, LEFT, LEFT, UP] {
++            assert_eq!(tap(&mut menu, pad, &ui), None);
++        }
++        assert_eq!(menu.view(Some(&ui), Client::Live).digits.map(|(_, digits, at)| (digits, at)), Some(([4, 0, 7, 1], 3)));
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_create private=On password=4071".into())));
++        // B from the digits is back on CREATE LOBBY w/ its rows as they were, from there on the list, then the top
++        let mut menu = listed(&ui);
++        tap(&mut menu, A, &ui);
++        tap(&mut menu, RIGHT, &ui);
++        tap(&mut menu, DOWN, &ui);
++        tap(&mut menu, A, &ui);
++        tap(&mut menu, B, &ui);
++        assert_eq!((menu.view(Some(&ui), Client::Live).title.as_str(), menu.view(Some(&ui), Client::Live).rows[0].value.as_str()), ("CREATE LOBBY", "ON"));
++        tap(&mut menu, B, &ui);
++        assert_eq!(menu.view(Some(&ui), Client::Live).title, "LOBBIES");
++        tap(&mut menu, B, &ui);
++        assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 2);
++    }
++
++    #[test]
++    fn a_digit_held_runs_on() {
++        let ui = lobby_ui(Value::Null, Value::Null);
++        let mut menu = Menu::at("password", 0, 0);
++        menu.digits = [0; 4];
++        for _ in 0..REPEAT_AFTER + REPEAT_EVERY * 2 + 1 {
++            menu.press(UP, Some(&ui), Client::Live);
++        }
++        assert_eq!(menu.digits, [4, 0, 0, 0], "the press, one at the wait's end and two repeats");
++    }
++
++    #[test]
++    fn a_locked_lobby_asks_for_its_digits_and_a_wrong_password_asks_again() {
++        let ui = lobby_ui(Value::Null, Value::Null);
++        let mut menu = listed(&ui);
++        tap(&mut menu, DOWN, &ui);
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), None, "no join w/o the digits");
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.title.as_str(), view.digits.map(|(head, ..)| head)), ("PASSWORD", Some("THIS LOBBY IS PRIVATE: ITS PASSWORD".to_owned())));
++        tap(&mut menu, UP, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_join code=AB3DE password=1000".into())));
++        assert_eq!(menu.view(Some(&ui), Client::Live).title, "LOBBIES");
++        menu.take_sound();
++        // refused for the password: the digits again, as they were, w/ the refusal's sound and a note
++        let wrong = lobby_ui(json!({"code": "AB3DE", "state": "refused", "why": "password"}), Value::Null);
++        menu.tick(Some(&wrong));
++        let view = menu.view(Some(&wrong), Client::Live);
++        assert_eq!((view.title.as_str(), view.foot.as_str(), view.digits.map(|(_, digits, at)| (digits, at))), ("PASSWORD", "WRONG PASSWORD: TRY AGAIN, OR B", Some(([1, 0, 0, 0], 0))));
++        assert_eq!(menu.take_sound(), Some(Sound::Refused));
++        // said once
++        menu.tick(Some(&wrong));
++        assert_eq!(menu.take_sound(), None);
++        // wrong a second time: the launcher's answer reads as the first did, and still counts
++        tap(&mut menu, UP, &wrong);
++        assert_eq!(tap(&mut menu, A, &wrong), Some(Act::Ask("lobby_join code=AB3DE password=2000".into())));
++        menu.take_sound();
++        for _ in 0..JOIN_ANSWER - 1 {
++            menu.tick(Some(&wrong));
++        }
++        assert_eq!(menu.view(Some(&wrong), Client::Live).title, "LOBBIES", "the launcher has not answered yet");
++        menu.tick(Some(&wrong));
++        assert_eq!((menu.view(Some(&wrong), Client::Live).title.as_str(), menu.take_sound()), ("PASSWORD", Some(Sound::Refused)));
++        // B gives up: the list
++        tap(&mut menu, B, &wrong);
++        assert_eq!(menu.view(Some(&wrong), Client::Live).title, "LOBBIES");
++        // right: the room
++        let inside = lobby_ui(json!({"code": "AB3DE", "state": "", "why": ""}), room_of("open", false));
++        menu.tick(Some(&inside));
++        assert_eq!(menu.view(Some(&inside), Client::Live).title, "ZORO'S LOBBY");
++        // the other refusals stay on the list w/ their line
++        for (why, line) in [("full", "THAT LOBBY IS FULL"), ("gone", "THAT LOBBY IS GONE"), ("build", "THAT LOBBY PLAYS ANOTHER VERSION OF THE GAME"), ("other", "THE LOBBY COULD NOT BE JOINED")] {
++            let mut menu = listed(&ui);
++            let refused = lobby_ui(json!({"code": "7KX2Q", "state": "refused", "why": why}), Value::Null);
++            menu.tick(Some(&refused));
++            let view = menu.view(Some(&refused), Client::Live);
++            assert_eq!((view.title.as_str(), view.foot.as_str()), ("LOBBIES", line));
++        }
++    }
++
++    #[test]
++    fn the_room_shows_its_players_and_its_rows_are_the_launchers_actions() {
++        let ui = lobby_ui(Value::Null, room_of("open", false));
++        let mut menu = up();
++        menu.tick(Some(&ui));
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.title.as_str(), view.server.as_str(), view.keys.as_str(), view.dots), ("ZORO'S LOBBY", "CODE 7KX2Q", "A  CHOOSE", 0));
++        assert_eq!(view.rows.iter().map(|row| (row.name.as_str(), row.grey)).collect::<Vec<_>>(), [("READY", false), ("LEAVE", false)]);
++        assert_eq!(view.members, [
++            Member { name: "ZORO".into(), text: "HOST, READY".into(), wins: 2, me: false },
++            Member { name: "LUFFY".into(), text: "NOT READY".into(), wins: 1, me: true }
++        ]);
++        assert_eq!(view.panel, ["OPEN", "ZORO IS HERE: READY, AND THE", "MATCH STARTS.", "LUFFY JOINED."]);
++        // READY is the game's to do (it goes to the character select), LEAVE the launcher's
++        menu.take_sound();
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ready));
++        assert_eq!(menu.take_sound(), Some(Sound::Choose));
++        // B is not LEAVE: the cursor goes there, and A takes it
++        assert_eq!(tap(&mut menu, B, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 1);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_act what=leave".into())));
++        assert_eq!(menu.take_sound(), Some(Sound::Back));
++        // ready: the row is the way back
++        let ready = lobby_ui(Value::Null, room_of("starting", true));
++        let mut menu = up();
++        menu.tick(Some(&ready));
++        let view = menu.view(Some(&ready), Client::Live);
++        assert_eq!((view.rows[0].name.as_str(), view.panel[0].as_str()), ("NOT READY", "STARTS IN 3"));
++        assert_eq!(tap(&mut menu, A, &ready), Some(Act::Ask("lobby_act what=unready".into())));
++        // a match is on: the first row is grey and says so when taken
++        let on = lobby_ui(Value::Null, room_of("match", true));
++        let mut menu = up();
++        menu.tick(Some(&on));
++        assert!(menu.view(Some(&on), Client::Live).rows[0].grey);
++        assert_eq!(tap(&mut menu, A, &on), None);
++        assert_eq!(menu.view(Some(&on), Client::Live).foot, "NOT NOW");
++        // the host sees the digits beside the code
++        let mut mine = room_of("waiting", false);
++        mine["password"] = json!("4071");
++        let mine = lobby_ui(Value::Null, mine);
++        menu.tick(Some(&mine));
++        let view = menu.view(Some(&mine), Client::Live);
++        assert_eq!((view.server.as_str(), view.panel[0].as_str()), ("CODE 7KX2Q   PASSWORD 4071", "WAITING"));
++        // out of the room: the list, asked for anew
++        let out = lobby_ui(Value::Null, Value::Null);
++        menu.tick(Some(&out));
++        assert_eq!(menu.view(Some(&out), Client::Live).title, "LOBBIES");
++        assert_eq!(menu.press(Pad::default(), Some(&out), Client::Live), Some(Act::Ask("lobbies".into())));
++    }
++
++    #[test]
++    fn ready_in_a_room_waits_on_the_select_w_the_rooms_line() {
++        let menu = Menu::default();
++        let line = |room: Value| Select::of(Some(&lobby_ui(Value::Null, room)), Client::Live, None, None, &menu).line;
++        let mut alone = room_of("waiting", true);
++        alone["turn"] = json!("");
++        assert_eq!(line(alone), "WAITING FOR A PLAYER");
++        let mut open = room_of("open", true);
++        open["turn"] = json!("Zoro");
++        assert_eq!(line(open), "WAITING FOR ZORO");
++        assert_eq!(line(room_of("starting", true)), "THE MATCH STARTS IN 3");
++        assert_eq!(line(room_of("match", true)), "THE MATCH STARTS");
++    }
++
++    #[test]
++    fn a_lobbys_after_match_menu_goes_back_to_the_room() {
++        let ask = ask_line("id=lobby-7KX2Q/1 secs=60 select=1 opponent=Zoro ranked=0 me=Luffy wins=1-0 need=0 match=2 default=leave lobby=1");
++        assert!(ask.lobby);
++        let view = After::at(0, 0).view(&ask, None, 30);
++        assert_eq!((view.title.as_str(), view.time.as_str()), ("LOBBY", "BACK TO THE ROOM IN 30"));
++        assert_eq!(view.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["REMATCH", "CHARACTER SELECT", "BACK TO ROOM"]);
++        assert_eq!(After::at(2, 0).view(&ask, Some("leave"), 1).them, "BACK TO THE ROOM");
++        let left = ask_line("id=lobby-7KX2Q/1 secs=60 select=1 opponent=Zoro ranked=0 me=Luffy wins=1-0 need=0 match=2 default=leave lobby=1 them=leave");
++        assert_eq!(After::at(0, 0).view(&left, None, 30).them, "ZORO WENT BACK TO THE ROOM");
++        // the choice on the status line is still `leave`
++        let mut menu = After::default();
++        for _ in 0..=AFTER_TAKES {
++            menu.press(Pad::default(), &ask, None);
++        }
++        menu.press(B, &ask, None);
++        menu.press(Pad::default(), &ask, None);
++        assert_eq!(menu.press(A, &ask, None), Some("leave"));
++    }
++
+     /// a menu that is up, its buttons let go
+     fn up() -> Menu {
+         let mut menu = Menu::default();
+@@ -1172,10 +1948,12 @@ mod tests {
+         assert_eq!(tap(&mut menu, A, &ui), Some(Act::Queue("casual")));
+         assert_eq!(tap(&mut menu, DOWN, &ui), None);
+         assert_eq!(tap(&mut menu, A, &ui), Some(Act::Queue("ranked")));
+-        // lobbies aren't there yet: a note, no ask
++        // LOBBIES asks for the list and shows it; B is back on the row
+         assert_eq!(tap(&mut menu, DOWN, &ui), None);
+-        assert_eq!(tap(&mut menu, A, &ui), None);
+-        assert!(menu.view(Some(&ui), Client::Live).foot.starts_with("LOBBIES ARE IN THE LAUNCHER"));
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobbies".into())));
++        assert_eq!(menu.view(Some(&ui), Client::Live).title, "LOBBIES");
++        assert_eq!(tap(&mut menu, B, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 2);
+         // down twice more is BACK, and one more is around to the first row
+         tap(&mut menu, DOWN, &ui);
+         tap(&mut menu, DOWN, &ui);
+@@ -1406,10 +2184,15 @@ mod tests {
+         assert_eq!(menu.take_sound(), None, "once");
+         tap(&mut menu, A, &ui);
+         assert_eq!(menu.take_sound(), Some(Sound::Choose), "a search");
+-        // LOBBIES can't be taken: the refusal; SETTINGS opens, a value steps, B is back
++        // LOBBIES opens and B is back; w/ nobody signed in it can't be taken: the refusal. SETTINGS opens, a
++        // value steps, B is back
+         tap(&mut menu, DOWN, &ui);
+         menu.take_sound();
+         tap(&mut menu, A, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Choose));
++        tap(&mut menu, B, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Back));
++        tap(&mut menu, A, &self::ui("signed_out", "idle"));
+         assert_eq!(menu.take_sound(), Some(Sound::Refused));
+         tap(&mut menu, DOWN, &ui);
+         menu.take_sound();
+-- 
+2.55.0.windows.2
+

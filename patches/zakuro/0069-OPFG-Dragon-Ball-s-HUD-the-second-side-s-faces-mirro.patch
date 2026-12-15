@@ -1,0 +1,73 @@
+From c3e2df4a532737e54d8ef16a4971d636387a732c Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 05:24:00 -0500
+Subject: [PATCH 69/81] OPFG: Dragon Ball's HUD, the second side's faces
+ mirrored; no panel frame w/o a list
+
+Dragon Ball's own picture of a fighter for the second side is dark in the HUD's box: there the first side's picture is drawn mirrored. Our list's panel is framed only while there is a list: between the select and the stage select the game's picture is black, and an empty frame stood beside it.
+---
+ crates/zakuro/src/lib.rs    | 16 ++++++++++++++--
+ crates/zakuro/src/select.rs |  4 +++-
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 30402d5..856cad7 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1327,6 +1327,10 @@ impl App {
+                 let members = || now.teams.iter().enumerate().flat_map(|(side, team)| team.ids.iter().map(move |&id| (id, side)));
+                 if let Some(title) = &game.system.title {
+                     self.faces.want(title, members());
++                    if self.scene.dragon_ball() {
++                        // (the second side's fighters are drawn w/ the first side's pictures there)
++                        self.faces.want(title, now.teams.iter().skip(1).flat_map(|team| team.ids.iter().map(|&id| (id, 0))));
++                    }
+                 }
+                 let found = members().filter(|&(id, side)| self.faces.picture(id, side).is_some()).count();
+                 let names = |team: &hud::Team| team.ids.iter().map(|&id| faces::name(id).unwrap_or("?")).collect::<Vec<_>>().join(" ");
+@@ -2501,6 +2505,8 @@ impl App {
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let faces = &mut self.faces;
++        // (Dragon Ball's own HUD: the second side's small faces are the first side's pictures mirrored, see below)
++        let mirror_faces = self.scene.dragon_ball();
+         let letters = &mut self.letters;
+         let names = &self.names;
+         let mut actions = Vec::new();
+@@ -2517,9 +2523,15 @@ impl App {
+                             let max = egui::pos2((left + (shape.x + shape.w) * unit).round() / points, (top.y + (shape.y + shape.h) * unit).round() / points);
+                             let rect = egui::Rect::from_min_max(min, max);
+                             // the member's face where the game has the picture, else the plain box
+-                            match shape.face.and_then(|face| Some((faces.texture(ui.ctx(), face.id, face.side)?, face.tint))) {
++                            // Dragon Ball's picture of a fighter for the second side is dark in the box: there the
++                            // first side's picture is drawn mirrored (an assist has one picture for both)
++                            let mirrored = mirror_faces && shape.face.is_some_and(|face| face.side == 1 && !faces::assist(face.id));
++                            match shape.face.and_then(|face| Some((faces.texture(ui.ctx(), face.id, if mirrored { 0 } else { face.side })?, face.tint))) {
+                                 Some((texture, [r, g, b, a])) => {
+-                                    let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
++                                    let whole = match mirrored {
++                                        true => egui::Rect::from_min_max(egui::pos2(1.0, 0.0), egui::pos2(0.0, 1.0)),
++                                        false => egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
++                                    };
+                                     painter.image(texture, rect, whole, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+                                 }
+                                 None => {
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 01c04b0..53bd5ec 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -774,8 +774,10 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         painter.line_segment([egui::pos2(top.min.x, near), egui::pos2(top.max.x, near)], egui::Stroke::new(1.0, GOLD_DARK));
+     }
+     let canvas = Canvas::new(painter, top, 1.0, letters);
+-    canvas.framed(LEFT + 4.0, 4.0 - ABOVE, WIDTH - 8.0, HEIGHT - 8.0, RED_DARK, 1.0);
++    // (no list: no frame either, the plain ground beside the game's picture, as while the game fades between two
++    // of its screens)
+     let Some(list) = list else { return };
++    canvas.framed(LEFT + 4.0, 4.0 - ABOVE, WIDTH - 8.0, HEIGHT - 8.0, RED_DARK, 1.0);
+     let (left, right) = (LEFT + 10.0, LEFT + WIDTH - 10.0);
+     let head = 14.0 - ABOVE;
+     let (count, first, cursor) = match list {
+-- 
+2.55.0.windows.2
+

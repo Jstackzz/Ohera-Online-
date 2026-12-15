@@ -1,0 +1,4 @@
+# Strings the game copies into fixed buffers: <id>|<most characters>|<game>|<where, how found>. The build fails
+# when an English string is longer (markup counts: it is in the string the game copies).
+# Found in the running game (headless driver), checked by length tests; the buffer itself is not located yet.
+e56f51f9|32|op|main menu help line of Extras: 33 or more characters and Extras falls back to the main menu

@@ -1,0 +1,468 @@
+From 39686336eff058c0004ca93d9a65148f53068c86 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 05:54:01 -0500
+Subject: [PATCH 48/81] OPFG: Dragon Ball offline w/o the bottom screen
+
+A second game of the engine, Dragon Ball Z: Extreme Butoden (Japan) 1.6.0, told by its title id and two words of
+its code. Its menus have their bottom layouts drawn on the top screen, its fight is the top screen alone, its
+pause menu is a list of ours beside the top screen, its message box is drawn by the app, and its title has a
+line of ours. One Piece's own code stays One Piece's alone.
+The harness can do the same move for pictures: ZAKURO_BOTTOM_ON_TOP=manager,screen,flags[,from].
+---
+ crates/zakuro-core/examples/boot.rs |  28 ++++++++
+ crates/zakuro/src/lib.rs            |  19 +++--
+ crates/zakuro/src/scene.rs          | 103 ++++++++++++++++++++++------
+ crates/zakuro/src/select.rs         |  83 +++++++++++++++++++++-
+ 4 files changed, 207 insertions(+), 26 deletions(-)
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 5c0812f..9bf87e8 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -229,6 +229,14 @@ fn main() {
+                 .collect()
+         })
+         .unwrap_or_default();
++    // ZAKURO_BOTTOM_ON_TOP=`manager,screen,flags[,from]` (OPFG): b4 every frame from `from`, each loaded layout of the
++    // game's layout manager (the word at `manager`; its list of pointers at +0xC..+0x10) that is drawn on the bottom
++    // screen (the word at +`screen` is 1, the byte at +`flags` is 1) is put on the top screen, as the app does it
++    // for a menu (the app's scene.rs, `bottom_on_top`). One Piece: 0x520E3C,0x8C,0x90. Dragon Ball: 0x512E64,0x7C,0x80
++    let on_top: Option<(u32, u32, u32, u64)> = std::env::var("ZAKURO_BOTTOM_ON_TOP").ok().and_then(|spec| {
++        let mut parts = spec.split(',');
++        Some((number(parts.next()?)?, number(parts.next()?)?, number(parts.next()?)?, parts.next().and_then(|from| from.trim().parse().ok()).unwrap_or(0)))
++    });
+     let mut hashes = std::env::var_os("ZAKURO_HASH").map(|file| {
+         use std::io::Write;
+         let mut out = std::io::BufWriter::new(std::fs::File::create(&file).unwrap_or_else(|error| {
+@@ -458,6 +466,26 @@ fn main() {
+                 None => println!("frame {frame}: nowhere to poke {}", addr.name()),
+             }
+         }
++        if let Some((manager, screen, flags, _)) = on_top.filter(|on_top| frame >= on_top.3) {
++            let manager = system.memory.peek32(manager);
++            let (first, end) = match manager {
++                0 => (0, 0),
++                _ => (system.memory.peek32(manager + 0xC), system.memory.peek32(manager + 0x10)),
++            };
++            if first != 0 && end >= first && (end - first) / 4 <= 96 {
++                let mut moved = 0;
++                for at in (first..end).step_by(4) {
++                    let layout = system.memory.peek32(at);
++                    if layout != 0 && system.memory.peek32(layout + screen) == 1 && system.memory.peek32(layout + flags) & 0xFF00_FEFF == 1 {
++                        system.memory.write_bytes(layout + screen, &0u32.to_le_bytes());
++                        moved += 1;
++                    }
++                }
++                if moved != 0 {
++                    println!("frame {frame}: {moved} bottom layouts put on the top screen");
++                }
++            }
++        }
+         mic_frame.store(frame, std::sync::atomic::Ordering::Relaxed);
+         let frame_start = std::time::Instant::now();
+         let faults = system.memory.fault_summary().len();
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a4ab0a5..6d535d4 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1181,7 +1181,7 @@ impl App {
+             // for the frames between B on the online select and the online menu, when the game is on its VS menu)
+             // a menu, or the fight's pause menu: the game draws its bottom layout on the top screen for us
+             // (`Scene::bottom_on_top`), so the top screen is all there is to show. a game not known is used on both
+-            Screens::Follow if self.showing.both_screens() && !self.in_session() => match self.scene.known() {
++            Screens::Follow if self.showing.both_screens() && !self.in_session() => match self.scene.moves() {
+                 true => zakuro_gpu::ScreenLayout::TopOnly,
+                 false => zakuro_gpu::ScreenLayout::SideBySide,
+             },
+@@ -1211,7 +1211,12 @@ impl App {
+         let (moved, asked) = match &mut self.game {
+             Some(game) => {
+                 let moved = self.scene.bottom_on_top(&mut game.system, over);
+-                (moved, Some(()).filter(|_| (over || paused) && self.scene.known()).and_then(|_| select::asked(&mut |addr| game.system.memory.peek32(addr))))
++                let asked = match () {
++                    _ if (over || paused) && self.scene.known() => select::asked(&mut |addr| game.system.memory.peek32(addr)),
++                    _ if (over || paused) && self.scene.dragon_ball() => select::asked_dragon_ball(&mut |addr| game.system.memory.peek32(addr)).or_else(|| self.scene.note().filter(|_| over).map(select::noted)),
++                    _ => None,
++                };
++                (moved, asked)
+             }
+             None => (0, None),
+         };
+@@ -1224,6 +1229,10 @@ impl App {
+         }
+         if asked != self.asked {
+             match &asked {
++                Some(asked) if !asked.note.is_empty() => {
++                    self.ask_letters();
++                    log::info!(target: "opfg::scene", "{asked} on the top screen");
++                }
+                 Some(asked) => {
+                     self.ask_letters();
+                     let sentence = self.names.as_ref().and_then(|names| names.labelled(&asked.label)).is_some();
+@@ -1241,7 +1250,8 @@ impl App {
+         self.follow_online(asked, showing);
+         // the wide view: the fight's own scene, while its objects exist
+         let fight_on = match &mut self.game {
+-            Some(game) => game.system.memory.peek32(hud::FIGHT_ON) == 1,
++            Some(game) if self.scene.known() => game.system.memory.peek32(hud::FIGHT_ON) == 1,
++            Some(_) => false,
+             None => false,
+         };
+         if fight_on != self.fight_on {
+@@ -1250,7 +1260,7 @@ impl App {
+         }
+         self.set_wide(self.active.wide && scene::wide(showing, fight_on));
+         // our HUD stands in for the cards of the bottom screen: only where the arrangement leaves that screen out
+-        let cards_hidden = showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
++        let cards_hidden = self.scene.known() && showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
+         let was_on = self.hud.is_some();
+         let hud = match &mut self.game {
+             Some(game) if cards_hidden => hud::Hud::read(&mut |addr| game.system.memory.peek32(addr)),
+@@ -1296,6 +1306,7 @@ impl App {
+         let listed = match (&mut self.game, showing) {
+             (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
+             (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => select::Stages::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Stages),
++            (Some(game), scene::Showing::Fight { paused: true }) if paused && self.scene.dragon_ball() => select::Pause::read_dragon_ball(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Pause),
+             (Some(game), scene::Showing::Fight { paused: true }) if paused => select::Pause::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Pause),
+             _ => None,
+         };
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 322ea07..5d13e34 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -55,7 +55,7 @@ const LAYOUTS: u32 = 0x0052_0E3C;
+ const LAYOUTS_FIRST: u32 = 0xC;
+ const LAYOUTS_END: u32 = 0x10;
+ /// more of them than a screen ever has
+-const LAYOUTS_MOST: u32 = 16;
++const LAYOUTS_MOST: u32 = 96;
+ /// a layout object: the screen it is drawn on, 0 the top one and 1 the bottom one, and the bytes "loaded", "takes
+ /// touches", "shown" (the word of a loaded one is 0x00xx0x01). the game draws every loaded and shown layout of a
+ /// screen on that screen, so a bottom layout w/ a 0 here is drawn on the top screen, in its middle, over the top
+@@ -63,6 +63,27 @@ const LAYOUTS_MOST: u32 = 16;
+ const LAYOUT_SCREEN: u32 = 0x8C;
+ const LAYOUT_FLAGS: u32 = 0x90;
+ 
++/// a second game of the same engine, Dragon Ball Z: Extreme Butoden (Japan) 1.6.0: what the app knows of it is
++/// its scenes' classes and its layout manager (docs\engine\DBZ.md section 4 and 6, DBZ-SCREEN.md section 5 of the
++/// OPFG repository). its fight is shown on the top screen alone and every menu of it, its selects too, has its
++/// bottom layout drawn on the top screen; our lists, our HUD and the online menu are One Piece's alone
++const DRAGON_BALL: u64 = 0x0004_0000_0016_3C00;
++/// `battle_scene_alloc` of 1.6.0 and its first two instructions
++const DB_SIGN: (u32, [u32; 2]) = (0x001C_3C54, [0xE92D_4FF0, 0xE24D_D014]);
++const DB_APP: u32 = 0x0051_6184;
++const DB_TITLE: u32 = 0x004F_4B80;
++const DB_VERSUS: u32 = 0x004F_4F38;
++const DB_BATTLE: u32 = 0x004F_4504;
++/// its layout manager, and a layout object's fields: One Piece's less 0x10
++const DB_LAYOUTS: u32 = 0x0051_2E64;
++const DB_LAYOUT_SCREEN: u32 = 0x7C;
++const DB_LAYOUT_FLAGS: u32 = 0x80;
++/// its pause menu, `g_pause_menu`: the object's class, and the byte that is 1 while the menu is open (seen in the
++/// harness: 1 from Start to Start; the cursor is two bytes on, as in One Piece)
++const DB_PAUSE_MENU: u32 = 0x0051_8C24;
++const DB_PAUSE_CLASS: u32 = 0x004F_5DA8;
++const DB_PAUSE_OPEN: u32 = 0x244;
++
+ /// what the game shows
+ #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+ pub enum Showing {
+@@ -115,6 +136,8 @@ pub fn wide(showing: Showing, fight_on: bool) -> bool {
+ pub struct Scene {
+     /// the game running is one whose addresses are above, looked at once per game
+     known: Option<bool>,
++    /// the game running is Dragon Ball, looked at once per game
++    other: Option<bool>,
+     /// the scene's task, 0 w/o one, and its class
+     task: u32,
+     class: u32,
+@@ -128,6 +151,7 @@ impl Scene {
+     /// a new game runs: it gets looked at again
+     pub fn forget(&mut self) {
+         self.known = None;
++        self.other = None;
+         self.task = 0;
+         self.moved.clear();
+     }
+@@ -137,6 +161,23 @@ impl Scene {
+         self.known == Some(true)
+     }
+ 
++    /// the game running is one whose menus `bottom_on_top` can put on the top screen: One Piece or Dragon Ball
++    pub fn moves(&self) -> bool {
++        self.known() || self.other == Some(true)
++    }
++
++    /// the game running is Dragon Ball
++    pub fn dragon_ball(&self) -> bool {
++        self.other == Some(true)
++    }
++
++    /// words for the player where a screen of Dragon Ball's asks on the bottom screen w/ neither a layout to move
++    /// nor a box: its title (seen in the harness: "touch the screen", then "new game", then the three saves, all on
++    /// the bottom screen; Start, A and A go through them)
++    pub fn note(&self) -> Option<&'static str> {
++        (self.dragon_ball() && self.class == DB_TITLE).then_some("PRESS START, THEN A, THEN A")
++    }
++
+     /// the class of the scene `showing` saw, 0 w/o one: for the log, which names the menus by it
+     pub fn class(&self) -> u32 {
+         self.class
+@@ -148,10 +189,28 @@ impl Scene {
+             ours && SIGN.1.iter().zip(0..).all(|(&word, at)| system.memory.peek32(SIGN.0 + at * 4) == word)
+         });
+         if !known {
+-            return Showing::Menu;
++            let other = *self.other.get_or_insert_with(|| {
++                let ours = system.title.as_ref().is_some_and(|title| title.program_id() == DRAGON_BALL);
++                ours && DB_SIGN.1.iter().zip(0..).all(|(&word, at)| system.memory.peek32(DB_SIGN.0 + at * 4) == word)
++            });
++            if !other {
++                return Showing::Menu;
++            }
++            let mut read = |addr: u32| system.memory.peek32(addr);
++            let found = scene(&mut read, DB_APP);
++            self.task = found.unwrap_or(0);
++            self.class = found.map_or(0, &mut read);
++            return match self.class {
++                DB_VERSUS => Showing::Fight { paused: false },
++                DB_BATTLE => {
++                    let menu = read(DB_PAUSE_MENU);
++                    Showing::Fight { paused: menu != 0 && read(menu) == DB_PAUSE_CLASS && read(menu + DB_PAUSE_OPEN) & 0xFF == 1 }
++                }
++                _ => Showing::Menu,
++            };
+         }
+         let mut read = |addr: u32| system.memory.peek32(addr);
+-        let found = scene(&mut read);
++        let found = scene(&mut read, APP);
+         self.task = found.unwrap_or(0);
+         self.class = 0;
+         let Some(scene) = found else { return Showing::Menu };
+@@ -165,24 +224,26 @@ impl Scene {
+     /// the fight's pause menu comes and goes within one scene. gives how many layouts are on the top screen by it.
+     /// this writes into the game's memory (one word a layout), so it is not for a netplay session
+     pub fn bottom_on_top(&mut self, system: &mut System, over: bool) -> usize {
+-        if !self.known() {
+-            return 0;
+-        }
++        let (manager, screen_at, flags_at) = match (self.known(), self.other) {
++            (true, _) => (LAYOUTS, LAYOUT_SCREEN, LAYOUT_FLAGS),
++            (false, Some(true)) => (DB_LAYOUTS, DB_LAYOUT_SCREEN, DB_LAYOUT_FLAGS),
++            _ => return 0,
++        };
+         if self.moved_in != self.task {
+             self.moved.clear();
+             self.moved_in = self.task;
+         }
+-        for layout in layouts(&mut |addr| system.memory.peek32(addr)) {
+-            let screen = system.memory.peek32(layout + LAYOUT_SCREEN);
+-            let loaded = system.memory.peek32(layout + LAYOUT_FLAGS) & 0xFF00_FEFF == 1;
++        for layout in layouts(&mut |addr| system.memory.peek32(addr), manager) {
++            let screen = system.memory.peek32(layout + screen_at);
++            let loaded = system.memory.peek32(layout + flags_at) & 0xFF00_FEFF == 1;
+             let ours = self.moved.contains(&layout);
+             if over && loaded && screen == 1 {
+-                system.memory.write_bytes(layout + LAYOUT_SCREEN, &0u32.to_le_bytes());
++                system.memory.write_bytes(layout + screen_at, &0u32.to_le_bytes());
+                 if !ours {
+                     self.moved.push(layout);
+                 }
+             } else if !over && ours && screen == 0 {
+-                system.memory.write_bytes(layout + LAYOUT_SCREEN, &1u32.to_le_bytes());
++                system.memory.write_bytes(layout + screen_at, &1u32.to_le_bytes());
+             }
+         }
+         if !over {
+@@ -193,8 +254,8 @@ impl Scene {
+ }
+ 
+ /// the game's layout objects
+-fn layouts(read: &mut impl FnMut(u32) -> u32) -> Vec<u32> {
+-    let manager = read(LAYOUTS);
++fn layouts(read: &mut impl FnMut(u32) -> u32, manager: u32) -> Vec<u32> {
++    let manager = read(manager);
+     if manager == 0 {
+         return Vec::new();
+     }
+@@ -209,12 +270,12 @@ fn layouts(read: &mut impl FnMut(u32) -> u32) -> Vec<u32> {
+ /// for the launcher's link, which knows that the game is this one and that it stood on that select
+ pub fn left_select(system: &mut System) -> bool {
+     let mut read = |addr: u32| system.memory.peek32(addr);
+-    scene(&mut read).is_some_and(|scene| matches!(read(scene), VS_MENU | MAIN_MENU))
++    scene(&mut read, APP).is_some_and(|scene| matches!(read(scene), VS_MENU | MAIN_MENU))
+ }
+ 
+ /// the scene's task: the last one of the scenes' priority in the game's task list, the newer of two
+-fn scene(read: &mut impl FnMut(u32) -> u32) -> Option<u32> {
+-    let app = read(APP);
++fn scene(read: &mut impl FnMut(u32) -> u32, app: u32) -> Option<u32> {
++    let app = read(app);
+     if app == 0 {
+         return None;
+     }
+@@ -239,7 +300,7 @@ fn scene(read: &mut impl FnMut(u32) -> u32) -> Option<u32> {
+ #[cfg(test)]
+ fn layouts_of(words: &[(u32, u32)]) -> Vec<u32> {
+     let words: std::collections::HashMap<u32, u32> = words.iter().copied().collect();
+-    layouts(&mut |addr| words.get(&addr).copied().unwrap_or(0))
++    layouts(&mut |addr| words.get(&addr).copied().unwrap_or(0), LAYOUTS)
+ }
+ 
+ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing {
+@@ -287,7 +348,7 @@ mod tests {
+ 
+     fn shown(words: Vec<(u32, u32)>) -> Showing {
+         let mut read = memory(&words);
+-        match scene(&mut read) {
++        match scene(&mut read, APP) {
+             Some(scene) => {
+                 let class = read(scene);
+                 showing(class, &mut read, scene)
+@@ -311,14 +372,14 @@ mod tests {
+     fn the_scene_is_the_last_task_of_the_scenes_priority() {
+         let words = tasks(&[(0x0050_1BB4, 0x0100_1000), (0x0050_2AA8, SCENE), (BATTLE, SCENE), (0x0050_2054, 0x0800_0001), (0x0050_23B4, 0x3000_0000)]);
+         let mut read = memory(&words);
+-        assert_eq!(scene(&mut read), Some(0x0810_0200));
+-        assert_eq!(scene(&mut memory(&[])), None, "no application object yet");
++        assert_eq!(scene(&mut read, APP), Some(0x0810_0200));
++        assert_eq!(scene(&mut memory(&[]), APP), None, "no application object yet");
+         // the layout manager's list: pointers from the word at +0xC to the word at +0x10
+         let manager = [(LAYOUTS, 0x0810_0000), (0x0810_000C, 0x0811_65F0), (0x0810_0010, 0x0811_65FC), (0x0811_65F0, 0x08AA_0000), (0x0811_65F4, 0x08AA_1000)];
+         assert_eq!(layouts_of(&manager), vec![0x08AA_0000, 0x08AA_1000], "a null pointer in the list is left out");
+         assert_eq!(layouts_of(&[]), Vec::<u32>::new(), "no manager yet");
+         assert_eq!(layouts_of(&[(LAYOUTS, 0x0810_0000), (0x0810_000C, 0x0811_65F0), (0x0810_0010, 0x0911_65F0)]), Vec::<u32>::new(), "a list too long is not one");
+-        assert_eq!(scene(&mut memory(&tasks(&[(0x0050_1BB4, 0x0100_1000)]))), None, "no scene in the list");
++        assert_eq!(scene(&mut memory(&tasks(&[(0x0050_1BB4, 0x0100_1000)])), APP), None, "no scene in the list");
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 082769f..315e440 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -142,6 +142,8 @@ pub struct Asked {
+     pub yes: Option<bool>,
+     /// its two buttons are OK and Cancel, not Yes and No
+     pub cancel: bool,
++    /// not a box of the game's but words of ours (`noted`), when not empty
++    pub note: &'static str,
+ }
+ 
+ /// the game's message box, when one is up
+@@ -155,11 +157,47 @@ pub fn asked(read: &mut impl FnMut(u32) -> u32) -> Option<Asked> {
+         false => String::new(),
+     };
+     let two = read(BOX_ASKS) != 0 || read(BOX_BUTTONS) == 2;
+-    Some(Asked { label, yes: two.then(|| read(BOX_NO) == 0), cancel: read(BOX_ASKS) == 0 })
++    Some(Asked { label, yes: two.then(|| read(BOX_NO) == 0), cancel: read(BOX_ASKS) == 0, note: "" })
++}
++
++/// Dragon Ball's message box (Dragon Ball Z: Extreme Butoden, Japan, 1.6.0): the same box at its own addresses
++/// (seen: `CharSelect_Confirm` w/ two buttons and `CharSelect_BattleChar` w/ one stand at the label while those
++/// boxes of its character select are up, the word of the buttons 2 and 1, the word of "shown" 1, and 0 w/o a box;
++/// `MSG_AutoSave` is "shown" for some frames when the game saves).
++/// its box of two has OK and Cancel (seen: the select's)
++const DB_PAUSE_MENU: u32 = 0x0051_8C24;
++const DB_PAUSE_CLASS: u32 = 0x004F_5DA8;
++const DB_MODE: u32 = 0x0067_0124;
++const DB_BOX_LABEL: u32 = 0x0068_5624;
++const DB_BOX_BUTTONS: u32 = 0x0068_56B0;
++const DB_BOX_SHOWN: u32 = 0x0068_583C;
++const DB_BOX_SECOND: u32 = 0x0068_5880;
++
++/// Dragon Ball's message box, when one is up
++pub fn asked_dragon_ball(read: &mut impl FnMut(u32) -> u32) -> Option<Asked> {
++    // (a message w/o a button, as the one that the game is saving, is no box: it goes by itself)
++    if read(DB_BOX_SHOWN) != 1 || !matches!(read(DB_BOX_BUTTONS), 1 | 2) {
++        return None;
++    }
++    let bytes: Vec<u8> = (0..16).flat_map(|at| read(DB_BOX_LABEL + at * 4).to_le_bytes()).take_while(|&byte| byte != 0).collect();
++    let label = match bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') {
++        true => String::from_utf8(bytes).unwrap_or_default(),
++        false => String::new(),
++    };
++    Some(Asked { label, yes: (read(DB_BOX_BUTTONS) == 2).then(|| read(DB_BOX_SECOND) == 0), cancel: true, note: "" })
++}
++
++/// words of ours at the foot of the top screen, where a screen of the game's has what it asks on the bottom screen
++/// and neither a layout to move nor a box to read
++pub fn noted(note: &'static str) -> Asked {
++    Asked { label: String::new(), yes: None, cancel: false, note }
+ }
+ 
+ impl std::fmt::Display for Asked {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        if !self.note.is_empty() {
++            return write!(f, "a note of ours, {:?}", self.note);
++        }
+         let label = if self.label.is_empty() { "(no label)" } else { &self.label };
+         match (self.yes, self.cancel) {
+             (Some(yes), false) => write!(f, "{label} w/ {}", if yes { "Yes" } else { "No" }),
+@@ -227,6 +265,17 @@ impl Pause {
+         Some(Pause { cursor: (read(menu + PAUSE_CURSOR) >> 16 & 0xFF) as usize, mode: read(MODE) & 0xFF })
+     }
+ 
++    /// Dragon Ball's pause menu: the same object at its own address (seen in the harness: the cursor's byte is 3
++    /// when the menu opens, 0 after Down, 1 after Down again; its Free Battle has One Piece's four rows in One
++    /// Piece's order, and its message table has their four ids)
++    pub fn read_dragon_ball(read: &mut impl FnMut(u32) -> u32) -> Option<Pause> {
++        let menu = read(DB_PAUSE_MENU);
++        if menu == 0 || read(menu) != DB_PAUSE_CLASS {
++            return None;
++        }
++        Some(Pause { cursor: (read(menu + PAUSE_CURSOR) >> 16 & 0xFF) as usize, mode: read(DB_MODE) & 0xFF })
++    }
++
+     /// its entries' string ids, top to bottom; 0 for one whose words are not known here. VS Battle's four were
+     /// seen. the others are by CONTROLS.md's reading of the code (four entries, three in the story) and not seen
+     pub fn entries(&self) -> &'static [u32] {
+@@ -600,6 +649,11 @@ fn boxed(canvas: &Canvas, left: f32, middle: f32, sentence: &str, yes: Option<bo
+ /// stay on the bottom screen and not be seen
+ pub fn paint_asked(painter: &Painter, top: Rect, asked: &Asked, names: Option<&Names>, letters: Option<&Font>) {
+     let canvas = Canvas::new(painter, top, 1.0, letters);
++    if !asked.note.is_empty() {
++        canvas.framed(60.0, 206.0, 280.0, 26.0, RED_DARK, 1.0);
++        fitted(&canvas, 200.0, 219.5, Align2::CENTER_CENTER, asked.note, 12.0, GOLD, 264.0);
++        return;
++    }
+     canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.6);
+     let sentence = names.and_then(|names| names.labelled(&asked.label)).unwrap_or("");
+     boxed(&canvas, (400.0 - WIDTH) / 2.0, 120.0, sentence, asked.yes, asked.cancel);
+@@ -781,6 +835,33 @@ mod tests {
+         assert_eq!(Pause::read(&mut memory.read()).unwrap().entries(), &[0, 0, PAUSE_ON]);
+     }
+ 
++    #[test]
++    fn dragon_ball_s_box_and_pause_menu() {
++        let mut memory = Memory::default();
++        assert_eq!(asked_dragon_ball(&mut memory.read()), None);
++        // as its select's boxes were seen
++        memory.word(DB_BOX_SHOWN, 1);
++        memory.put(DB_BOX_LABEL, b"CharSelect_Confirm");
++        memory.word(DB_BOX_BUTTONS, 2);
++        assert_eq!(asked_dragon_ball(&mut memory.read()).unwrap().to_string(), "CharSelect_Confirm w/ OK of OK and Cancel");
++        memory.word(DB_BOX_SECOND, 1);
++        assert_eq!(asked_dragon_ball(&mut memory.read()).unwrap().to_string(), "CharSelect_Confirm w/ Cancel");
++        memory.word(DB_BOX_BUTTONS, 1);
++        assert_eq!(asked_dragon_ball(&mut memory.read()).unwrap().to_string(), "CharSelect_Confirm w/ OK");
++        // the message that the game is saving has no button: no box
++        memory.word(DB_BOX_BUTTONS, 0);
++        assert_eq!(asked_dragon_ball(&mut memory.read()), None);
++        assert_eq!(noted("PRESS START").to_string(), "a note of ours, \"PRESS START\"");
++
++        assert_eq!(Pause::read_dragon_ball(&mut memory.read()), None);
++        memory.word(DB_PAUSE_MENU, 0x080C_2B6C);
++        memory.word(0x080C_2B6C, DB_PAUSE_CLASS);
++        memory.put(0x080C_2B6C + PAUSE_CURSOR, &[1, 0xFF, 3, 0]);
++        memory.word(DB_MODE, 3);
++        let pause = Pause::read_dragon_ball(&mut memory.read()).unwrap();
++        assert_eq!((pause.cursor, pause.entries()), (3, &PAUSE_VS[..]));
++    }
++
+     #[test]
+     fn no_select_no_list() {
+         assert_eq!(Members::read(&mut Memory::default().read()), None);
+-- 
+2.55.0.windows.2
+

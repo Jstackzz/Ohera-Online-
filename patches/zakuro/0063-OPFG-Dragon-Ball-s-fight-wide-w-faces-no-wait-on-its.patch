@@ -1,0 +1,643 @@
+From 3e0eb9babf1916ad985bbad10529068b8081f768 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 01:59:02 -0500
+Subject: [PATCH 63/81] OPFG: Dragon Ball's fight wide w/ faces, no wait on its
+ result; a cross select's Dragon Ball fighters as 200 + n
+
+Dragon Ball's fight:
+- the wide view goes by the fight's own word (0x00672980 = 1), as the HUD already did
+- the HUD's boxes have the members' faces: fighters from ETC/DBZ_FaceIcon (the update's files are looked in
+  first), assists from Bottom/char's cards (the head's part of the card)
+- a network fight of Dragon Ball's has no result screen (the fight's last phase shows the winner; the class
+  after it is black): the after-match menu comes after 0.3 s instead of One Piece's six seconds
+- a card press logs what the game had for it (the gauge, the assists' waits, the fighter's flags), and the
+  fight's begin logs which way the two sides face
+
+One Piece's select of a cross session (OPFG_CROSS=1):
+- Dragon Ball's fighters are rows 200 + n (the session's id; 0 is an empty plate to the game, so Goku could not
+  be picked by his own id), and a team may be all Dragon Ball's
+- every fighter costs 99 there and no GP is written on a fighter's row
+- the stage select's rows have the six stages' own names
+- a Dragon Ball fighter's plate, which the game leaves empty, gets the fighter's card where the files have one
+  (Bottom/char/ch_P_<code>_EX.hip, laid by the OPFG repository's tools/formats/cross_cards.py)
+---
+ crates/zakuro/examples/online_picture.rs |   3 +-
+ crates/zakuro/src/faces.rs               | 147 ++++++++++++++++++-----
+ crates/zakuro/src/hud.rs                 |   9 +-
+ crates/zakuro/src/lib.rs                 |  25 +++-
+ crates/zakuro/src/link.rs                |  47 +++++---
+ crates/zakuro/src/names.rs               |   8 +-
+ crates/zakuro/src/select.rs              |  43 ++++++-
+ 7 files changed, 219 insertions(+), 63 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 4d795bf..984c2a3 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -91,6 +91,7 @@ fn main() {
+                 })
+                 .collect();
+             zakuro::select::List::Members(zakuro::select::Members {
++                guests: [0; 3],
+                 assists: kind == "assists",
+                 filter: number("filter") as u32,
+                 count: named("count").map_or(rows.len(), |_| number("count") as usize),
+@@ -156,7 +157,7 @@ fn main() {
+             }
+             if let Some(list) = &list {
+                 let ctx = ui.ctx().clone();
+-                zakuro::select::paint(&painter, screen, shown, Some(list), names.as_ref(), letters.as_ref(), &mut |id| faces.texture(&ctx, id, 0));
++                zakuro::select::paint(&painter, screen, shown, Some(list), names.as_ref(), letters.as_ref(), &mut |id, side| faces.texture(&ctx, id, side));
+             }
+             match (&after, &select) {
+                 _ if cover.is_some() => zakuro::online::paint_cover(&painter, screen, shown, cover.unwrap_or(""), (number("frame") / 20 % 4) as usize, letters.as_ref()),
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+index b256879..f9875c2 100644
+--- a/crates/zakuro/src/faces.rs
++++ b/crates/zakuro/src/faces.rs
+@@ -1,19 +1,32 @@
+ //! OPFG: the faces on our fight HUD (hud.rs), read from the player's own game when a fight needs them: none of
+ //! them is in this program. a fighter's is the face of the game's own life bar, an assist's is its card of the
+ //! bottom screen, cut to the head. docs\formats\FACES.md in the OPFG repository has the files and how they were
+-//! checked; the names are the game's file names of One Piece: Great Pirate Colosseum
++//! checked; the names are the game's file names of One Piece: Great Pirate Colosseum and of Dragon Ball Z: Extreme
++//! Butoden, which number their members as one list (Dragon Ball's from 0, One Piece's from 500)
+ 
+ use std::collections::HashMap;
+ 
+ use zakuro_gpu::texture::{sample_texel, TextureFormat};
+ 
+-/// the fighters, ids 500 to 522
+-/// Dragon Ball's 25 fighters by their id there, as One Piece's program names their files too
++/// Dragon Ball's 25 fighters, ids 0 to 24 (its files have the names in capitals)
+ const GUESTS: [&str; 25] = [
+     "gkn", "crr", "gsn", "pic", "rad", "nap", "vgn", "gnu", "frz", "gks", "vgs", "trk", "jet", "gss", "cel", "ghn", "ghs", "buz", "buj", "gtk", "gkg", "bil",
+     "bdk", "bri", "sgs",
+ ];
++/// Dragon Ball's assists, ids 25 to 154; eight of the ids are no assist
++const GUEST_ASSISTS: [&str; 130] = [
++    "kar", "kib", "den", "drw", "akk", "ubu", "kuu", "gur", "ymu", "ggs", "ggf", "zab", "jis", "sus", "jac", "jan", "cej", "gyn",
++    "dab", "tur", "chi", "dod", "trs", "bat", "", "", "pik", "vid", "pid", "pil", "hir", "frs", "frt", "vgm", "ves", "boj",
++    "bua", "msa", "mpo", "mfr", "mku", "yaj", "yam", "rik", "kme", "gkb", "gkf", "sai", "jtt", "jst", "jnn", "gts", "sgg", "sis",
++    "ten", "umi", "kin", "sin", "hci", "frf", "dbr", "jsn", "tpp", "rok", "ana", "whi", "uro", "ura", "gud", "spo", "cef", "ces",
++    "tap", "cic", "dge", "bab", "bub", "pan", "pua", "", "blu", "bul", "lun", "kai", "eld", "", "cya", "vgf", "tni", "ubs",
++    "jes", "mit", "jak", "gin", "gka", "ooz", "ykn", "", "", "vsg", "gfr", "", "gaj", "rus", "tus", "uus", "ros", "cus",
++    "shn", "", "scv", "vgd", "crp", "mra", "tow", "mss", "ske", "oyk", "tki", "tim", "sbt", "brf", "ghf", "snp", "vds", "btm",
++    "fro", "mgt", "kyb", "hit",
++];
++const FIRST_GUEST_ASSIST: u32 = 25;
+ 
++/// One Piece's fighters, ids 500 to 522
+ const FIGHTERS: [&str; 23] = [
+     "lufy", "zoro", "sanj", "robi", "fran", "nami", "chop", "usop", "brok", "sabo", "bart", "akai", "dofy", "jinb", "hanc", "tlow", "ukid", "fuji",
+     "tech", "teso", "luci", "cave", "asce",
+@@ -30,23 +43,62 @@ const ASSISTS: [&str; 102] = [
+ const FIRST_FIGHTER: u32 = 500;
+ const FIRST_ASSIST: u32 = 523;
+ 
++/// a Dragon Ball fighter as One Piece's program has it in a cross battle: 200 and its id (its EX form, and the id a
++/// session carries). its pictures and its name are the fighter's
++const EX: std::ops::Range<u32> = 200..225;
++
++fn plain(id: u32) -> u32 {
++    if EX.contains(&id) { id - EX.start } else { id }
++}
++
+ /// the game's name of a fighter or an assist
+ pub fn name(id: u32) -> Option<&'static str> {
+-    match id {
+-        // (Dragon Ball's fighters, guests of a cross session's select)
+-        0..25 => GUESTS.get(id as usize).copied(),
+-        FIRST_FIGHTER..FIRST_ASSIST => FIGHTERS.get((id - FIRST_FIGHTER) as usize).copied(),
+-        _ => ASSISTS.get(id.checked_sub(FIRST_ASSIST)? as usize).copied(),
++    match plain(id) {
++        id @ FIRST_GUEST_ASSIST..FIRST_FIGHTER => GUEST_ASSISTS.get((id - FIRST_GUEST_ASSIST) as usize).copied().filter(|name| !name.is_empty()),
++        id @ 0..FIRST_GUEST_ASSIST => GUESTS.get(id as usize).copied(),
++        id @ FIRST_FIGHTER..FIRST_ASSIST => FIGHTERS.get((id - FIRST_FIGHTER) as usize).copied(),
++        id => ASSISTS.get(id.checked_sub(FIRST_ASSIST)? as usize).copied(),
+     }
+ }
+ 
+-/// the file of its picture in the game's RomFS; a fighter has one a side, the second the first mirrored
++/// in place of a side: a fighter's whole card, the picture of its plate on One Piece's select. asked for Dragon
++/// Ball's fighters only, whose plates the game leaves empty (it has their names in no table of that screen)
++pub const CARD: usize = 2;
++
++/// what a picture is kept by: an assist's card is the same on both sides, a fighter's card has no side
++fn key(id: u32, side: usize) -> (u32, usize) {
++    match side {
++        CARD => (plain(id), CARD),
++        _ if assist(id) => (id, 0),
++        _ => (id, side.min(1)),
++    }
++}
++
++/// an assist, of either game: its picture is a card, the same on both sides
++pub fn assist(id: u32) -> bool {
++    !(id < FIRST_GUEST_ASSIST || EX.contains(&id) || (FIRST_FIGHTER..FIRST_ASSIST).contains(&id))
++}
++
++/// the file of its picture in a game's RomFS; a fighter has one a side, the second the first mirrored. two of Dragon
++/// Ball's files are not named as their member is (both programs have that exception in their code)
+ pub fn file(id: u32, side: usize) -> Option<String> {
+-    // (a guest's pictures are not among this game's faces)
+-    let name = name(id).filter(|_| id >= FIRST_FIGHTER)?;
+-    Some(match id < FIRST_ASSIST {
+-        true => format!("data_n3ds/ETC/OP_FaceIcon/BT_{}P_{name}.hip", side.min(1) + 1),
+-        false => format!("data_n3ds/Bottom/op_char/char_A_{name}.hip"),
++    let name = name(id)?;
++    if side == CARD {
++        // (the EX form's card: the form a cross battle plays)
++        return match plain(id) {
++            23 => Some("data_n3ds/Bottom/char/ch_P_BRL_EX.hip".to_owned()),
++            0..FIRST_GUEST_ASSIST => Some(format!("data_n3ds/Bottom/char/ch_P_{}_EX.hip", name.to_ascii_uppercase())),
++            _ => None,
++        };
++    }
++    let side = side.min(1) + 1;
++    Some(match plain(id) {
++        23 => format!("data_n3ds/ETC/DBZ_FaceIcon/BT_{side}P_BRL.hip"),
++        0..FIRST_GUEST_ASSIST => format!("data_n3ds/ETC/DBZ_FaceIcon/BT_{side}P_{}.hip", name.to_ascii_uppercase()),
++        125 => "data_n3ds/Bottom/char/ch_A_GFZ.hip".to_owned(),
++        FIRST_GUEST_ASSIST..FIRST_FIGHTER => format!("data_n3ds/Bottom/char/ch_A_{}.hip", name.to_ascii_uppercase()),
++        FIRST_FIGHTER..FIRST_ASSIST => format!("data_n3ds/ETC/OP_FaceIcon/BT_{side}P_{name}.hip"),
++        _ => format!("data_n3ds/Bottom/op_char/char_A_{name}.hip"),
+     })
+ }
+ 
+@@ -111,23 +163,40 @@ impl Picture {
+ }
+ 
+ /// an assist's card is 102 x 80 in the corner of its 128 x 128, a frame of 3 around the figure from the chest up:
+-/// the square in the middle of it, w/ the head, is what the HUD shows
++/// the square in the middle of it, w/ the head, is what the HUD shows (Dragon Ball's card is 100 x 79 there: the
++/// square is inside it too)
+ const CARD_HEAD: (usize, usize, usize) = (15, 3, 72);
+ 
+ /// what the HUD shows of a member's file
+ fn shown(id: u32, picture: Picture) -> Picture {
+     let (left, top, size) = CARD_HEAD;
+-    match id >= FIRST_ASSIST && picture.width >= left + size && picture.height >= top + size {
++    match assist(id) && picture.width >= left + size && picture.height >= top + size {
+         true => picture.part(left, top, size, size, 1),
+         false => picture,
+     }
+ }
+ 
+-/// the picture of a member from the game's own files, None where the game has none (the HUD keeps its plain box)
++/// the picture of a member from the game's own files, None where the game has none (the HUD keeps its plain box).
++/// the other game's fighters came w/ the game's update, so that is looked in first; the other game's cards are in
++/// neither: they are there when the player's build laid them over the game from their own copy of the other one
++/// (tools\formats\cross_cards.py in the OPFG repository)
+ pub fn load(title: &zakuro_fs::Title, id: u32, side: usize) -> Option<Picture> {
+-    let entry = title.romfs.as_ref()?.lookup(&file(id, side)?).ok()?;
+-    let hip = title.read_romfs(&entry, 0, entry.data_size as usize)?;
+-    Some(shown(id, decode(hip)?))
++    let path = file(id, side)?;
++    let titles = [title.update().map(|update| &update.title), Some(title)];
++    for title in titles.into_iter().flatten() {
++        if let Some(picture) = title.romfs.as_ref().and_then(|romfs| romfs.lookup(&path).ok()).and_then(|entry| decode(title.read_romfs(&entry, 0, entry.data_size as usize)?)) {
++            return Some(shown(id, picture));
++        }
++    }
++    titles.into_iter().flatten().filter_map(|title| title.layered.as_ref()).find_map(|layered| {
++        let (_, hip) = layered.modded_files(|laid| laid.eq_ignore_ascii_case(&path)).into_iter().next()?;
++        Some(shown(id, decode(&hip)?))
++    })
++}
++
++#[cfg(test)]
++pub(crate) fn key_of(id: u32, side: usize) -> (u32, usize) {
++    key(id, side)
+ }
+ 
+ /// the faces a fight has asked for so far, each read once
+@@ -143,8 +212,7 @@ impl Faces {
+     pub fn want(&mut self, title: &zakuro_fs::Title, members: impl Iterator<Item = (u32, usize)>) -> (usize, usize) {
+         let (mut read, mut found) = (0, 0);
+         for (id, side) in members {
+-            // an assist's card is the same on both sides
+-            let key = (id, if id < FIRST_ASSIST { side.min(1) } else { 0 });
++            let key = key(id, side);
+             if name(id).is_some() && !self.pictures.contains_key(&key) {
+                 let picture = load(title, key.0, key.1);
+                 read += 1;
+@@ -156,12 +224,12 @@ impl Faces {
+     }
+ 
+     pub fn picture(&self, id: u32, side: usize) -> Option<&Picture> {
+-        self.pictures.get(&(id, if id < FIRST_ASSIST { side.min(1) } else { 0 }))?.as_ref()
++        self.pictures.get(&key(id, side))?.as_ref()
+     }
+ 
+     /// the picture as the window's painter takes it
+     pub fn texture(&mut self, ctx: &egui::Context, id: u32, side: usize) -> Option<egui::TextureId> {
+-        let key = (id, if id < FIRST_ASSIST { side.min(1) } else { 0 });
++        let key = key(id, side);
+         if let Some(texture) = self.textures.get(&key) {
+             return Some(texture.id());
+         }
+@@ -184,14 +252,32 @@ mod tests {
+         assert_eq!(file(522, 1).as_deref(), Some("data_n3ds/ETC/OP_FaceIcon/BT_2P_asce.hip"));
+         assert_eq!(file(523, 1).as_deref(), Some("data_n3ds/Bottom/op_char/char_A_wrgo.hip"));
+         assert_eq!(file(624, 0).as_deref(), Some("data_n3ds/Bottom/op_char/char_A_nrob.hip"));
+-        // no member, a fighter of the other game, past the last assist
+-        for id in [0, 0xFFFF, 24, 200, 499, 625] {
++        // Dragon Ball's, w/ the two files that are not named as their member
++        assert_eq!(file(0, 0).as_deref(), Some("data_n3ds/ETC/DBZ_FaceIcon/BT_1P_GKN.hip"));
++        assert_eq!(file(23, 1).as_deref(), Some("data_n3ds/ETC/DBZ_FaceIcon/BT_2P_BRL.hip"));
++        assert_eq!(file(25, 1).as_deref(), Some("data_n3ds/Bottom/char/ch_A_KAR.hip"));
++        assert_eq!(file(125, 0).as_deref(), Some("data_n3ds/Bottom/char/ch_A_GFZ.hip"));
++        assert_eq!(file(154, 0).as_deref(), Some("data_n3ds/Bottom/char/ch_A_HIT.hip"));
++        // no member: the ids that are no assist of Dragon Ball's, past the last assist
++        // a Dragon Ball fighter's card for its plate; nobody else has one here
++        assert_eq!(file(200, CARD).as_deref(), Some("data_n3ds/Bottom/char/ch_P_GKN_EX.hip"));
++        assert_eq!(file(23, CARD).as_deref(), Some("data_n3ds/Bottom/char/ch_P_BRL_EX.hip"));
++        assert_eq!((file(500, CARD), file(30, CARD)), (None, None));
++        assert_eq!((key_of(201, CARD), key_of(1, CARD), key_of(523, 1), key_of(500, 7)), ((1, CARD), (1, CARD), (523, 0), (500, 1)));
++        // a fighter of Dragon Ball's in its EX form is the fighter
++        assert_eq!((file(200, 0), name(224), assist(210)), (file(0, 0), name(24), false));
++        for id in [49, 50, 104, 110, 122, 123, 126, 134, 155, 199, 225, 499, 625, 0xFFFF] {
+             assert_eq!(file(id, 0), None, "{id}");
+         }
+-        let mut names: Vec<&str> = FIGHTERS.iter().chain(&ASSISTS).copied().collect();
+-        names.sort();
+-        names.dedup();
+-        assert_eq!(names.len(), 125, "no name twice");
++        assert!(!assist(0) && !assist(24) && assist(25) && assist(154) && !assist(500) && !assist(522) && assist(523));
++        for names in [FIGHTERS.iter().chain(&ASSISTS[..]), GUESTS.iter().chain(&GUEST_ASSISTS[..])] {
++            let mut names: Vec<&str> = names.copied().filter(|name| !name.is_empty()).collect();
++            let all = names.len();
++            names.sort();
++            names.dedup();
++            assert_eq!(names.len(), all, "no name twice");
++            assert!(all == 125 || all == 147);
++        }
+     }
+ 
+     /// a HIP of one colour: every 4 x 4 block the same ETC1 block (both halves that colour, no change), fully solid
+@@ -237,6 +323,7 @@ mod tests {
+     fn an_assist_shows_the_head_of_its_card_and_a_fighter_all_of_its_face() {
+         let card = decode(&hip(128, 128, [0x40, 0x40, 0x40])).unwrap();
+         let head = shown(523, card.clone());
++        assert_eq!(shown(25, card.clone()), head, "Dragon Ball's card as One Piece's");
+         assert_eq!((head.width, head.height), (72, 72));
+         assert_eq!(card.part(0, 0, 128, 128, 2).rgba.len(), 64 * 64 * 4);
+         assert_eq!(&head.rgba[..4], &card.rgba[..4], "the mean of one colour is that colour");
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+index 64a99b2..a16fad5 100644
+--- a/crates/zakuro/src/hud.rs
++++ b/crates/zakuro/src/hud.rs
+@@ -41,17 +41,18 @@ pub const GAUGE: i32 = 7;
+ /// Dragon Ball Z: Extreme Butoden 1.6.0 has the same fight in another place (docs\engine\DBZ.md in the OPFG
+ /// repository: the object manager and the characters are One Piece's, the setup's teams are smaller): its object
+ /// manager's pointer, and in the setup the fighters' and the assists' ids, a word each, 0x68 a team
+-const DB_OBJMGR: u32 = 0x0051_670C;
++pub(crate) const DB_OBJMGR: u32 = 0x0051_670C;
++/// 1 while Dragon Ball's fight has its objects, as `FIGHT_ON` is One Piece's (DBZ-SCREEN.md section 10 there)
++pub(crate) const DB_FIGHT_ON: u32 = 0x0067_2980;
+ const DB_SETUP_IDS: u32 = 0x0067_035C;
+ const DB_SETUP_ASSISTS: u32 = 0x0067_0378;
+ const DB_SETUP_TEAM_SIZE: u32 = 0x68;
+ 
+ /// Dragon Ball's memory read as One Piece's: the words `Hud::read` and `cards::Fight::read` ask for, taken from
+-/// where Dragon Ball has them. there is no word that says the fight's objects exist: the caller reads only while
+-/// the game's scene is the fight, and the object manager's pointer stands in
++/// where Dragon Ball has them
+ pub fn dragon_ball<'a>(read: &'a mut impl FnMut(u32) -> u32) -> impl FnMut(u32) -> u32 + 'a {
+     move |addr| match addr {
+-        FIGHT_ON => u32::from(read(DB_OBJMGR) != 0),
++        FIGHT_ON => read(DB_FIGHT_ON),
+         OBJMGR => read(DB_OBJMGR),
+         _ if (SETUP_TEAM..SETUP_TEAM + 2 * SETUP_TEAM_SIZE).contains(&addr) => {
+             let (team, at) = ((addr - SETUP_TEAM) / SETUP_TEAM_SIZE, (addr - SETUP_TEAM) % SETUP_TEAM_SIZE);
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 94f7bc0..30402d5 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1283,6 +1283,7 @@ impl App {
+         // the wide view: the fight's own scene, while its objects exist
+         let fight_on = match &mut self.game {
+             Some(game) if self.scene.known() => game.system.memory.peek32(hud::FIGHT_ON) == 1,
++            Some(game) if self.scene.dragon_ball() => game.system.memory.peek32(hud::DB_FIGHT_ON) == 1,
+             Some(_) => false,
+             None => false,
+         };
+@@ -1335,6 +1336,13 @@ impl App {
+         self.hud = hud;
+         if was_on != self.hud.is_some() {
+             log::info!(target: "opfg::hud", "our fight HUD is {}", if was_on { "off" } else { "on" });
++            // where the two sides stand as the fight begins: the first team's fighter faces right from the left
++            if let (false, Some(game)) = (was_on, &mut self.game) {
++                let om = game.system.memory.peek32(if dragon_ball { hud::DB_OBJMGR } else { hud::OBJMGR });
++                let chars = game.system.memory.peek32(om + hud::OM_CHARS);
++                let faces = [0u32, 1].map(|team| if game.system.memory.peek32(chars + team * 5 * hud::CHAR_SIZE + 0x19C8) == 1 { "left" } else { "right" });
++                log::info!(target: "opfg::hud", "the fight begins: side 0's fighter faces {}, side 1's faces {}", faces[0], faces[1]);
++            }
+         }
+         // the list of a select screen, for our drawing of it beside the top screen
+         let listed = match (&mut self.game, showing) {
+@@ -1360,7 +1368,7 @@ impl App {
+             // the faces of its rows from the game's files, once each
+             if let (Some(list), Some(game)) = (&listed, &self.game) {
+                 if let Some(title) = &game.system.title {
+-                    self.faces.want(title, list.faces().into_iter().map(|id| (id, 0)));
++                    self.faces.want(title, list.faces().into_iter().map(|id| (id, 0)).chain(list.cards().into_iter().map(|id| (id, faces::CARD))));
+                 }
+             }
+             if listed.is_some() {
+@@ -2156,6 +2164,19 @@ impl App {
+             let keys = self.link.as_ref().map_or(0, |link| link.cards());
+             if let Some(press) = self.cards.frame(&mut input, self.keyboard.cards() | pads | keys, fight) {
+                 log::info!(target: "opfg::cards", "{press}");
++                // what the game will make of it: the team's gauge and its assists as the HUD read them a frame ago
++                if let (Some(hud), Some(_)) = (&self.hud, fight) {
++                    let mine = &hud.teams[team as usize & 1];
++                    let assists: Vec<String> = mine.slots.iter().filter_map(|slot| match slot {
++                        hud::Slot::Assist { state, cost } => Some(format!("{state:?} (cost {cost})")),
++                        hud::Slot::Fighter { .. } => None,
++                    }).collect();
++                    let om = game.system.memory.peek32(if self.scene.dragon_ball() { hud::DB_OBJMGR } else { hud::OBJMGR });
++                    let chars = game.system.memory.peek32(om + hud::OM_CHARS);
++                    let mut of = |team: u32, at: u32| game.system.memory.peek32(chars + team * 5 * hud::CHAR_SIZE + at);
++                    let (flags, faces, other) = (of(team, 0x1E8), of(team, 0x19C8), of(1 - (team & 1), 0x19C8));
++                    log::info!(target: "opfg::cards", "  team {team}: the gauge {}, assists {}; flags {:#010x}, faces {} (the other team {})", mine.gauge, assists.join(", "), flags, faces, other);
++                }
+             }
+         }
+         // OPFG: the character select's Crew button is on the bottom screen and has no key. w/ our list in that
+@@ -2516,7 +2537,7 @@ impl App {
+                             font.texture(ui.ctx());
+                         }
+                         let ctx = ui.ctx().clone();
+-                        select::paint(&painter, ui.ctx().viewport_rect(), top, list.as_ref(), names.as_ref(), letters.as_ref(), &mut |id| faces.texture(&ctx, id, 0));
++                        select::paint(&painter, ui.ctx().viewport_rect(), top, list.as_ref(), names.as_ref(), letters.as_ref(), &mut |id, side| faces.texture(&ctx, id, side));
+                     }
+                     if let Some((asked, top)) = &asked {
+                         let points = ui.ctx().pixels_per_point();
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 8e816f5..3e019a2 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -69,8 +69,11 @@ const NO_SEARCH: Duration = Duration::from_secs(3);
+ /// a test's answer to the after-match menu (`test=` in the ask) is given by itself, that long after the menu came up
+ const ANSWER_AFTER: Duration = Duration::from_secs(1);
+ /// w/ the launcher's menu contract the game's own result screen is seen for that long: a `hold` or a `park` that
+-/// comes sooner is done when it is over (the launcher sends one about a second after the result)
++/// comes sooner is done when it is over (the launcher sends one about a second after the result). Dragon Ball has
++/// no result screen in a network fight: the fight's own last phase shows the winner, and the scene after it is a
++/// few frames of bookkeeping on a black screen (docs\engine\DBZ-NET.md section 6 in the OPFG repository)
+ const RESULT_SHOW: Duration = Duration::from_secs(6);
++const NO_RESULT_SCREEN: Duration = Duration::from_millis(300);
+ /// LEAVE on the after-match menu waits that long for the launcher's `park`, then the game goes by itself
+ const LEAVE_ALONE: Duration = Duration::from_secs(3);
+ /// the game's pointer to the stage select's screen object, and in it the cursor of its list: the row on the screen in
+@@ -129,6 +132,8 @@ pub struct Game {
+     /// a byte of ours the library reads (opfg_menu.c): 1 while the select of a cross session is up. it lies in the
+     /// unused end of the page the program's BSS ends in
+     cross_select: Option<u32>,
++    /// how long the game's result screen is left on the screen after a session's match
++    result_show: Duration,
+ }
+ 
+ static ONE_PIECE: Game = Game {
+@@ -157,6 +162,7 @@ static ONE_PIECE: Game = Game {
+     lone: "500",
+     cross_stages: Some(6),
+     cross_select: Some(0x0070_AFF0),
++    result_show: RESULT_SHOW,
+ };
+ 
+ /// Dragon Ball's title
+@@ -199,6 +205,7 @@ static DRAGON_BALL: Game = Game {
+     lone: "0",
+     cross_stages: None,
+     cross_select: None,
++    result_show: NO_RESULT_SCREEN,
+ };
+ 
+ impl Game {
+@@ -1297,17 +1304,19 @@ impl GameLink {
+         let (_, team) = system.session_pick().filter(|(count, _)| *count > self.picks)?;
+         match self.of.committed {
+             Some(at) => Self::committed(system, at),
+-            None if self.cross => Some(as_guests(team)),
+             None => Some(team),
+         }
+     }
+ 
+     /// One Piece's select in a cross session (the switch OPFG_CROSS) offers Dragon Ball's 25 fighters after its
+     /// own 23 (docs\engine\TEAMS.md section 7 in the OPFG repository): while that select is up, the byte the
+-    /// library's cost function reads is 1 and the rows are in the select's list (cost 99, as the game prices a cross
+-    /// battle's fighters). the game makes the list anew when the tab or the cost's filter changes, w/ its own 23
+-    /// only: they are put back the frame after. the byte is 0 in a fight and while states are made, so it is in no
+-    /// state two games compare
++    /// library's cost function reads is 1 and the rows are in the select's list. a Dragon Ball fighter's row has 200
++    /// and its id, the id of its EX form that a session carries: the game's plates take 0 for an empty one, so the
++    /// fighter w/ id 0 could not be picked by its own id. every fighter costs 99 there, as the game prices a cross
++    /// battle's, and w/ that byte the library has the game take the select for a cross battle's where it asks (no
++    /// cost on a fighter's plate, the stage select's six stages). the game makes the list anew when the tab or
++    /// the cost's filter changes, w/ its own 23 only: the rows are put back the frame after. the byte is 0 in a
++    /// fight and while states are made, so it is in no state two games compare
+     fn cross_select(&self, system: &mut System) {
+         let Some(flag) = self.of.cross_select.filter(|_| self.cross) else { return };
+         let on = self.select && self.script.is_none() && matches!(self.at, At::Ready | At::Picking);
+@@ -1322,8 +1331,11 @@ impl GameLink {
+         let mut head = [0u8; 8];
+         system.memory.read_bytes(plates, &mut head);
+         if head[PLATES_TAB] == 1 && head[0] == OWN_FIGHTERS {
+-            let rows: Vec<u8> = (0..GUEST_FIGHTERS).flat_map(|id| [99, 0, id as u8, 0]).collect();
++            let rows: Vec<u8> = (0..GUEST_FIGHTERS).flat_map(|id| [99, 0, (GUEST + id) as u8, 0]).collect();
+             system.memory.write_bytes(plates + PLATES_LIST + u32::from(OWN_FIGHTERS) * 4, &rows);
++            for row in 0..u32::from(OWN_FIGHTERS) {
++                system.memory.write_bytes(plates + PLATES_LIST + row * 4, &[99]);
++            }
+             system.memory.write_bytes(plates, &[OWN_FIGHTERS + GUEST_FIGHTERS as u8]);
+             log::info!(target: "opfg::link", "a cross session's select: Dragon Ball's {GUEST_FIGHTERS} fighters are listed after One Piece's {OWN_FIGHTERS}");
+         }
+@@ -1423,7 +1435,7 @@ impl GameLink {
+                 }
+                 (_, None) => self.say("error the game stopped"),
+                 // the result screen is to be seen first: done when its time is over
+-                ("park" | "hold", Some(_)) if self.result_shows() && self.result_at.is_some_and(|at| at.elapsed() < RESULT_SHOW) => {
++                ("park" | "hold", Some(_)) if self.result_shows() && self.result_at.is_some_and(|at| at.elapsed() < self.of.result_show) => {
+                     self.pending = Some(if verb == "park" { "park" } else { "hold" });
+                 }
+                 ("park", Some(system)) => self.to_menu(system),
+@@ -1463,7 +1475,7 @@ impl GameLink {
+         }
+         let Some(system) = system else { return };
+         // the result screen was seen: what the launcher asked meanwhile
+-        if let Some(what) = self.pending.filter(|_| self.result_at.is_none_or(|at| at.elapsed() >= RESULT_SHOW)) {
++        if let Some(what) = self.pending.filter(|_| self.result_at.is_none_or(|at| at.elapsed() >= self.of.result_show)) {
+             self.pending = None;
+             log::info!(target: "opfg::link", "the result screen was seen: {what}");
+             match what {
+@@ -1865,14 +1877,8 @@ const PLATES_LIST: u32 = 0x20;
+ const OWN_FIGHTERS: u8 = 23;
+ const GUEST_FIGHTERS: u16 = 25;
+ 
+-/// a Dragon Ball fighter picked on One Piece's select (its id there, 0 to 24) goes into a session as the guest it
+-/// is in One Piece's program: 200 and its id
+-fn as_guests(mut team: Team) -> Team {
+-    for id in team.fighters.iter_mut().filter(|id| **id < GUEST_FIGHTERS) {
+-        *id += 200;
+-    }
+-    team
+-}
++/// a Dragon Ball fighter in One Piece's program: 200 and its id
++const GUEST: u16 = 200;
+ 
+ /// a line the launcher's file takes: plain ASCII, no line ends
+ fn plain(text: &str) -> String {
+@@ -2016,9 +2022,10 @@ mod tests {
+ 
+     #[test]
+     fn a_dragon_ball_fighter_picked_in_one_piece_is_a_guest() {
+-        let mut team = Team::parse("500").unwrap();
+-        team.fighters = [501, 1, 0xFFFF];
+-        assert_eq!(as_guests(team).fighters, [501, 201, 0xFFFF]);
++        // the pick has Goku as 200 (0 is an empty plate to the game), Luffy, and an assist: the team as it is picked
++        let team = team_of(&[200, 500, 523, 0xFFFF, 0]).unwrap();
++        assert_eq!((team.fighters, team.assists[0]), ([200, 500, 0xFFFF], 523));
++        assert_eq!(u32::from(GUEST) + u32::from(GUEST_FIGHTERS) - 1, 224);
+         assert_eq!((ONE_PIECE.cross_select, DRAGON_BALL.cross_select), (Some(0x0070_AFF0), None));
+     }
+ 
+diff --git a/crates/zakuro/src/names.rs b/crates/zakuro/src/names.rs
+index b384742..495c36b 100644
+--- a/crates/zakuro/src/names.rs
++++ b/crates/zakuro/src/names.rs
+@@ -23,6 +23,8 @@ const INSIDE: [&str; 3] = ["font.pac", "text.fontpac", "text.txt"];
+ const MEMBER: &str = "Chara_Name";
+ const STAGE: &str = "Stage_Name_OP";
+ const CROSS_STAGE: &str = "Stage_NameExVs";
++const CROSS_STAGES: [&str; 6] =
++    ["Stage_Name_OP05", "Stage_Name_OP08", "Stage_Name_OP12", "Stage_Name_CROSS_BATTLE_01", "Stage_Name_CROSS_BATTLE_02", "Stage_Name_CROSS_BATTLE_03"];
+ 
+ /// a label's id
+ fn hashed(label: &str) -> u32 {
+@@ -146,9 +148,11 @@ impl Names {
+         self.labelled(&format!("{STAGE}{:02}", index + 1))
+     }
+ 
+-    /// a cross battle's stage: it has a list of its own (six, three of them Dragon Ball's)
++    /// a cross battle's stage: it has a list of its own (six, three of them Dragon Ball's). One Piece's table has
++    /// them by these labels (docs\engine\MENUS.md section 4 in the OPFG repository), Dragon Ball's by its own
+     pub fn cross_stage(&self, index: u32) -> Option<&str> {
+-        self.labelled(&format!("{CROSS_STAGE}{:02}", index + 1))
++        let ours = CROSS_STAGES.get(index as usize).and_then(|label| self.labelled(label));
++        ours.or_else(|| self.labelled(&format!("{CROSS_STAGE}{:02}", index + 1)))
+     }
+ }
+ 
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 6d7f384..cdfadcd 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -25,6 +25,14 @@ const CURSOR: u32 = 0x249;
+ const CURSOR_FIRST: u32 = 0x11;
+ /// the pick, five s16 ids, 0xFFFF none (seen)
+ const PICK: u32 = 0x250;
++/// in the lists' data: the nine plates' ids, halves of words, 0 an empty one (docs\engine\TEAMS.md section 1 in the
++/// OPFG repository). and a Dragon Ball fighter's id on One Piece's select of a cross session
++const PLATE_IDS: u32 = 0x0C;
++const GUESTS: std::ops::Range<u32> = 200..225;
++/// a cross battle's price of a fighter: no price to show
++const NO_PRICE: u32 = 99;
++/// a column's plate on the top screen, inside its frame: the first one's left, their distance, and the size
++const PLATE: (f32, f32, f32, f32, f32) = (48.0, 104.0, 33.0, 97.0, 157.0);
+ /// the pointer to the list's own data
+ const PLATES: u32 = 0x240;
+ /// in that: how many rows the list has (seen: 23 fighters, 102 assists, 19 assists of GP 1)
+@@ -121,6 +129,9 @@ pub struct Members {
+     pub confirm: Option<bool>,
+     /// a message box of the game's is up
+     pub message: Option<Message>,
++    /// the three columns' fighters where they are Dragon Ball's (200 and the id, a cross session's; else 0): the
++    /// game leaves such a plate empty, and this program draws the fighter's card on it
++    pub guests: [u32; 3],
+ }
+ 
+ /// a message box of the game's
+@@ -581,10 +592,16 @@ impl Members {
+                 _ => Message { label: CLEAR_ALL, yes: Some(read(BOX_NO) == 0) },
+             }
+         });
++        // (the plates' ids are halves of words, the first three the columns' fighters)
++        let guests = [0u32, 1, 2].map(|column| {
++            let at = plates + PLATE_IDS + column * 2;
++            Some(read(at & !3) >> ((at & 3) * 8) & 0xFFFF).filter(|id| GUESTS.contains(id)).unwrap_or(0)
++        });
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let cursor = byte(charsel + CURSOR).checked_sub(CURSOR_FIRST).map(|row| row as usize).filter(|&row| row < rows.len());
+         Some(Members {
+             message,
++            guests,
+             assists: byte(plates + TAB) == TAB_ASSISTS,
+             filter: byte(plates + FILTER).min(7),
+             count,
+@@ -623,6 +640,14 @@ impl List {
+             List::Stages(_) | List::Pause(_) | List::Rows(_) => Vec::new(),
+         }
+     }
++
++    /// the fighters whose cards the plates show (faces.rs, `CARD`)
++    pub fn cards(&self) -> Vec<u32> {
++        match self {
++            List::Members(members) => members.guests.iter().copied().filter(|&id| id != 0).collect(),
++            _ => Vec::new(),
++        }
++    }
+ }
+ 
+ impl std::fmt::Display for List {
+@@ -688,7 +713,7 @@ fn fitted(canvas: &Canvas, x: f32, y: f32, align: Align2, line: &str, size: f32,
+ /// egui's points): all of the window that is not the top screen gets the menus' dark red, and the list stands at
+ /// the top screen's right. `face` gives a member's picture where the game has one. w/o a list (the game is between
+ /// the two screens, or its list is not there yet) the room is there w/ nothing in it
+-pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, names: Option<&Names>, letters: Option<&Font>, face: &mut dyn FnMut(u32) -> Option<egui::TextureId>) {
++pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, names: Option<&Names>, letters: Option<&Font>, face: &mut dyn FnMut(u32, usize) -> Option<egui::TextureId>) {
+     // the ground: everything around the game's picture
+     let ground = Color32::from_rgb(0x1E, 0x03, 0x04);
+     for rect in [
+@@ -732,7 +757,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
+                 let picture = canvas.rect(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0);
+                 canvas.fill(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0, 1.0, INK, 0.6);
+-                if let Some(texture) = face(row.id) {
++                if let Some(texture) = face(row.id, 0) {
+                     painter.image(texture, picture, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                 }
+                 if row.set {
+@@ -742,7 +767,17 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 let name = names.and_then(|names| names.member(row.id)).or(crate::faces::name(row.id)).unwrap_or("?");
+                 let ink = if on { INK } else { WHITE };
+                 fitted(&canvas, left + ROW - 2.0, y + 17.0, Align2::LEFT_CENTER, name, 12.0, ink, right - left - ROW - 12.0);
+-                canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
++                if row.cost != NO_PRICE {
++                    canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
++                }
++            }
++            // a Dragon Ball fighter's plate, which the game leaves empty: its card, from the top as far as the plate goes
++            for (column, &id) in members.guests.iter().enumerate() {
++                let (first, step, y, width, height) = PLATE;
++                if let Some(texture) = Some(id).filter(|&id| id != 0).and_then(|id| face(id, crate::faces::CARD)) {
++                    let part = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, (height / width / 2.0).min(1.0)));
++                    painter.image(texture, canvas.rect(first + column as f32 * step, y, width, height), part, Color32::WHITE);
++                }
+             }
+             if members.rows.is_empty() {
+                 canvas.text(LEFT + WIDTH / 2.0, ROWS_TOP + ROW * 2.5, Align2::CENTER_CENTER, "NOTHING HERE", 11.0, GREY);
+@@ -775,7 +810,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 for (at, &(id, _)) in members.iter().enumerate() {
+                     let x = left + 3.0 + at as f32 * 33.0;
+                     canvas.fill(x, y + 3.0, 31.0, 31.0, 1.0, INK, 0.6);
+-                    if let Some(texture) = face(id) {
++                    if let Some(texture) = face(id, 0) {
+                         painter.image(texture, canvas.rect(x, y + 3.0, 31.0, 31.0), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                     }
+                 }
+-- 
+2.55.0.windows.2
+

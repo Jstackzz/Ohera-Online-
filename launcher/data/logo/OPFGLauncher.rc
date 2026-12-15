@@ -1,0 +1,2 @@
+// The launcher's file icon (Explorer, shortcuts, the taskbar until Qt sets the window's): the stand-in logo (launcher/tools/make_logo.py)
+IDI_ICON1 ICON "opfg.ico"

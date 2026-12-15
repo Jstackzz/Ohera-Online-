@@ -1,0 +1,507 @@
+From d75c4d9e8d0259b5a8401ccfd9d0285cba57eb16 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 09:35:16 -0500
+Subject: [PATCH 01/81] Top screen with the bottom one inset, and keys and
+ buttons that touch the bottom screen
+
+A screen arrangement TopInset: the top screen fills the window and the bottom
+one sits small over its lower right corner; F10 puts the small one away and
+brings it back.
+
+Settings can list touch buttons: a key, a controller button or a push of the
+right stick that holds a finger on a spot of the bottom screen. A controller
+button used this way does nothing else, and the right stick stops being the
+C stick while any push of it is listed.
+
+Both follow what ExtremeFighters (kensaiken) does in its Zakuro for Dragon
+Ball Z: Extreme Butoden: the Overlay arrangement and the triggers that tap a
+character's card. Written anew against v0.2.33.
+---
+ crates/zakuro-gpu/src/backend/mod.rs | 14 ++++++
+ crates/zakuro/src/gamepad.rs         | 66 +++++++++++++++++++++++++---
+ crates/zakuro/src/input.rs           | 41 ++++++++++++++++-
+ crates/zakuro/src/lib.rs             | 42 +++++++++++++++---
+ crates/zakuro/src/settings.rs        | 40 ++++++++++++++++-
+ 5 files changed, 188 insertions(+), 15 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index b60cb43..e18b0e8 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -98,6 +98,9 @@ pub enum ScreenLayout {
+     BottomOnly,
+     /// the top screen big, the bottom one small at its lower right
+     LargeTop,
++    /// the top screen as big as the window lets it, the bottom one small over its lower right corner
++    /// (the arrangement ExtremeFighters gives its Zakuro, for games played on the top screen)
++    TopInset,
+ }
+ 
+ /// the orientation of both screens, north is up
+@@ -163,6 +166,7 @@ impl ScreenLayout {
+             ScreenLayout::TopOnly => (top_width, 240.0),
+             ScreenLayout::BottomOnly => (320.0, 240.0),
+             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
++            ScreenLayout::TopInset => (top_width, 240.0),
+         }
+     }
+ }
+@@ -174,6 +178,9 @@ pub const TOP_WIDTH: f32 = 400.0;
+ /// the bottom screen's size next to the big top one, half the console's
+ const LARGE_TOP_BOTTOM: (u32, u32) = (160, 120);
+ 
++/// how tall the bottom screen is over the top one, of the top screen's height
++const TOP_INSET: f32 = 0.3;
++
+ /// figures out where the screens go in a window, keeping the 3DS's aspect ratio (or the top screen top_w wide),
+ /// rotating and centering them, scaled by a whole number when integer asks and the window has room
+ /// a screen that doesn't show has no place
+@@ -222,6 +229,13 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+                 height: 240.0 * small,
+             })
+         }
++        ScreenLayout::TopInset => {
++            // a bit under a third of the top screen's height, a little off its edges
++            let height = (240.0 * scale * TOP_INSET).round();
++            let width = (height * 320.0 / 240.0).round();
++            let margin = (240.0 * scale * 0.015).round();
++            Some(Viewport { x: top_w * scale - width - margin, y: 240.0 * scale - height - margin, width, height })
++        }
+         ScreenLayout::TopOnly => None,
+         ScreenLayout::BottomOnly => Some(Viewport {
+             x: 0.0,
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 8547446..6ce1799 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -5,15 +5,20 @@ use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
+ use crate::pro_controller::{is_pro_controller, Controllers, Report};
+-use crate::settings::PadButtons;
++use crate::settings::{PadButtons, StickWay, TouchButton};
+ 
+ /// how far a stick has to lean b4 it counts, some rest a bit off center
+ const DEADZONE: f32 = 0.15;
+ 
++/// how far the right stick has to be pushed to touch a spot of the bottom screen
++const PUSHED: f32 = 0.6;
++
+ pub struct Gamepads {
+     /// none when the system couldn't be asked for controllers
+     gilrs: Option<Gilrs>,
+     buttons: PadButtons,
++    /// the buttons and pushes of the right stick that touch a spot of the bottom screen
++    touch_buttons: Vec<TouchButton>,
+     /// Pro Controllers read from their own reports, on macOS
+     pro: Controllers,
+     /// the buttons they held at the last poll, to tell which got pressed since
+@@ -30,13 +35,27 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new() }
++        Gamepads { gilrs, buttons, touch_buttons: Vec::new(), pro: Controllers::new(), pro_held: Vec::new() }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+         self.buttons = buttons;
+     }
+ 
++    pub fn set_touch_buttons(&mut self, touch_buttons: Vec<TouchButton>) {
++        self.touch_buttons = touch_buttons;
++    }
++
++    /// is a controller button one that touches the bottom screen, it does only that then
++    fn touches(&self, button: Button) -> bool {
++        self.touch_buttons.iter().any(|touch| touch.button == Some(button))
++    }
++
++    /// do pushes of the right stick touch the bottom screen, it's no C stick then
++    fn stick_touches(&self) -> bool {
++        self.touch_buttons.iter().any(|touch| touch.stick.is_some())
++    }
++
+     /// takes in what the controllers did since the last call and returns the buttons pressed meanwhile
+     pub fn poll(&mut self) -> Vec<Button> {
+         let mut pressed = Vec::new();
+@@ -71,13 +90,16 @@ impl Gamepads {
+     /// what the controllers hold down, over what the keyboard does
+     pub fn apply(&self, mut state: InputState) -> InputState {
+         let reports = self.pro.reports();
++        let c_stick = |right: [f32; 2]| if self.stick_touches() { [0.0; 2] } else { right };
+         for report in &reports {
+             for (button, bound) in self.buttons.map() {
+-                if report.buttons.contains(&bound) {
++                if report.buttons.contains(&bound) && !self.touches(bound) {
+                     state.buttons.set(button, true);
+                 }
+             }
+-            sticks(&mut state, report.left, report.right);
++            sticks(&mut state, report.left, c_stick(report.right));
++            // the mouse and the keyboard touch b4 a controller does
++            state.touch = state.touch.or_else(|| touched(&self.touch_buttons, |button| report.buttons.contains(&button), report.right));
+         }
+         let Some(gilrs) = &self.gilrs else { return state };
+         for (_, pad) in gilrs.gamepads() {
+@@ -85,7 +107,7 @@ impl Gamepads {
+                 continue;
+             }
+             for (button, bound) in self.buttons.map() {
+-                if pad.is_pressed(bound) {
++                if pad.is_pressed(bound) && !self.touches(bound) {
+                     state.buttons.set(button, true);
+                 }
+             }
+@@ -103,12 +125,28 @@ impl Gamepads {
+             }
+             let left = [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)];
+             let right = [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)];
+-            sticks(&mut state, left, right);
++            sticks(&mut state, left, c_stick(right));
++            state.touch = state.touch.or_else(|| touched(&self.touch_buttons, |button| pad.is_pressed(button), right));
+         }
+         state
+     }
+ }
+ 
++/// the spot of the bottom screen a controller touches, of the first touch button listed whose button it holds
++/// or whose way it pushes the right stick, up positive
++fn touched(touch_buttons: &[TouchButton], holds: impl Fn(Button) -> bool, [x, y]: [f32; 2]) -> Option<(u16, u16)> {
++    let pushed = |way| match way {
++        StickWay::Up => y > PUSHED,
++        StickWay::Down => y < -PUSHED,
++        StickWay::Left => x < -PUSHED,
++        StickWay::Right => x > PUSHED,
++    };
++    touch_buttons
++        .iter()
++        .find(|touch| touch.button.is_some_and(&holds) || touch.stick.is_some_and(pushed))
++        .map(TouchButton::at)
++}
++
+ /// the left stick is the circle pad and the right one the C stick, up positive like the console has it,
+ /// each once it leans past the deadzone
+ fn sticks(state: &mut InputState, [x, y]: [f32; 2], [cx, cy]: [f32; 2]) {
+@@ -152,6 +190,22 @@ pub fn button_name(button: Button) -> &'static str {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_button_or_a_push_of_the_right_stick_touches_its_spot() {
++        let spots = [
++            TouchButton { stick: Some(StickWay::Left), x: 58, y: 110, ..TouchButton::default() },
++            TouchButton { button: Some(Button::LeftTrigger2), stick: Some(StickWay::Up), x: 162, y: 70, ..TouchButton::default() },
++            TouchButton { button: Some(Button::RightThumb), x: 400, y: 150, ..TouchButton::default() },
++        ];
++        let none = |_| false;
++        assert_eq!(touched(&spots, none, [0.0, 0.0]), None);
++        assert_eq!(touched(&spots, none, [-1.0, 0.0]), Some((58, 110)));
++        assert_eq!(touched(&spots, none, [0.0, 1.0]), Some((162, 70)));
++        assert_eq!(touched(&spots, none, [0.0, 0.5]), None, "not pushed far enough");
++        assert_eq!(touched(&spots, |button| button == Button::LeftTrigger2, [0.0, 0.0]), Some((162, 70)));
++        assert_eq!(touched(&spots, |button| button == Button::RightThumb, [0.0, 0.0]), Some((319, 150)), "kept on the screen");
++    }
++
+     /// w/ no controller, or no way to ask for one, the keyboard's input goes thru as it was
+     #[test]
+     fn no_controller_leaves_the_keyboard_alone() {
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index 03964e1..55a41e7 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -3,7 +3,7 @@
+ use winit::keyboard::{KeyCode, PhysicalKey};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
+-use crate::settings::Keys;
++use crate::settings::{Keys, TouchButton};
+ 
+ /// piles up key state between frames
+ #[derive(Default)]
+@@ -15,6 +15,9 @@ pub struct Keyboard {
+     /// the C stick's, same deal
+     c_stick: [bool; 4],
+     touch: Option<(u16, u16)>,
++    /// the keys that touch a spot of the bottom screen, and whether each is held
++    touch_buttons: Vec<TouchButton>,
++    touch_held: Vec<bool>,
+     /// how the mouse tilts the console, see InputState::tilt
+     tilt: [f32; 2],
+ }
+@@ -29,8 +32,15 @@ impl Keyboard {
+         self.release();
+     }
+ 
++    /// the keys that touch a spot of the bottom screen from now on
++    pub fn set_touch_buttons(&mut self, touch_buttons: Vec<TouchButton>) {
++        self.touch_held = vec![false; touch_buttons.len()];
++        self.touch_buttons = touch_buttons;
++    }
++
+     /// lets go of everything, when the game stops seeing the keyboard
+     pub fn release(&mut self) {
++        self.touch_held.fill(false);
+         self.buttons = PadState::default();
+         self.circle = [false; 4];
+         self.c_stick = [false; 4];
+@@ -68,6 +78,11 @@ impl Keyboard {
+         if let Some(button) = self.button_for(code) {
+             self.buttons.set(button, pressed);
+         }
++        for (held, touch) in self.touch_held.iter_mut().zip(&self.touch_buttons) {
++            if touch.key == Some(code) {
++                *held = pressed;
++            }
++        }
+         let circle = [self.keys.circle_up, self.keys.circle_down, self.keys.circle_left, self.keys.circle_right];
+         let c_stick = [self.keys.c_up, self.keys.c_down, self.keys.c_left, self.keys.c_right];
+         for (held, bound) in self.circle.iter_mut().zip(circle).chain(self.c_stick.iter_mut().zip(c_stick)) {
+@@ -92,13 +107,15 @@ impl Keyboard {
+         let axis = |plus: bool, minus: bool| plus as i8 as f32 - minus as i8 as f32;
+         let [up, down, left, right] = self.circle;
+         let [c_up, c_down, c_left, c_right] = self.c_stick;
++        // the mouse on the bottom screen goes before a key that touches a spot of it, the first one listed of those held
++        let key_touch = || self.touch_held.iter().zip(&self.touch_buttons).find(|(held, _)| **held).map(|(_, touch)| touch.at());
+         InputState {
+             buttons: self.buttons,
+             circle_x: axis(right, left),
+             circle_y: axis(up, down),
+             c_stick_x: axis(c_right, c_left),
+             c_stick_y: axis(c_up, c_down),
+-            touch: self.touch,
++            touch: self.touch.or_else(key_touch),
+             tilt: self.tilt,
+         }
+     }
+@@ -117,6 +134,26 @@ mod tests {
+         assert!(!keyboard.state().buttons.contains(PadState::B), "X is no longer bound to anything");
+     }
+ 
++    #[test]
++    fn a_key_touches_its_spot_of_the_bottom_screen_while_held() {
++        let mut keyboard = Keyboard::new(Keys::default());
++        keyboard.set_touch_buttons(vec![
++            TouchButton { key: Some(KeyCode::Digit4), x: 162, y: 70, ..TouchButton::default() },
++            TouchButton { key: Some(KeyCode::Digit6), x: 266, y: 70, ..TouchButton::default() },
++        ]);
++        assert_eq!(keyboard.state().touch, None);
++        keyboard.key(PhysicalKey::Code(KeyCode::Digit6), true);
++        assert_eq!(keyboard.state().touch, Some((266, 70)));
++        keyboard.key(PhysicalKey::Code(KeyCode::Digit4), true);
++        assert_eq!(keyboard.state().touch, Some((162, 70)), "the first one listed");
++        keyboard.touch(Some((5, 5)));
++        assert_eq!(keyboard.state().touch, Some((5, 5)), "the mouse goes first");
++        keyboard.touch(None);
++        keyboard.key(PhysicalKey::Code(KeyCode::Digit4), false);
++        keyboard.key(PhysicalKey::Code(KeyCode::Digit6), false);
++        assert_eq!(keyboard.state().touch, None);
++    }
++
+     #[test]
+     fn the_c_stick_keys_push_the_c_stick() {
+         let mut keyboard = Keyboard::new(Keys::default());
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 301e984..b977cb8 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -93,10 +93,19 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+     }
+ 
+     let mut app = App {
+-        keyboard: Keyboard::new(settings.keys.clone()),
+-        gamepads: gamepad::Gamepads::new(settings.pad.clone()),
++        keyboard: {
++            let mut keyboard = Keyboard::new(settings.keys.clone());
++            keyboard.set_touch_buttons(settings.touch_buttons.clone());
++            keyboard
++        },
++        gamepads: {
++            let mut gamepads = gamepad::Gamepads::new(settings.pad.clone());
++            gamepads.set_touch_buttons(settings.touch_buttons.clone());
++            gamepads
++        },
+         scale: options.scale.unwrap_or(settings.scale).max(1),
+         layout: settings.layout,
++        inset_hidden: false,
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+         options,
+@@ -420,6 +429,8 @@ struct App {
+     scale: u32,
+     /// how the screens are arranged
+     layout: Screens,
++    /// the small bottom screen over the top one is put away for now, F10
++    inset_hidden: bool,
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
+@@ -547,7 +558,7 @@ impl ApplicationHandler for App {
+         match backend {
+             Ok((window, mut backend)) => {
+                 log::info!("presenting with the {} backend", backend.name());
+-                backend.set_layout(self.layout.screens());
++                backend.set_layout(self.screen_layout());
+                 backend.set_orientation(self.orientation.screen_orientation());
+                 backend.set_top_width(self.active.top_shape.width());
+                 backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+@@ -859,6 +870,13 @@ impl App {
+                     log::info!("{}", if self.paused { "paused" } else { "resumed" });
+                 }
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
++                KeyCode::F10 if self.layout == Screens::TopInset => {
++                    self.inset_hidden = !self.inset_hidden;
++                    let arrangement = self.screen_layout();
++                    if let Some(backend) = &mut self.backend {
++                        backend.set_layout(arrangement);
++                    }
++                }
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
+                 KeyCode::F5 if self.game.is_some() => self.save_state(),
+@@ -904,7 +922,7 @@ impl App {
+     fn touch(&mut self) {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+-        let (_, bottom) = layout(size.width, size.height, self.layout.screens(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++        let (_, bottom) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+         // w/ the top screen alone there's nothing to touch
+         let Some(bottom) = bottom else {
+             self.keyboard.touch(None);
+@@ -984,6 +1002,8 @@ impl App {
+         self.apply_microphone();
+         self.keyboard.set_keys(self.settings.keys.clone());
+         self.gamepads.set_buttons(self.settings.pad.clone());
++        self.keyboard.set_touch_buttons(self.settings.touch_buttons.clone());
++        self.gamepads.set_touch_buttons(self.settings.touch_buttons.clone());
+         self.apply_volume();
+         self.apply_layout();
+     }
+@@ -1036,6 +1056,14 @@ impl App {
+         }
+     }
+ 
++    /// how the screens go right now, the top one alone while its small bottom one is put away
++    fn screen_layout(&self) -> zakuro_gpu::ScreenLayout {
++        match self.layout {
++            Screens::TopInset if self.inset_hidden => zakuro_gpu::ScreenLayout::TopOnly,
++            layout => layout.screens(),
++        }
++    }
++
+     /// puts the screens' arrangement and the window scale to use, sizing the window to them
+     fn apply_layout(&mut self) {
+         if let Some(backend) = &mut self.backend {
+@@ -1049,8 +1077,10 @@ impl App {
+             self.layout = self.active.layout;
+             self.orientation = self.active.orientation;
+             self.top_shape = self.active.top_shape;
++            self.inset_hidden = false;
++            let arrangement = self.screen_layout();
+             if let Some(backend) = &mut self.backend {
+-                backend.set_layout(self.layout.screens());
++                backend.set_layout(arrangement);
+                 backend.set_orientation(self.orientation.screen_orientation());
+             }
+             // a full screen or maximized window keeps its size, resizing it would take it out of that, full screen fits it on leaving
+@@ -1066,7 +1096,7 @@ impl App {
+ 
+     /// the window size that fits the screens at the chosen scale
+     fn window_size(&self) -> winit::dpi::Size {
+-        let (width, height) = self.layout.screens().size(self.top_shape.width());
++        let (width, height) = self.screen_layout().size(self.top_shape.width());
+         let (width, height) = match self.orientation.screen_orientation().is_portrait() {
+             true => (height, width),
+             false => (width, height)
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 5f8d429..287268d 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -26,10 +26,12 @@ pub enum Screens {
+     TopOnly,
+     BottomOnly,
+     LargeTop,
++    TopInset,
+ }
+ 
+ impl Screens {
+-    pub const ALL: [Screens; 5] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly];
++    pub const ALL: [Screens; 6] =
++        [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopInset, Screens::TopOnly, Screens::BottomOnly];
+ 
+     pub fn name(self) -> &'static str {
+         match self {
+@@ -38,6 +40,7 @@ impl Screens {
+             Screens::TopOnly => "Top screen only",
+             Screens::BottomOnly => "Bottom screen only",
+             Screens::LargeTop => "Big top screen, small bottom one",
++            Screens::TopInset => "Top screen, small bottom one over its corner (F10 hides it)",
+         }
+     }
+ 
+@@ -48,6 +51,7 @@ impl Screens {
+             Screens::TopOnly => ScreenLayout::TopOnly,
+             Screens::BottomOnly => ScreenLayout::BottomOnly,
+             Screens::LargeTop => ScreenLayout::LargeTop,
++            Screens::TopInset => ScreenLayout::TopInset,
+         }
+     }
+ 
+@@ -495,6 +499,37 @@ impl PadButtons {
+     }
+ }
+ 
++/// a way the right stick can be pushed
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum StickWay {
++    Up,
++    Down,
++    Left,
++    Right,
++}
++
++/// a spot of the bottom screen that a key, a controller button or a push of the right stick touches while held,
++/// for games that keep a few buttons on the touch screen (ExtremeFighters does this for Dragon Ball's cards)
++/// the game sees a finger there, nothing else
++#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct TouchButton {
++    pub key: Option<KeyCode>,
++    pub button: Option<Button>,
++    pub stick: Option<StickWay>,
++    /// where on the bottom screen, in its 320x240 pixels
++    pub x: u16,
++    pub y: u16,
++}
++
++impl TouchButton {
++    /// the spot, kept on the screen
++    pub fn at(&self) -> (u16, u16) {
++        (self.x.min(319), self.y.min(239))
++    }
++}
++
+ /// what a game has of its own over the general settings, each one left out follows them
+ #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+@@ -591,6 +626,8 @@ pub struct Settings {
+     pub room_address: String,
+     pub room_name: String,
+     pub room_port: u16,
++    /// keys and controller buttons that touch a spot of the bottom screen, none unless the file lists some
++    pub touch_buttons: Vec<TouchButton>,
+ }
+ 
+ impl Default for Settings {
+@@ -630,6 +667,7 @@ impl Default for Settings {
+             room_address: String::new(),
+             room_name: String::new(),
+             room_port: zakuro_core::room::DEFAULT_PORT,
++            touch_buttons: Vec::new(),
+         }
+     }
+ }
+-- 
+2.55.0.windows.2
+

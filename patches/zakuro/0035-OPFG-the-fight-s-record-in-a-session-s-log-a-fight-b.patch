@@ -1,0 +1,408 @@
+From 81badb07278a50b56914d5316b1882650cabf8d5 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 17:36:48 -0500
+Subject: [PATCH 35/81] OPFG: the fight's record in a session's log; a fight
+ being taken down is not compared; a desync names the ranges
+
+- the log of a session gets one `f 1 key=value ...` line when the greetings are in: build id, the start state's
+  hash, stage, rounds, clock, both teams (Record, w/ line() and parse()). w/ the `m` and `w` lines it is all a
+  replay needs. a play w/o a greeting writes `# plays from: build=... start=...` to be held against it
+- ranges of the state hash that hang off the same pointer count together: when one is gone, all are. the game
+  takes a fight's blocks down over two frames at its end, the object manager last, and on one console a frame
+  later than on the other: two fights of 19 ended w/ a desync one frame b4 the result, w/ nothing different
+- a desync writes the hash range by range for the frame and the one b4 it (name=address:length:hash)
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback.rs         |   2 +-
+ crates/zakuro-core/src/rollback/net.rs     | 171 ++++++++++++++++++++-
+ crates/zakuro-core/src/rollback/regions.rs |  60 +++++++-
+ 3 files changed, 226 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback.rs b/crates/zakuro-core/src/rollback.rs
+index 3ddf3c5..46fb9a9 100644
+--- a/crates/zakuro-core/src/rollback.rs
++++ b/crates/zakuro-core/src/rollback.rs
+@@ -9,7 +9,7 @@ pub mod regions;
+ 
+ pub use checkpoint::{Rollback, Stats, Times};
+ pub use link::{GameLink, GameTeam, Link};
+-pub use net::{encode, Choice, End, SessionSetup, SessionState, Team};
++pub use net::{encode, Choice, End, Record, SessionSetup, SessionState, Team};
+ pub use regions::Regions;
+ 
+ /// ns the frames run again spent on the GPU's command lists and on the DSP's sound so far, to see what such a frame costs
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 4846694..1a9a3bf 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -130,6 +130,15 @@ impl Team {
+         Ok(())
+     }
+ 
++    /// the ids as `parse` takes them, in the game's order
++    pub fn text(&self) -> String {
++        let ids = |ids: &[u16]| ids.iter().take_while(|&&id| id != NOBODY).map(u16::to_string).collect::<Vec<_>>().join("+");
++        match ids(&self.assists) {
++            assists if assists.is_empty() => ids(&self.fighters),
++            assists => format!("{}/{assists}", ids(&self.fighters)),
++        }
++    }
++
+     fn bytes(&self) -> Vec<u8> {
+         let mut out = Vec::with_capacity(Team::BYTES);
+         self.fighters.iter().for_each(|id| out.extend_from_slice(&id.to_le_bytes()));
+@@ -171,6 +180,77 @@ impl Team {
+     }
+ }
+ 
++/// the fight of a session, as its log names it in one line: w/ each match's `m` line (the four seed words) and the
++/// `w` lines (the two words of every frame) it is all a replay needs to play the session again and get its `h` hashes
++/// `f 1 build=<id> start=<hash> stage=2 rounds=3 time=30 p1=500+501/523+524 p2=503/530+531 x1=<hex> x2=<hex>`:
++/// the library's build id, the hash of the start state the greeting compared (all writable memory but VRAM), the
++/// stage, the rounds (carried, not used), the clock's count (0: 99), both teams' ids in the game's order, and each
++/// team's colours and assist values as 7 bytes in hex
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Record {
++    pub build: String,
++    pub start: u64,
++    pub stage: u16,
++    pub rounds: u8,
++    pub time: u8,
++    pub teams: [Team; 2],
++}
++
++impl Record {
++    /// the record's version, the number after `f`
++    pub const VERSION: u32 = 1;
++
++    pub fn line(&self) -> String {
++        let extra = |team: &Team| team.colours.iter().chain(&team.assist_values).map(|byte| format!("{byte:02x}")).collect::<String>();
++        format!(
++            "f {} build={} start={:016x} stage={} rounds={} time={} p1={} p2={} x1={} x2={}",
++            Record::VERSION,
++            self.build,
++            self.start,
++            self.stage,
++            self.rounds,
++            self.time,
++            self.teams[0].text(),
++            self.teams[1].text(),
++            extra(&self.teams[0]),
++            extra(&self.teams[1])
++        )
++    }
++
++    /// a log's `f` line. None for another line, another version, or one w/ a key missing
++    pub fn parse(line: &str) -> Option<Record> {
++        let mut parts = line.split_whitespace();
++        if parts.next()? != "f" || parts.next()?.parse::<u32>().ok()? != Record::VERSION {
++            return None;
++        }
++        let keys: Vec<(&str, &str)> = parts.filter_map(|part| part.split_once('=')).collect();
++        let key = |name: &str| keys.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
++        let team = |ids: &str, extra: &str| {
++            let mut team = Team::parse(key(ids)?)?;
++            let extra = key(extra)?;
++            if extra.len() != 14 || !extra.is_ascii() {
++                return None;
++            }
++            let byte = |at: usize| u8::from_str_radix(&extra[at * 2..at * 2 + 2], 16).ok();
++            for at in 0..3 {
++                team.colours[at] = byte(at)?;
++            }
++            for at in 0..4 {
++                team.assist_values[at] = byte(3 + at)?;
++            }
++            Some(team)
++        };
++        Some(Record {
++            build: key("build")?.to_owned(),
++            start: u64::from_str_radix(key("start")?, 16).ok()?,
++            stage: key("stage")?.parse().ok()?,
++            rounds: key("rounds")?.parse().ok()?,
++            time: key("time")?.parse().ok()?,
++            teams: [team("p1", "x1")?, team("p2", "x2")?],
++        })
++    }
++}
++
+ /// what the app hands over to start a session against another PC
+ #[derive(Debug, Clone)]
+ pub struct SessionSetup {
+@@ -357,10 +437,13 @@ pub(crate) struct Net {
+     failed: Option<End>,
+     /// the console as the first match started from it: where another match starts
+     start_state: Option<Vec<u8>>,
++    /// a session against another PC: the build id and the start state's hash its greeting carries, for the log's record
++    greeted: Option<(String, u64)>,
+     /// matches started
+     matches: u32,
+     /// the session frame whose last run brought the result screen up, and the one that left it
+     marks: Marks,
++    parts: Parts,
+     sound: Sound,
+     /// the tick the end of the match became sure at, and who won it
+     over: Option<u64>,
+@@ -388,6 +471,34 @@ struct Marks {
+     newest: Option<u32>,
+ }
+ 
++/// the state hash of the newest frames, range by range: what a desync's report names
++#[derive(Default)]
++struct Parts {
++    /// taken for the frame that runs next
++    pending: Option<Vec<(u32, u32, u64)>>,
++    frames: VecDeque<(u32, Vec<(u32, u32, u64)>)>,
++}
++
++impl Parts {
++    const KEPT: usize = 128;
++
++    /// the hash just taken is of the state b4 this frame (a frame run again brings a new one)
++    fn taken_for(&mut self, frame: u32) {
++        if let Some(parts) = self.pending.take() {
++            self.frames.retain(|(kept, _)| *kept != frame);
++            self.frames.push_back((frame, parts));
++            if self.frames.len() > Parts::KEPT {
++                self.frames.pop_front();
++            }
++        }
++    }
++
++    fn line(&self, frame: u32, names: &[&str]) -> Option<String> {
++        let (_, parts) = self.frames.iter().find(|(kept, _)| *kept == frame)?;
++        Some(names.iter().zip(parts).map(|(name, (addr, len, hash))| format!("{name}={addr:08x}:{len:x}:{hash:016x}")).collect::<Vec<_>>().join(" "))
++    }
++}
++
+ /// what the fight's judge and the fighters' life say, read after a frame while the object manager is there
+ #[derive(Clone, Copy)]
+ struct Judged {
+@@ -595,6 +706,7 @@ struct Console<'a> {
+     outcome: FrameOutcome,
+     failed: &'a mut Option<End>,
+     marks: &'a mut Marks,
++    parts: &'a mut Parts,
+     sound: &'a mut Sound,
+     desync_at: Option<u32>,
+     /// OPFG_TEST_SHOW=skip: every frame run again skips the game's drawing, as b4 the black pictures were found
+@@ -604,7 +716,12 @@ struct Console<'a> {
+ impl Console<'_> {
+     fn hash_now(&mut self) -> u64 {
+         match self.sim {
+-            Some(regions) => self.system.hash_regions(regions),
++            Some(regions) => {
++                let parts = self.system.hash_parts(regions);
++                let hash = super::regions::fold(&parts);
++                self.parts.pending = Some(parts);
++                hash
++            }
+             None => self.system.hash_mapped().0,
+         }
+     }
+@@ -634,6 +751,7 @@ impl Game for Console<'_> {
+     }
+ 
+     fn run(&mut self, frame: u32, words: [Word; 2], again: bool) {
++        self.parts.taken_for(frame);
+         self.link.input = [words[0] as u32, words[1] as u32];
+         self.link.ready = 1;
+         if self.desync_at == Some(frame) {
+@@ -734,8 +852,10 @@ impl Net {
+             last_sent: u32::MAX,
+             failed: None,
+             start_state: None,
++            greeted: None,
+             matches: 0,
+             marks: Marks::default(),
++            parts: Parts::default(),
+             sound: Sound {
+                 file: std::env::var_os("OPFG_TEST_SOUND").and_then(|file| File::create(file).ok()),
+                 plain: var("OPFG_TEST_SEAM").as_deref() == Some("0"),
+@@ -850,6 +970,7 @@ impl Net {
+         let fight = Fight { teams: None, stage: 0, seeds: [[0; 2]; 2], rounds: 0, time: 0 };
+         let mut net = Net::new(side, role, fight, Play::Session(Box::new(live)), Stage::Connecting);
+         net.about = Some(about);
++        net.greeted = Some((String::from_utf8_lossy(&build).into_owned(), token));
+         net.press = true;
+         if net.sim.is_none() {
+             net.sim = link.sim.and_then(Regions::parse);
+@@ -952,6 +1073,10 @@ impl Net {
+         }
+         self.fight = Fight { teams: Some(teams), stage: host.stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
+         self.write(format!("# agreed: {:?}", self.fight));
++        if let Some((build, start)) = self.greeted.clone() {
++            let record = Record { build, start, stage: host.stage, rounds: host.rounds, time: host.time, teams };
++            self.write(record.line());
++        }
+         Ok(())
+     }
+ 
+@@ -1033,6 +1158,11 @@ impl Net {
+                 // what an earlier fight of this process left in the lib
+                 link.waiting = 0;
+                 link.ready = 0;
++                if self.log.is_some() && self.greeted.is_none() {
++                    // a play w/o a greeting (the words of a log played again): what a record's `build` and `start` are held against
++                    let start = system.hash_mapped().0;
++                    self.write(format!("# plays from: build={} start={start:016x}", String::from_utf8_lossy(&link.build)));
++                }
+             }
+             self.greet(system, link);
+             if self.end.is_some() {
+@@ -1151,6 +1281,7 @@ impl Net {
+             outcome: FrameOutcome::Completed,
+             failed: &mut self.failed,
+             marks: &mut self.marks,
++            parts: &mut self.parts,
+             sound: &mut self.sound,
+             desync_at: self.desync_at,
+             skip_all: var("OPFG_TEST_SHOW").as_deref() == Some("skip"),
+@@ -1183,6 +1314,15 @@ impl Net {
+         self.frame = live.peer.frame();
+         if let Some(desync) = live.peer.desync.take() {
+             self.write(format!("# DESYNC: the state b4 frame {} is {:016x} here and {:016x} on the other side", desync.frame, desync.ours, desync.theirs));
++            // range by range (name=address:length:hash), to hold against the other side's log
++            let names = self.sim.as_ref().map(|regions| regions.names()).unwrap_or_default();
++            let lines: Vec<String> = [desync.frame.saturating_sub(1), desync.frame]
++                .into_iter()
++                .filter_map(|frame| Some(format!("# DESYNC: b4 frame {frame} here: {}", self.parts.line(frame, &names)?)))
++                .collect();
++            for line in lines {
++                self.write(line);
++            }
+             self.failed.get_or_insert(End::Desync { frame: desync.frame });
+         }
+         if let Some(refused) = live.peer.refused.take() {
+@@ -1259,6 +1399,7 @@ impl Net {
+                         self.logged_words = 0;
+                         self.logged_hashes = 0;
+                         self.marks = Marks::default();
++                        self.parts = Parts::default();
+                         self.over = None;
+                         self.winner = None;
+                         self.chose = None;
+@@ -1422,3 +1563,31 @@ impl System {
+         (link.at_stage != 0).then(|| (link.at_stage, Team::from_link(&link.pick)))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_record_reads_back() {
++        let mut one = Team::parse("500+501/523+524").unwrap();
++        one.colours = [1, 0, 2];
++        one.assist_values = [0, 9, 0, 0];
++        let record = Record { build: "2ee85c9538cc1488".into(), start: 0x94A6_399C_CE16_8A67, stage: 14, rounds: 3, time: 30, teams: [one, Team::parse("503").unwrap()] };
++        let line = record.line();
++        assert_eq!(line, "f 1 build=2ee85c9538cc1488 start=94a6399cce168a67 stage=14 rounds=3 time=30 p1=500+501/523+524 p2=503 x1=01000200090000 x2=00000000000000");
++        assert_eq!(Record::parse(&line), Some(record));
++        // another line of the log, another version, a key missing
++        assert_eq!(Record::parse("w 12 0000 0000"), None);
++        assert_eq!(Record::parse(&line.replacen("f 1", "f 2", 1)), None);
++        assert_eq!(Record::parse(&line.replace(" stage=14", "")), None);
++        assert_eq!(Record::parse(&line.replace("x2=00000000000000", "x2=00")), None);
++    }
++
++    #[test]
++    fn a_team_is_written_as_it_is_read() {
++        for text in ["500", "500+501+502", "503/530+531+532+533", "520+521/594", "200+500/523+524"] {
++            assert_eq!(Team::parse(text).unwrap().text(), text);
++        }
++    }
++}
+diff --git a/crates/zakuro-core/src/rollback/regions.rs b/crates/zakuro-core/src/rollback/regions.rs
+index 218cf6c..7f1d1dc 100644
+--- a/crates/zakuro-core/src/rollback/regions.rs
++++ b/crates/zakuro-core/src/rollback/regions.rs
+@@ -29,11 +29,17 @@ impl Regions {
+         (!regions.is_empty()).then_some(Regions(regions))
+     }
+ 
++    /// the ranges' names, in their order
++    pub fn names(&self) -> Vec<&str> {
++        self.0.iter().map(|(name, ..)| name.as_str()).collect()
++    }
++
+     /// where each range is right now
+     pub fn resolve(&self, system: &mut System) -> Vec<(&str, u32, u32)> {
+-        self.0
++        let mut resolved: Vec<(u32, u32)> = self
++            .0
+             .iter()
+-            .map(|(name, chain, len)| {
++            .map(|(_, chain, len)| {
+                 let (mut addr, mut len) = (chain[0], *len);
+                 for step in &chain[1..] {
+                     let pointer = system.memory.peek32(addr);
+@@ -45,16 +51,60 @@ impl Regions {
+                     }
+                     addr = pointer.wrapping_add(*step);
+                 }
+-                (name.as_str(), addr, len)
++                (addr, len)
+             })
+-            .collect()
++            .collect();
++        let roots: Vec<Option<u32>> = self.0.iter().map(|(_, chain, _)| (chain.len() > 1).then_some(chain[0])).collect();
++        together(&roots, &mut resolved);
++        self.0.iter().zip(resolved).map(|((name, ..), (addr, len))| (name.as_str(), addr, len)).collect()
++    }
++}
++
++/// ranges that hang off the same pointer stand and fall together: when one of them is gone, the others count as gone
++/// the blocks of a fight all hang off the object manager's pointer, and the game takes them down over two frames at
++/// the fight's end, the manager itself last: on one console a frame later than on the other (seen in two fights, on the
++/// console whose own team had won). what is left of a fight being taken down is not the simulation any more
++fn together(roots: &[Option<u32>], resolved: &mut [(u32, u32)]) {
++    let gone: Vec<u32> = roots.iter().zip(resolved.iter()).filter(|(_, range)| **range == (0, 0)).filter_map(|(root, _)| *root).collect();
++    for (root, range) in roots.iter().zip(resolved.iter_mut()) {
++        if root.is_some_and(|root| gone.contains(&root)) {
++            *range = (0, 0);
++        }
+     }
+ }
+ 
+ impl System {
+     /// one hash of all the ranges, where they are and what they hold
+     pub fn hash_regions(&mut self, regions: &Regions) -> u64 {
++        fold(&self.hash_parts(regions))
++    }
++
++    /// each range by itself, in their order: where it is, how long, and the hash of what it holds
++    pub fn hash_parts(&mut self, regions: &Regions) -> Vec<(u32, u32, u64)> {
+         let resolved: Vec<(u32, u32)> = regions.resolve(self).into_iter().map(|(_, addr, len)| (addr, len)).collect();
+-        resolved.into_iter().fold(0, |hash, (addr, len)| super::combine(super::combine(hash, addr as u64), self.hash_range(addr, len)))
++        resolved.into_iter().map(|(addr, len)| (addr, len, self.hash_range(addr, len))).collect()
++    }
++}
++
++/// the one hash `hash_regions` gives, out of `hash_parts`
++pub fn fold(parts: &[(u32, u32, u64)]) -> u64 {
++    parts.iter().fold(0, |hash, &(addr, _, part)| super::combine(super::combine(hash, addr as u64), part))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn ranges_off_one_pointer_go_together() {
++        // two ranges off 0x100, one off 0x200, one at a fixed place
++        let roots = [Some(0x100), Some(0x100), Some(0x200), None];
++        let mut all_there = [(0x8000, 16), (0x9000, 32), (0xA000, 8), (0x300, 4)];
++        together(&roots, &mut all_there);
++        assert_eq!(all_there, [(0x8000, 16), (0x9000, 32), (0xA000, 8), (0x300, 4)]);
++        // one of the first pointer's is gone: both are, the others stay
++        let mut one_gone = [(0x8000, 16), (0, 0), (0xA000, 8), (0x300, 4)];
++        together(&roots, &mut one_gone);
++        assert_eq!(one_gone, [(0, 0), (0, 0), (0xA000, 8), (0x300, 4)]);
+     }
+ }
+-- 
+2.55.0.windows.2
+

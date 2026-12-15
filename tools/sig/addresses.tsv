@@ -1,0 +1,328 @@
+# name<TAB>kind<TAB>address[<TAB>site for data][<TAB>thumb]   binary: op-jp update (One Piece 1.1.0)
+# files (docs/engine/FILES.md)
+fs_mount_rom	func	00107404
+fs_mount_rom2	func	002FEEE4
+fs_open_selfncch	func	00109E68
+fs_register_archive	func	0032FD5C
+fs_unmount	func	002F98E8
+file_request_add	func	003301BC
+file_request_rom	func	002FF5C0
+file_request_rom2	func	002FF2FC
+file_request_content	func	002FF2C8
+file_thread_main	func	0024DCD4
+file_size_rom2	func	0024D940
+loader_set_path	func	002D2C74
+loader_read_by_prefix	func	002D72E4
+stream_open	func	002DA24C
+battle_load_fighter_files	func	001F9838
+story_script_load	func	00184950
+
+# everything below: docs/engine/MAP.md
+nn_main	func	00103D04
+main_loop	func	00225904
+hid_update	func	0040FA20
+task_list_update	func	002F272C
+task_add	func	00335848
+scene_update_base	func	0018FF38
+battle_scene_alloc	func	001DBAD4
+battle_scene_init	func	001DBE80
+battle_scene_run	func	001DD92C
+battle_scene_dtor	func	001DE610
+battle_frame	func	001DE160
+frame_skip_test	func	0030D74C
+battle_pause_request	func	00177350
+battle_pause_check	func	0016F2D8
+objmgr_init	func	00242414
+objmgr_update	func	0024294C
+objmgr_draw	func	002415C4
+objmgr_cmd_queue	func	002447B8
+objmgr_cmd_dispatch	func	002442B4
+objmgr_input_stage	func	002449E4
+objmgr_switch_request	func	00240AB0
+objmgr_assist_request	func	00241094
+rules_update	func	001F18D0
+rules_end_check	func	001F1740
+gfx_begin_task	func	0022F800
+render_task	func	0020A1AC
+present_task	func	00238A58
+device_update	func	001DE9F8
+device_is_down	func	001DEDC4
+touch_zone_test	func	002D9708
+touch_read	func	00260C3C
+pad_read	func	00261034
+pad_task_update	func	002CAF48
+pad_task_reset	func	002D7898
+pad_task_get	func	002D98B0
+keyconfig_get	func	00300A34
+battle_input_encode	func	002052F8
+battle_input_decode	func	002E3B38
+replay_get	func	00330FB0
+replay_record_input	func	0024EE54
+replay_feed_input	func	0024EBF4
+replay_end_frame	func	0024ED88
+replay_round_start	func	0024EAF4
+replay_init_rounds	func	0024E808
+char_read_input	func	001CD0E4
+char_cpu_think	func	001D94F0
+char_macro_play	func	001C4FA0
+char_set_cpu	func	0043EF18
+char_pad_task	func	002DE9F0
+setup_team_pad	func	002DE9E0
+setup_pad_team	func	002C4BD8
+touch_pressed	func	002F0438
+touch_in_rect	func	002F5CB8
+touch_active	func	002F985C
+touch_buttons_update	func	002F5F48
+rng_rand	func	002FA54C
+rng_rand0	func	002FA544
+rng_raw	func	0030D1EC
+rng_genrand	func	0030CD90
+rng_reload	func	00183F50
+rng_float	func	00183F18
+rng_seed	func	002C98F4
+rng_get	func	00336734
+obj_ctor	func	00459B1C
+char_ctor	func	001DB504
+char_pre_update	func	001D64A4
+obj_pre_update	func	00451E4C
+obj_update	func	0044ECE4
+obj_script_update	func	00454F0C
+bbs_step	func	00283B9C
+bbs_frame	func	004420D4
+bbs_find_label	func	00277F1C
+bbs_call	func	002829C8
+heap_new	func	00338340
+heap_new_array	func	003352F0
+heap_alloc	func	0032AE90
+setup_from_session	func	0024E554
+setup_assign_pads	func	002C3E38
+setup_is_crew_battle	func	002F1F80
+charsel_init	func	001B86B4
+charsel_commit_team	func	001BA42C
+main_menu_start_mode	func	00224D6C
+net_fight_get	func	002FD534
+net_role	func	002FD4F0
+net_session_get	func	0033110C
+net_frame	func	00215BD0
+net_send_input	func	00213A64
+net_get_input	func	002143A8
+net_advance	func	0021421C
+net_sync_check	func	002CDF48
+net_round_reset	func	002D99C8
+net_sync_task	func	0023EB3C
+net_sync_done	func	0023EE88
+net_make_header	func	00214498
+# globals: <address> <site of an 'ldr rX,[pc]' that loads it, or a base it is reached from>
+g_app	data	00523FD8	001043F4
+g_app2	data	00523FDC	0019026C
+g_objmgr	data	0052419C	00177350
+g_battle_setup	data	006823B8	00104444
+g_replay	data	00694CF8	00331024
+g_rng_states	data	00520CE0	002783B4
+g_touch	data	00520F74	00105978
+g_hid_pads	data	005A7244	001059CC
+g_device_pool	data	0055331C	001EEC54
+g_net_fight	data	00666BF8	002C3E5C
+g_net_session	data	00666D70	00331130
+g_heap	data	00529210	00107988
+g_pad_mask_table	data	00521D9C	00172968
+g_task_id_counter	data	00520CBC	00335888
+g_game_mode	data	006823C4	00104444
+g_local_pad	data	00684E64	00104444
+g_team_pad	data	00684E68	00104444
+g_frame_skip	data	00520DC8	0030D74C
+g_record_flag	data	005216F0	0024EE78
+g_keyconfig	data	006681EC	00300A80
+# save data (docs/engine/SAVE.md)
+save_thread_main	func	00410A74
+save_request_task	func	001EE8BC
+save_sequence_run	func	001BDD8C
+save_demo_check	func	00202FBC
+save_mgr_set	func	002FE8D8
+save_mount	func	0025AA30
+save_format	func	0025AB08
+save_commit	func	0025AAAC
+demo_archive_open	func	0025AE40
+g_save_block	data	006681C0	00175510
+g_save_request	data	006701C0	001BDD20
+g_save_mgr	data	00705E10	00175540
+# fight state, heap, sound (docs/engine/STATE.md)
+frame_pace	func	00183208
+camera_update	func	00246990
+battle_subobjs_update	func	00248F7C
+obj_release	func	00457840
+heap_free	func	00337200
+scratch_get	func	0033103C
+sound_start	func	0030D370
+sound_play_name	func	002FAF04
+sound_play_name2	func	002F1E5C
+sound_play_script	func	00282790
+sound_stop	func	002FF288
+sound_set_param	func	002D5858
+sound_is_playing	func	00282338
+g_camera	data	0068AA04	0017F1EC
+g_battle_misc	data	0068A9E0	0017999C
+g_battle_subobjs	data	00666BCC	00176FAC
+g_sound_table	data	00670320	0017773C
+# starting a network-versus fight (docs/engine/NETSTART.md)
+battle_net_ready_step	func	001DE3E4
+battle_scene_exit	func	001DD194
+battle_scene_new	func	0023D2C8
+versus_scene_exit	func	001F7554
+stage_scene_run	func	0023ECC8
+stage_scene_wait_sync	func	0023EE00
+result_scene_new	func	0023E8E4
+result_scene_init	func	0023D910
+result_scene_exit	func	0023DBA0
+result_count_record	func	0023E5A8
+net_result_get	func	002FD498
+net_conn_ready	func	00216C10
+net_loaded_notify	func	00216654
+net_all_in_state	func	002D9920
+net_send_go	func	00214A2C
+net_sender_get	func	002CF690
+net_sender_send	func	0023F0F8
+net_send_to	func	002CD950
+net_buffers_init	func	00335F08
+net_buffers_ready	func	003310F0
+net_queue_get_word	func	00249580
+net_queue_put_word	func	0024960C
+rules_setup	func	001F2358
+rules_round_end	func	002D543C
+replay_summary	func	0024E6F0
+pause_who	func	001750E8
+g_net_result	data	00667378	002FD4D8
+g_net_sender	data	005ABBC8	002CF6D8
+# cross battle (docs/engine/CROSS.md)
+versus_screen_update	func	00435800
+versus_screen_load	func	00436178
+versus_scene_alloc	func	001F7428
+bottom_cards_load	func	0024B818
+file_size_rom	func	0024D6EC
+session_is_cross	func	00300BC8
+vs_menu_exit	func	00225528
+# save unlocks (docs/engine/SAVE.md)
+save_new	func	0020330C
+save_unlock_fighter	func	002EEE34
+save_fighter_unlocked	func	00300BA0
+save_item_add	func	002F46D8
+save_item_take	func	002EE608
+save_flag_test	func	002F33E8
+roster_list	func	003013E8
+# draw half (docs/engine/STATE.md section 4)
+battle_draw_prelude	func	002D9F60
+obj_draw	func	0043D8BC
+obj_script_event	func	0043B1E8
+obj_pose_push	func	004545A0
+obj_sprite_draw	func	00456300
+stage_list_draw	func	0020A5E8
+stage_entry_draw	func	0041A9B4
+stage_draw	func	0040407C
+hud_draw	func	002049E4
+# menus (docs/engine/CONTROLS.md)
+pause_menu_update	func	002332F0
+menu_key_mask	func	0030D95C
+menu_key_pressed	func	0030AC0C
+menu_key_test	func	003018E0
+pad_map_set	func	002C328C
+charsel_pick	func	0017197C
+charsel_free_plate	func	00302498
+charsel_plate_of	func	003028F0
+charsel_cost	func	00302A64
+charsel_pick_update	func	001B92D4
+pack_pool_register	func	002FF740
+battle_load_voice_files	func	001FB960
+file_table_get	func	0033636C
+file_table_ptr	func	003002BC
+rules_round_judge	func	001F33E8
+team_life_half	func	0018FC74
+obj_event_on	func	0043F434
+obj_event_goto	func	0043E174
+obj_event_native	func	001CBE10
+bbs_exec	func	00278470
+char_index_find	func	001FEA74
+# one screen (docs/engine/SCREEN.md)
+cards_init	func	004125B8
+cards_update	func	00412180
+objmgr_char	func	002FBD2C
+objmgr_member	func	002FC080
+char_assist_left	func	001CB8F0
+pause_set	func	002FDDF4
+g_pause_menu	data	005265D8	001FDFFC
+g_bottom_sprites	data	00706EC0	0017668C
+# menus (docs/engine/MENUS.md)
+main_menu_update	func	0018D1C4
+main_menu_move	func	002F2B08
+main_menu_load	func	0018CAD8
+online_unlock	func	001E4EA0
+charsel_update	func	001BB6E8
+charsel_plate_set	func	00301E78
+charsel_plate_clear	func	003025B0
+charsel_scene_run	func	0023849C
+frame_draw	func	001E0458
+layout_draw_top	func	00408FA0
+layout_draw_bottom	func	004094C4
+layout_make	func	002F4458
+layout_archive_load	func	002F4368
+pane_find	func	0030D7DC
+button_by_id	func	00300FE4
+g_layout_mgr	data	00520E3C	001045E4
+g_main_menu_cursor	data	00526A00	00224BAC
+g_charsel	data	005269C8	0023803C
+g_charsel_data	data	00527D84	0016D394
+net_task_update	func	00217284
+net_task_ctor	func	0021855C
+net_state_run	func	002CD4B4
+net_connect_enter	func	00254058
+net_match_enter	func	0040CBF0
+net_menu_cmd	func	002D1078
+net_menu_mgr	func	002D20EC
+net_msg_pop	func	002C32F0
+net_msg_push	func	002D84CC
+net_dialog	func	002D9B30
+net_menu_scene_load	func	00209178
+net_menu_scene_start	func	00209038
+net_page_local_top	func	001FF0FC
+net_page_online_top	func	0020CD4C
+net_page_room	func	00226E54
+net_page_search_list	func	0020C1F0
+net_page_searching	func	00227898
+net_page_create_local	func	00230B08
+net_page_create_online	func	002399A4
+g_net_menu	data	00696F50	002D2110
+g_net_pages	data	00525C68	0020F9A8
+g_net_lib	data	00521C30	00336334
+g_assist_names	data	00523DF4	001F9FC4
+g_fighter_names	data	005239F8	00170D04
+fullscreen_picture_draw	func	00248D78
+draw_state_ctor	func	0040747C
+net_room_row	func	002E9308
+net_list_fill	func	0020B8B4
+pane_set_message	func	002D8048
+dialog_open	func	002F1C1C
+dialog_answer	func	002F1B18
+dialog_desc	func	0030B298
+dialog_get	func	002FDAE8
+sound_record	func	0030D768
+sound_play	func	0030AF2C
+net_page_ranking	func	0023BBD8
+net_page_search_rule_local	func	00231730
+net_page_search_rule_online	func	0023A71C
+spinner_draw	func	0016D950
+hud_make	func	001F2358
+hud_make_b	func	001F2370
+menu_sound	func	00302B5C
+net_timers_tick	func	001F70C8
+net_timers_get	func	002EBB50
+dlc_check	func	001EDD18
+saved_teams_dlc_clean	func	001EBAF0
+session_is_crew	func	001E4CEC
+charsel_timer	func	001B8B08
+save_language	func	0032BB78
+result_screen_update	func	001E7AB0
+result_scene_update	func	0023DD38
+charsel_scene_exit	func	002381A4
+charsel_plates_restore	func	002E72E0
+screen_wait_tick	func	002F4790
+setup_members_clear	func	002E9940
+charsel_list_update	func	001B883C

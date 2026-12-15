@@ -1,0 +1,348 @@
+# One Piece: Great Pirate Colosseum 1.1.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# The strings One Piece shares with Dragon Ball's table: our own English, written from the Japanese. They took the
+# Dragon Ball USA dump's English before; that dump is optional, and two players with different text packs never meet.
+# Format: <string id>|<English>; \n is a line break, ^n; and ^n are the game's own line breaks, * is drawn as ※.
+
+# --- Dragon Ball names (established English names)
+2fd09626|Devilman
+2fd097b7|Announcer
+2fd0da14|Babidi
+2fd0da26|Burter
+2fd0dbb8|Bardock
+2fd0de66|Beerus
+2fd0e00a|General Blue
+2fd0e19a|Bojack
+2fd0e334|Broly
+2fd0e4c7|Evil Buu
+2fd0e4c8|Bubbles
+2fd0e4d0|Kid Buu
+2fd0e4d2|Bulma
+2fd0e4e0|Mr. Buu
+2fd1258d|Cell (1st Form)
+2fd12591|Cell Jr.
+2fd12593|Cell (Perfect Form)
+2fd1259a|Cell (2nd Form)
+2fd1272b|Chilled
+2fd127ae|Chi-Chi
+2fd12c8e|Krillin
+2fd12e2a|Naturon Shenron
+2fd1303c|Chiaotzu
+2fd16cb6|Dabura
+2fd16d4f|Dr. Brief
+2fd16ee6|Dende
+2fd16fef|Dr. Gero
+2fd17436|Dodoria
+2fd175e4|Dr. Wheelo
+2fd1bbec|Grand Elder Guru
+2fd20875|Frieza (1st Form)
+2fd20882|Frieza (2nd Form)
+2fd20883|Frieza (3rd Form)
+2fd20889|Frieza (Final Form)
+2fd248b1|Garlic Jr.
+2fd24b6e|Golden Frieza
+2fd24be3|Gogeta (S. Saiyan 4)
+2fd24bf0|Gogeta (S. Saiyan)
+2fd24c74|Gohan (Unleashed)
+2fd24c79|Gohan (Teen/SS)
+2fd24cfd|Gine
+2fd24e02|Goku (Baby)
+2fd24e03|Goku (Kid)
+2fd24e07|Goku (S. Saiyan 4)
+2fd24e08|Goku (SSG)
+2fd24e0f|Goku
+2fd24e14|Goku (Super Saiyan)
+2fd24fb1|Captain Ginyu
+2fd25257|Gohan (Kid)
+2fd2525c|Gohan (Kid/SS)
+2fd252dd|Gotenks (S. Saiyan)
+2fd252e5|Goten (Kid)
+2fd2535f|Guldo
+2fd2536d|Great Saiyaman
+2fd2558d|Little Gohan
+2fd29313|Eighter
+2fd29652|Hirudegarn
+2fd3249d|Jackie Chun
+2fd324a5|Jaco
+2fd324a8|Janemba
+2fd326d1|Super 17
+2fd326d2|Android 18
+2fd328f5|Jeice
+2fd32b9d|Android 19
+2fd32e4a|Android 17
+2fd32e50|Android 16
+2fd32ed9|Super Android 13
+2fd36df4|King Kai
+2fd36dfd|Korin
+2fd37235|Kibito
+2fd37241|Flying Nimbus
+2fd3745c|Master Roshi
+2fd378b4|Cooler
+2fd3c1fe|Launch
+2fd4034c|Mecha Frieza
+2fd404e9|Mighty Mask
+2fd405fc|Metal Cooler
+2fd408a3|Mr. Popo
+2fd40a30|Hercule
+2fd449ee|Nappa
+2fd49ac7|Great Ape
+2fd4dc8e|Pan
+2fd4e0cb|Piccolo
+2fd4e0cc|King Piccolo
+2fd4e0d3|Pikkon
+2fd4e0d4|Pilaf, Shu & Mai
+2fd4e735|Puar
+2fd56f26|Raditz
+2fd57375|Recoome
+2fd576ab|Old Kai
+2fd576b3|Oceanus Shenron
+2fd579e9|Haze Shenron
+2fd5b87c|Saibaman
+2fd5bbb0|Grandpa Gohan
+2fd5bbbc|Goku (SSGSS)
+2fd5bc40|Shenron
+2fd5bcc9|Supreme Kai
+2fd5bcce|Omega Shenron
+2fd5c089|Spopovich
+2fd5c33a|Nuova Shenron
+2fd601d4|Tapion
+2fd603f6|Tien
+2fd60619|Time Machine
+2fd608c2|Monster Carrot
+2fd609db|Mercenary Tao
+2fd60ae8|Future Trunks (SS)
+2fd60af0|Trunks (Kid)
+2fd60c8a|Turles
+2fd60c8b|Eis Shenron
+2fd64bb1|Super Uub
+2fd64bb3|Uub
+2fd6518a|Turtle
+2fd6542f|Baba
+2fd6543d|Oolong
+2fd655dc|Rage Shenron
+2fd6969d|Vegito (S. Saiyan)
+2fd697a2|Vegeta (S. Saiyan 4)
+2fd697a9|Majin Vegeta
+2fd697aa|Vegeta
+2fd697af|Vegeta (S. Saiyan)
+2fd698b2|Videl
+2fd69e0f|Vegeta (SSGSS)
+2fd6e17f|Whis
+2fd77063|Yajirobe
+2fd77066|Yamcha
+2fd775c1|Yakon
+2fd776da|Yamu
+2fd7b9ac|Zarbon
+96f65757|Cell
+b6261d2c|Bardock (S. Saiyan)
+b6261d2d|Bulla
+b6261d2e|Kami
+b6261d2f|Heroes Link
+b6261d30|Heroes Link
+b6261d31|Movie Cast
+c9373f98|Frieza
+d254eacd|Bardock
+1bc93fe6|Trunks
+1f591cd4|Gohan
+
+# --- button guides
+01cffc26|^mUpDown;:Select ^mOK;:OK ^mNG;:Back
+5624c772|^mUpDown;:Select ^mLeftRight;:Change ^mNG;:Back
+5633278b|^mUpDown;:Select ^mL1;^mR1;:Page ^mLeftRight;:Change ^mWest;^mOK;:Change by 10 ^mNG;:Back
+579446ac|^mUpDown;:Select ^mLeftRight; or ^mL1;^mR1;:Page ^mNG;:Back
+66516c01|^mL1;^mR1;:Page ^mCross;:Select ^mOK;:OK ^mNG;:Back
+84363264|^mUpDown;:Select ^mL1;^mR1;:Page ^mLeftRight;:Change ^mNG;:Back
+9f2acd59|^mUpDown;:Select ^mLeftRight;:Change ^mNorth;:Default ^mNG;:Back
+a0fac796|^mCross;:Select ^mOK;:OK ^mNG;:Back
+af68fab7|^mLeftRight;:Enter (1 player) ^mOK;:OK ^mNG;:Back
+af68fab8|^mLeftRight;:Enter (1 player) ^mOK;:OK ^mNG;:Back
+b44b97e0|^mOK;:Pause ^mNorth;:Fast Forward ^mWest;:Hide Controls ^mNG;:Back to Menu
+caf604da|^mUpDown;:Select ^mOK;:Play ^mWest;:Delete ^mNorth;:Show Results ^mL1;:Protect ^mNG;:Back
+e02fc364|^mL1;^mR1;:Page ^mCross;:Select ^mOK;:OK ^mWest;:Delete ^mNG;:Back
+e571a4b7|^mCross;:Select ^mOK;:Voice On/Off ^mWest;:Change Color ^mNG;:Back
+f215e8b9|^mUpDown;:Select ^mL1;^mR1;:Page ^mOK;:OK ^mNG;:Back
+f3207190|L/R: Z Assist START: Confirm Members
+64b88cf4|Press A to skip
+60d8b116|Press
+
+# --- labels
+022def28|Touch (Player Panel)
+04074628|SE
+aae8a816|SE
+06b2d7fa|DBZ: Extreme Butoden
+0a89c789|Team Name
+0b9379e8|Controls
+7372045f|Controls
+0bac0e7e|VOICE
+ce3ce23c|VOICE
+906e1b16|VOICE ^d;
+deef5f50|SE ^d;
+27dfae66|BGM
+767d16c4|BGM
+136598f0|Create Room
+cbce383a|Find Room
+9963e3ea|Room Search
+13ad34e4|Room Settings
+19d54ea5|Room Name:
+25201ffb|Looking For
+2152e4ce|Time
+a8a864a8|Time
+2152e4cf|Difficulty
+778bcd8e|Difficulty
+2152e4d0|Button Setup
+760c9545|Button Setup
+8988c326|Button Setup
+2ef2c3e9|+
+ba28b077|+
+6c10212c|→＋
+efa154da|.
+33059c0c|abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_
+48aa8b2e|CPU
+992400b3|CPU
+49bd2fce|Yes
+a0bc3948|Yes
+9f5ec9ea|No
+9f5eca4f|OK
+9f5ec9c2|Cancel
+49eb6455|Next
+cd8116f5|Next
+63974c0a|OK
+c0013a8f|OK
+cdd38b7e|Search
+8a9ed49e|Reward
+bafcad0d|Enter
+4bf76421|PLAYER 01
+4bf76422|PLAYER 02
+d9c52090|EMPTY
+4e0dd3b7|Add-On Content
+4e26b691|Easy
+4e26b692|Normal
+4e26b693|Hard
+4e26b694|Settings
+4e26b695|Restore Defaults
+b391c9a5|Default
+4e26b696|Light
+4e26b697|Heavy
+4e26b698|Special
+4e26b719|Charge
+88e9fd47|Charge
+4e26b71a|Special
+4fb08374|STAGE SELECT
+a595532e|CHARACTER SELECT
+5ecc95aa|Title Screen
+5ecc95ab|Main Menu
+5ecc9633|Character Select
+f83f2f97|Character Select
+55e9de02|Other
+5893683e|Record
+a610c077|Record
+9054e6f0|-Record-
+5c510fed|Team Name
+5d425e3b|Register Team
+5d425e3c|Gallery
+5d425e3d|Options
+5d425e3e|Link Data
+60b9930f|Characters
+60b99310|Sound
+60b99311|Credits
+62e7b352|Switch Character
+6a8d9da4|Set Members
+75b613dc|Select Team
+cd8dec43|My Teams
+8fb2177a|VS Battle
+99f68abd|Best Move
+99f68abf|Profile
+c336a9bd|1st Title
+c336a9be|2nd Title
+c336a9bf|3rd Title
+f7d49064|- Playing -
+fbb5d7b0|Prologue
+4ab141ed|Skip the Talk
+c1d68b56|Leave
+c5e29c22|Redownload
+e76b770a|Enter Code
+
+# --- move list
+6acfc975|Ultimate Counter
+44f3a578|Ultimate Combo (in air)
+31fb9e82|or (crouching)
+4782bdfb|(on ground)
+48e0065e|(in air)
+8662d553|(in foe's Ultimate Combo) well timed
+2a94fc9a|*Cannot switch again for a while
+69dde2d7|*Cannot call again for a while
+4baf0ab9|*Once per battle
+b7d235c5|Uses 150% of gauge
+dc531284|*Hold X to power up
+eae4299d|*Then a button-tapping duel
+
+# --- menu lines and questions
+0366aced|Dragon Power over the limit
+04e1c967|Select at least one^nbattle character
+1647e281|No items equipped
+0ff27788|Creating...
+1cd05d2b|Waiting for the opponent to pick
+56f0dfb1|Waiting for a rival
+21a00f6d|Checking...
+31621548|Checking...
+23d2516e|Preparing...
+27db5022|Disconnecting...
+39077ff6|Checking the network...
+6e1e54af|Searching...
+7f92de68|Syncing...
+3704de09| obtained!
+8e249272|^r obtained!
+a629a151| unlocked!
+f6f1cc9d| unlocked!
+6b1bdeaf|New mode unlocked!
+7fdec353|New story unlocked!
+4061e87b|Go with these members?
+4f9806dc|Select a team to use
+51d4ac69|Put the settings back to default
+818ad27e|Reset all settings.^n;Are you sure?
+6a1b2754|Skip this?
+6e18acea|Move the cursor to what you want to change,^n;then press the new button.
+839c62e6|Buy this item?
+9728029a|Not enough Zeni
+9985f7f5|The demo ends here.^n;Enjoy more in the full game!
+99f68abe|Select whose profile to view
+9eb59f9e|The system went into Sleep Mode,^n;so network mode will end.
+a393950b|Select a stage
+d732668d|1P is selecting a stage
+d8b31fc9|No characters to select
+ee98ed83|Keep on battling?
+
+# --- save data and network
+07faf5c7|Loading...
+d961480a|Loading...
+13acea13|Connecting...
+16503091|Turn saving off and^n;continue the game.^n;Are you sure?
+1d39ce00|This room has already started.
+2afb25c1|Error while searching for rooms.
+30fc38be|Save data was found.^n;Overwrite it?
+34670532|Could not load the save data.^nTurn off the system and^nreinsert the Game Card.
+3d4b7241|Could not write the save data.^nTurn off the system and^nreinsert the Game Card.
+38bf4a36|SD card not recognized.
+4d09c891|Closing the room.^n;Are you sure?
+847df533|Closing the room.^n;Are you sure?
+849191cc|Leave the room.^n;Are you sure?
+baa2224a|Leave the room.^n;Are you sure?
+4d15aeac|The room is full.
+4f6421f2|Loading is complete.
+50cab220|Checking add-on content...
+5a0b5e44|The connection to your^n;opponent was lost.
+63b4d5a4|Saving...^nDo not turn off the system.
+6e8525eb|The room was closed.
+7adfd24a|Wireless is turned off,^n;so you cannot connect.^n;^n;Please turn wireless on.
+7b191e50|Could not load the data.^n;Try again?
+7b2927d5|Could not join the room.
+8a34ef53|The save data is damaged.^n;Delete it and^n;create new save data?
+b2f6c7b6|Save finished.
+c2b8cd91|Save finished.
+b7222872|Wireless was turned off.
+c2478776|The connection was lost.
+c604d391|Could not save.^n;Try again?
+c667724b|No room was found.
+d1d50a06|Not enough SD card space.
+e7f9a8e7|Error while creating the room.
+f1c4e071|Could not load the add-on content.^n;One or more content files are damaged.^n;They may not work right in the game.
+f4f8489c|This save data belongs to another account.^n;If you play with it, you cannot^n;overwrite the save or earn trophies.

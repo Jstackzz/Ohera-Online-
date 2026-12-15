@@ -1,0 +1,461 @@
+From 4a600df884ed96a98ac98cf8f81623123bb4e171 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 03:52:22 -0500
+Subject: [PATCH 16/81] OPFG: no screen inside the other: the arrangement
+ follows the game, and confirm goes on from the title
+
+---
+ crates/zakuro-gpu/src/backend/mod.rs |  14 --
+ crates/zakuro/src/lib.rs             |  56 ++++++--
+ crates/zakuro/src/scene.rs           | 208 +++++++++++++++++++++++++++
+ crates/zakuro/src/settings.rs        |  12 +-
+ 4 files changed, 258 insertions(+), 32 deletions(-)
+ create mode 100644 crates/zakuro/src/scene.rs
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index e18b0e8..b60cb43 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -98,9 +98,6 @@ pub enum ScreenLayout {
+     BottomOnly,
+     /// the top screen big, the bottom one small at its lower right
+     LargeTop,
+-    /// the top screen as big as the window lets it, the bottom one small over its lower right corner
+-    /// (the arrangement ExtremeFighters gives its Zakuro, for games played on the top screen)
+-    TopInset,
+ }
+ 
+ /// the orientation of both screens, north is up
+@@ -166,7 +163,6 @@ impl ScreenLayout {
+             ScreenLayout::TopOnly => (top_width, 240.0),
+             ScreenLayout::BottomOnly => (320.0, 240.0),
+             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
+-            ScreenLayout::TopInset => (top_width, 240.0),
+         }
+     }
+ }
+@@ -178,9 +174,6 @@ pub const TOP_WIDTH: f32 = 400.0;
+ /// the bottom screen's size next to the big top one, half the console's
+ const LARGE_TOP_BOTTOM: (u32, u32) = (160, 120);
+ 
+-/// how tall the bottom screen is over the top one, of the top screen's height
+-const TOP_INSET: f32 = 0.3;
+-
+ /// figures out where the screens go in a window, keeping the 3DS's aspect ratio (or the top screen top_w wide),
+ /// rotating and centering them, scaled by a whole number when integer asks and the window has room
+ /// a screen that doesn't show has no place
+@@ -229,13 +222,6 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+                 height: 240.0 * small,
+             })
+         }
+-        ScreenLayout::TopInset => {
+-            // a bit under a third of the top screen's height, a little off its edges
+-            let height = (240.0 * scale * TOP_INSET).round();
+-            let width = (height * 320.0 / 240.0).round();
+-            let margin = (240.0 * scale * 0.015).round();
+-            Some(Viewport { x: top_w * scale - width - margin, y: 240.0 * scale - height - margin, width, height })
+-        }
+         ScreenLayout::TopOnly => None,
+         ScreenLayout::BottomOnly => Some(Viewport {
+             x: 0.0,
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 75443e1..b7afd85 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -15,6 +15,7 @@ mod present;
+ mod pro_controller;
+ mod recompile;
+ mod report;
++mod scene;
+ mod settings;
+ mod zig;
+ 
+@@ -114,7 +115,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         },
+         scale: options.scale.unwrap_or(settings.scale).max(1),
+         layout: settings.layout,
+-        inset_hidden: false,
++        scene: scene::Scene::default(),
++        showing: scene::Showing::default(),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+         options,
+@@ -441,8 +443,10 @@ struct App {
+     scale: u32,
+     /// how the screens are arranged
+     layout: Screens,
+-    /// the small bottom screen over the top one is put away for now, F10
+-    inset_hidden: bool,
++    /// OPFG: what the game is showing, for the arrangement that follows it
++    scene: scene::Scene,
++    /// what the game showed after its last frame: `Screens::Follow` goes by it, and so does the title's confirm
++    showing: scene::Showing,
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
+@@ -810,6 +814,7 @@ impl App {
+             self.menus.message = Some(notes.join("\n\n"));
+         }
+         self.game = Some(game);
++        self.scene.forget();
+         // the new game's cameras see what the settings say, and it plays in the room the player's in
+         self.camera = None;
+         self.apply_camera();
+@@ -827,6 +832,7 @@ impl App {
+     }
+ 
+     fn back_to_library(&mut self) {
++        self.showing = scene::Showing::default();
+         self.game = None;
+         self.overlay_corner = None;
+         if let Some(room) = &self.room {
+@@ -888,13 +894,6 @@ impl App {
+                     log::info!("{}", if self.paused { "paused" } else { "resumed" });
+                 }
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
+-                KeyCode::F10 if self.layout == Screens::TopInset => {
+-                    self.inset_hidden = !self.inset_hidden;
+-                    let arrangement = self.screen_layout();
+-                    if let Some(backend) = &mut self.backend {
+-                        backend.set_layout(arrangement);
+-                    }
+-                }
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
+                 KeyCode::F5 if self.game.is_some() => self.save_state(),
+@@ -1074,14 +1073,37 @@ impl App {
+         }
+     }
+ 
+-    /// how the screens go right now, the top one alone while its small bottom one is put away
++    /// how the screens go right now. OPFG: the arrangement that follows the game is the top screen alone in a fight
++    /// (and for the logos, the opening film and the title), and both screens side by side, the same height, in a
++    /// menu and while a fight is paused; never one inside the other
+     fn screen_layout(&self) -> zakuro_gpu::ScreenLayout {
+         match self.layout {
+-            Screens::TopInset if self.inset_hidden => zakuro_gpu::ScreenLayout::TopOnly,
++            Screens::Follow if self.showing.both_screens() => zakuro_gpu::ScreenLayout::SideBySide,
+             layout => layout.screens(),
+         }
+     }
+ 
++    /// OPFG: looks at what the game shows after a frame, and has the arrangement follow it. the window keeps its
++    /// size, the screens are fitted into it anew
++    fn follow_game(&mut self) {
++        let showing = match &mut self.game {
++            Some(game) => self.scene.showing(&mut game.system),
++            None => scene::Showing::default(),
++        };
++        if showing != self.showing {
++            let both = self.showing.both_screens();
++            self.showing = showing;
++            log::info!(target: "opfg::scene", "the game shows {showing:?}");
++            if self.layout == Screens::Follow && both != showing.both_screens() {
++                log::info!(target: "opfg::scene", "{}", if both { "the top screen alone" } else { "both screens side by side" });
++                let arrangement = self.screen_layout();
++                if let Some(backend) = &mut self.backend {
++                    backend.set_layout(arrangement);
++                }
++            }
++        }
++    }
++
+     /// puts the screens' arrangement and the window scale to use, sizing the window to them
+     fn apply_layout(&mut self) {
+         if let Some(backend) = &mut self.backend {
+@@ -1095,7 +1117,6 @@ impl App {
+             self.layout = self.active.layout;
+             self.orientation = self.active.orientation;
+             self.top_shape = self.active.top_shape;
+-            self.inset_hidden = false;
+             let arrangement = self.screen_layout();
+             if let Some(backend) = &mut self.backend {
+                 backend.set_layout(arrangement);
+@@ -1114,7 +1135,8 @@ impl App {
+ 
+     /// the window size that fits the screens at the chosen scale
+     fn window_size(&self) -> winit::dpi::Size {
+-        let (width, height) = self.screen_layout().size(self.top_shape.width());
++        // the arrangement chosen gives the window its shape, not the one that follows the game this frame
++        let (width, height) = self.layout.screens().size(self.top_shape.width());
+         let (width, height) = match self.orientation.screen_orientation().is_portrait() {
+             true => (height, width),
+             false => (width, height)
+@@ -1534,6 +1556,11 @@ impl App {
+         if let Some(link) = &mut self.link {
+             link.input(&mut input);
+         }
++        // OPFG: the title screen takes START or a touch and nothing else: the confirm button is START there, so that
++        // nobody has to touch the screen or know which button the 3DS calls START
++        if self.showing == (scene::Showing::Opening { waiting: true }) && input.buttons.contains(zakuro_core::services::hid::PadState::A) {
++            input.buttons.set(zakuro_core::services::hid::PadState::START, true);
++        }
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+             recorder.record(input);
+@@ -1573,6 +1600,7 @@ impl App {
+                 self.back_to_library();
+             }
+         }
++        self.follow_game();
+     }
+ 
+     /// the name the player goes by, the console's too
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+new file mode 100644
+index 0000000..4b01374
+--- /dev/null
++++ b/crates/zakuro/src/scene.rs
+@@ -0,0 +1,208 @@
++//! OPFG: what the game is showing, read from its memory, for the arrangement that follows it (`Screens::Follow`):
++//! a fight is played on the top screen alone, a menu is used on both. the addresses are those of One Piece: Great
++//! Pirate Colosseum 1.1.0 (docs\engine\MAP.md and docs\RUNTIME.md in the OPFG repository); any other game, or
++//! another version of this one, is not known here and counts as a menu, both screens showing
++
++use zakuro_core::System;
++
++const ONE_PIECE: u64 = 0x0004_0000_0018_EA00;
++/// the first two instructions of the battle scene's allocation step in 1.1.0, `battle_scene_alloc`: they tell the
++/// version, since the title id is the same for all of them
++const SIGN: (u32, [u32; 2]) = (0x001D_BAD4, [0xE92D_4FF0, 0xE24D_D01C]);
++
++/// the game's pointer to its application object, `g_app`. the word at +4 of that points to an object whose task
++/// list starts at +4, and the list's first task is at +8 of the list (`main_loop`, `task_add`)
++const APP: u32 = 0x0052_3FD8;
++/// a task: its class at +0, the next task at +4, its priority at +0x10
++const TASK_NEXT: u32 = 4;
++const TASK_PRIORITY: u32 = 0x10;
++/// the priority every scene is added w/, one scene at a time but for the frame one hands over to the next
++const SCENE: u32 = 0x0800_0000;
++/// more tasks than the game ever has (22 or 23 seen), so that a list read at a bad moment ends
++const TASKS: usize = 64;
++
++/// the scenes' classes that matter here, by vtable
++/// the logos, the opening film and the title screen, one scene: its step at +0x44 is 0, 1 and 2 for those
++const BOOT: u32 = 0x0050_1C3C;
++const BOOT_STEP: u32 = 0x44;
++/// the VERSUS screen b4 a fight
++const VERSUS: u32 = 0x0050_1F44;
++/// the fight, from its loading to its end
++const BATTLE: u32 = 0x0050_1A0C;
++/// the game's pointer to the title screen's own object. its step at +0x244 is 3 once the title is up, and it takes
++/// START or a touch (nothing else) while the bytes at +0x235 (going on) and +0x261 (the page after it) are 0
++const TITLE: u32 = 0x0052_6AE0;
++const TITLE_STEP: u32 = 0x244;
++const TITLE_GOING: u32 = 0x235;
++const TITLE_PAGE: u32 = 0x261;
++/// not 0 while the fight's pause menu is open (`battle_pause_request` opens it only when this is 0)
++const PAUSED: u32 = 0x0069_4B10;
++
++/// what the game shows
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum Showing {
++    /// a menu, or anything not known: both screens are in use
++    #[default]
++    Menu,
++    /// the logos, the opening film or the title screen: all of it is on the top screen, the bottom one is black or
++    /// asks for a touch. `waiting`: the title is up and waits for START or a touch
++    Opening { waiting: bool },
++    /// the VERSUS screen and the fight: played on the top screen. `paused`: the pause menu is open, and that is
++    /// on the bottom screen (the top one shows the list of moves)
++    Fight { paused: bool },
++}
++
++impl Showing {
++    /// the bottom screen has something the player needs
++    pub fn both_screens(self) -> bool {
++        matches!(self, Showing::Menu | Showing::Fight { paused: true })
++    }
++}
++
++/// reads what a known game shows
++#[derive(Default)]
++pub struct Scene {
++    /// the game running is one whose addresses are above, looked at once per game
++    known: Option<bool>,
++}
++
++impl Scene {
++    /// a new game runs: it gets looked at again
++    pub fn forget(&mut self) {
++        self.known = None;
++    }
++
++    pub fn showing(&mut self, system: &mut System) -> Showing {
++        let known = *self.known.get_or_insert_with(|| {
++            let ours = system.title.as_ref().is_some_and(|title| title.program_id() == ONE_PIECE);
++            ours && SIGN.1.iter().zip(0..).all(|(&word, at)| system.memory.peek32(SIGN.0 + at * 4) == word)
++        });
++        if !known {
++            return Showing::Menu;
++        }
++        let mut read = |addr: u32| system.memory.peek32(addr);
++        let Some(scene) = scene(&mut read) else { return Showing::Menu };
++        let class = read(scene);
++        showing(class, &mut read, scene)
++    }
++}
++
++/// the scene's task: the last one of the scenes' priority in the game's task list, the newer of two
++fn scene(read: &mut impl FnMut(u32) -> u32) -> Option<u32> {
++    let app = read(APP);
++    if app == 0 {
++        return None;
++    }
++    let list = read(app + 4);
++    if list == 0 {
++        return None;
++    }
++    let mut task = read(list + 4 + 8);
++    let mut found = None;
++    for _ in 0..TASKS {
++        if task == 0 {
++            break;
++        }
++        if read(task + TASK_PRIORITY) == SCENE {
++            found = Some(task);
++        }
++        task = read(task + TASK_NEXT);
++    }
++    found
++}
++
++fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing {
++    match class {
++        BOOT => {
++            let title = read(TITLE);
++            let waiting = read(scene + BOOT_STEP) == 2
++                && title != 0
++                && read(title + TITLE_STEP) == 3
++                && read(title + TITLE_GOING) & 0xFF == 0
++                && read(title + TITLE_PAGE) & 0xFF == 0;
++            Showing::Opening { waiting }
++        }
++        VERSUS => Showing::Fight { paused: false },
++        BATTLE => Showing::Fight { paused: read(PAUSED) != 0 },
++        _ => Showing::Menu,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::HashMap;
++
++    /// a memory of words, 0 where nothing was put
++    fn memory(words: &[(u32, u32)]) -> impl FnMut(u32) -> u32 {
++        let words: HashMap<u32, u32> = words.iter().copied().collect();
++        move |addr| words.get(&addr).copied().unwrap_or(0)
++    }
++
++    /// the game's task list w/ these tasks (class, priority) one after another, the first at 0x0810_0000
++    fn tasks(list: &[(u32, u32)]) -> Vec<(u32, u32)> {
++        let mut words = vec![(APP, 0x0068_4EB0), (0x0068_4EB4, 0x0800_0000), (0x0800_000C, 0x0810_0000)];
++        for (at, &(class, priority)) in list.iter().enumerate() {
++            let task = 0x0810_0000 + at as u32 * 0x100;
++            let next = if at + 1 < list.len() { task + 0x100 } else { 0 };
++            words.extend([(task, class), (task + TASK_NEXT, next), (task + TASK_PRIORITY, priority)]);
++        }
++        words
++    }
++
++    fn shown(words: Vec<(u32, u32)>) -> Showing {
++        let mut read = memory(&words);
++        match scene(&mut read) {
++            Some(scene) => {
++                let class = read(scene);
++                showing(class, &mut read, scene)
++            }
++            None => Showing::Menu,
++        }
++    }
++
++    #[test]
++    fn the_scene_is_the_last_task_of_the_scenes_priority() {
++        let words = tasks(&[(0x0050_1BB4, 0x0100_1000), (0x0050_2AA8, SCENE), (BATTLE, SCENE), (0x0050_2054, 0x0800_0001), (0x0050_23B4, 0x3000_0000)]);
++        let mut read = memory(&words);
++        assert_eq!(scene(&mut read), Some(0x0810_0200));
++        assert_eq!(scene(&mut memory(&[])), None, "no application object yet");
++        assert_eq!(scene(&mut memory(&tasks(&[(0x0050_1BB4, 0x0100_1000)]))), None, "no scene in the list");
++    }
++
++    #[test]
++    fn a_fight_is_the_top_screen_alone_until_it_is_paused() {
++        let mut words = tasks(&[(BATTLE, SCENE)]);
++        assert_eq!(shown(words.clone()), Showing::Fight { paused: false });
++        assert!(!Showing::Fight { paused: false }.both_screens());
++        words.push((PAUSED, 1));
++        assert_eq!(shown(words), Showing::Fight { paused: true });
++        assert!(Showing::Fight { paused: true }.both_screens(), "the pause menu is on the bottom screen");
++        assert_eq!(shown(tasks(&[(VERSUS, SCENE)])), Showing::Fight { paused: false });
++    }
++
++    #[test]
++    fn menus_and_what_is_not_known_use_both_screens() {
++        assert_eq!(shown(tasks(&[(0x0050_2AA8, SCENE)])), Showing::Menu);
++        assert_eq!(shown(Vec::new()), Showing::Menu);
++        assert!(Showing::Menu.both_screens());
++    }
++
++    #[test]
++    fn the_title_waits_only_once_it_is_up_and_not_yet_going_on() {
++        let scene = 0x0810_0000;
++        let title = 0x0820_0000;
++        let up = |step: u32, going: u32| {
++            let mut words = tasks(&[(BOOT, SCENE)]);
++            words.extend([(scene + BOOT_STEP, 2), (TITLE, title), (title + TITLE_STEP, step), (title + TITLE_GOING, going)]);
++            shown(words)
++        };
++        assert_eq!(up(3, 0), Showing::Opening { waiting: true });
++        assert_eq!(up(1, 0), Showing::Opening { waiting: false }, "the title is fading in");
++        assert_eq!(up(3, 1), Showing::Opening { waiting: false }, "START was pressed");
++        let mut film = tasks(&[(BOOT, SCENE)]);
++        film.extend([(scene + BOOT_STEP, 1), (TITLE, title), (title + TITLE_STEP, 3)]);
++        assert_eq!(shown(film), Showing::Opening { waiting: false }, "the opening film");
++        assert!(!Showing::Opening { waiting: true }.both_screens());
++    }
++}
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 287268d..5fcc9f8 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -26,12 +26,15 @@ pub enum Screens {
+     TopOnly,
+     BottomOnly,
+     LargeTop,
+-    TopInset,
++    /// OPFG: what the game is doing picks it: a fight is the top screen alone, a menu both screens side by side.
++    /// never one screen inside the other. `top_inset` is what settings written b4 that called our arrangement
++    #[serde(alias = "top_inset")]
++    Follow,
+ }
+ 
+ impl Screens {
+     pub const ALL: [Screens; 6] =
+-        [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopInset, Screens::TopOnly, Screens::BottomOnly];
++        [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::Follow, Screens::TopOnly, Screens::BottomOnly];
+ 
+     pub fn name(self) -> &'static str {
+         match self {
+@@ -40,7 +43,7 @@ impl Screens {
+             Screens::TopOnly => "Top screen only",
+             Screens::BottomOnly => "Bottom screen only",
+             Screens::LargeTop => "Big top screen, small bottom one",
+-            Screens::TopInset => "Top screen, small bottom one over its corner (F10 hides it)",
++            Screens::Follow => "Top screen alone in a fight, both side by side in menus",
+         }
+     }
+ 
+@@ -51,7 +54,8 @@ impl Screens {
+             Screens::TopOnly => ScreenLayout::TopOnly,
+             Screens::BottomOnly => ScreenLayout::BottomOnly,
+             Screens::LargeTop => ScreenLayout::LargeTop,
+-            Screens::TopInset => ScreenLayout::TopInset,
++            // the window's shape: the fight's. the app picks the arrangement frame by frame (scene.rs)
++            Screens::Follow => ScreenLayout::TopOnly,
+         }
+     }
+ 
+-- 
+2.55.0.windows.2
+

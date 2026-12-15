@@ -1,0 +1,47 @@
+From bcef9bef13c5edbe550dd4ffe6b56868f16cfbe3 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 00:07:23 -0500
+Subject: [PATCH 39/81] Harness: a replay counts frames from its run's first
+ frame, as its recording does
+
+A run started from a state at frame 13100 asked the recording for frame 13100 on, so all of its input came at
+once. One Piece's replays started at frame 0 and never met it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-core/examples/boot.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 6e82349..5c0812f 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -351,6 +351,8 @@ fn main() {
+     let session_linger: u64 = std::env::var("OPFG_TEST_LINGER").ok().and_then(|frames| frames.parse().ok()).unwrap_or(120);
+     let (mut session_was, mut session_since, mut session_picked) = (String::new(), 0u64, 0u32);
+     let mut frame = first;
++    // frames this run has played: a recording counts from its run's first frame, which is not 0 when a state was loaded
++    let mut ran = 0u64;
+     while frame < frames {
+         if enhance_off_at == Some(frame) {
+             for cheat in system.cheats.iter_mut().filter(|cheat| cheat.builtin && cheat.enabled) {
+@@ -403,7 +405,7 @@ fn main() {
+         }
+         let mashing = mash_buttons && (script.is_empty() || mash_until.is_some_and(|until| frame < until));
+         if let Some(replay) = &mut replay {
+-            system.set_input(replay.input(frame));
++            system.set_input(replay.input(ran));
+         } else if let Some(input) = player.as_mut().and_then(|player| player.input(frame)) {
+             system.set_input(input);
+         } else if !script.is_empty() && !mashing {
+@@ -449,6 +451,7 @@ fn main() {
+         if let Some(recorder) = &mut recorder {
+             recorder.record(system.input());
+         }
++        ran += 1;
+         for (_, addr, value, bytes) in pokes.iter().filter(|(at, ..)| *at == frame) {
+             match addr.resolve(&mut system) {
+                 Some(at) => system.memory.write_bytes(at, &value.to_le_bytes()[..(*bytes as usize).min(4)]),
+-- 
+2.55.0.windows.2
+

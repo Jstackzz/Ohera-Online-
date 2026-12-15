@@ -1,0 +1,203 @@
+From ed55c04d84d0aa8aeb287a0f1dd2d768baa2db90 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 21:35:36 -0500
+Subject: [PATCH 13/81] OPFG: after a correction the corrected sound takes over
+ without a click; the sound counted and written out
+
+The step between the last sample heard and the corrected fight's sound is
+taken back over 128 samples (OPFG_TEST_SEAM=0: not). The report counts the
+frames run again that played something else than was heard. OPFG_TEST_SOUND
+writes every run of every frame's samples for net.py sound.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/net.rs | 104 ++++++++++++++++++++++++-
+ 1 file changed, 102 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 99f7dff..bc9ae96 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -38,6 +38,7 @@
+ //!   OPFG_TEST_LOG=file                each match (`m number seeds`), the confirmed words (`w`), the final state hashes
+ //!                                     (`h`) and what it all cost (`#`)
+ 
++use std::collections::VecDeque;
+ use std::fs::File;
+ use std::io::Write;
+ use std::net::SocketAddr;
+@@ -362,6 +363,7 @@ pub(crate) struct Net {
+     matches: u32,
+     /// the session frame whose last run brought the result screen up, and the one that left it
+     marks: Marks,
++    sound: Sound,
+     /// the tick the end of the match became sure at, and who won it
+     over: Option<u64>,
+     winner: Option<u8>,
+@@ -506,6 +508,85 @@ const BUTTONS: [(PadState, Word); 6] = [
+ /// the touch zones of the fight's bottom screen, left, top, right, bottom in its pixels, in the order of the actions
+ const ZONES: [(u16, u16, u16, u16); 5] = [(6, 30, 110, 190), (110, 30, 214, 110), (110, 110, 214, 190), (214, 30, 318, 110), (214, 110, 318, 190)];
+ 
++/// what the player heard and what the corrected fight played
++#[derive(Default)]
++struct Sound {
++    /// OPFG_TEST_SOUND: every run of every frame w/ its samples (frame, 0 first run or 1 again, count, the samples)
++    file: Option<File>,
++    /// the frames heard not long ago: how many samples and their hash
++    heard: VecDeque<(u32, (usize, u64))>,
++    /// the last sample that went out
++    last: [i16; 2],
++    /// the last sample of the newest frame run again: where the corrected fight's sound stands
++    again: Option<[i16; 2]>,
++    /// OPFG_TEST_SEAM=0: no smoothing where the heard sound meets the corrected one
++    plain: bool,
++    /// frames run again that played something else than was heard, corrections after which the sound went on
++    /// from another sample than the last one heard, and the largest such step
++    changed: u64,
++    seams: u64,
++    step: u32,
++}
++
++/// samples the step at a seam is taken back over (4 ms)
++const SEAM: usize = 128;
++
++impl Sound {
++    fn write(&mut self, frame: u32, again: bool, samples: &[[i16; 2]]) {
++        if let Some(file) = &mut self.file {
++            let mut bytes = Vec::with_capacity(12 + samples.len() * 4);
++            for word in [frame, again as u32, samples.len() as u32] {
++                bytes.extend_from_slice(&word.to_le_bytes());
++            }
++            samples.iter().flatten().for_each(|sample| bytes.extend_from_slice(&sample.to_le_bytes()));
++            let _ = file.write_all(&bytes);
++        }
++    }
++
++    /// a frame run again played these, and nobody heard them
++    fn ran_again(&mut self, frame: u32, samples: &[[i16; 2]]) {
++        self.write(frame, true, samples);
++        if self.heard.iter().any(|&(heard, played)| heard == frame && played != played_of(samples)) {
++            self.changed += 1;
++        }
++        self.again = samples.last().copied().or(self.again);
++    }
++
++    /// a frame's first run put these out. after a correction the corrected fight's sound takes over from the one
++    /// heard so far in the middle of a wave: the step between the two is taken back over a few ms, so it is no click
++    fn first_run(&mut self, frame: u32, samples: &mut [[i16; 2]]) {
++        if let Some(corrected) = self.again.take() {
++            let step = [self.last[0] as i32 - corrected[0] as i32, self.last[1] as i32 - corrected[1] as i32];
++            if step != [0, 0] {
++                self.seams += 1;
++                self.step = self.step.max(step[0].unsigned_abs()).max(step[1].unsigned_abs());
++                if !self.plain {
++                    for (at, sample) in samples.iter_mut().take(SEAM).enumerate() {
++                        for side in 0..2 {
++                            let rest = step[side] * (SEAM - at) as i32 / SEAM as i32;
++                            sample[side] = (sample[side] as i32 + rest).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
++                        }
++                    }
++                }
++            }
++        }
++        self.write(frame, false, samples);
++        if let Some(last) = samples.last() {
++            self.last = *last;
++        }
++        self.heard.retain(|&(heard, _)| heard != frame);
++        self.heard.push_back((frame, played_of(samples)));
++        if self.heard.len() > 64 {
++            self.heard.pop_front();
++        }
++    }
++}
++
++/// how many samples and their hash
++fn played_of(samples: &[[i16; 2]]) -> (usize, u64) {
++    (samples.len(), samples.iter().fold(0, |hash, [left, right]| super::combine(hash, (*left as u16 as u64) << 16 | *right as u16 as u64)))
++}
++
+ /// the console as what a session drives
+ struct Console<'a> {
+     system: &'a mut System,
+@@ -514,6 +595,7 @@ struct Console<'a> {
+     outcome: FrameOutcome,
+     failed: &'a mut Option<End>,
+     marks: &'a mut Marks,
++    sound: &'a mut Sound,
+     desync_at: Option<u32>,
+ }
+ 
+@@ -562,12 +644,17 @@ impl Game for Console<'_> {
+         self.system.set_input(InputState::default());
+         if again {
+             // what it would have played is dropped: the frame was heard when it ran first
+-            let (outcome, _samples) = self.system.run_frame_silent();
++            let (outcome, samples) = self.system.run_frame_silent();
++            self.sound.ran_again(frame, &samples);
+             if outcome != FrameOutcome::Completed {
+                 self.outcome = outcome;
+             }
+         } else {
++            let before = self.system.services.dsp.output.len();
+             self.outcome = self.system.run_frame_plain();
++            let output = &mut self.system.services.dsp.output;
++            let from = before.min(output.len());
++            self.sound.first_run(frame, &mut output[from..]);
+         }
+         if self.link.results != results {
+             self.marks.result = Some((frame, self.link.winner));
+@@ -642,6 +729,11 @@ impl Net {
+             start_state: None,
+             matches: 0,
+             marks: Marks::default(),
++            sound: Sound {
++                file: std::env::var_os("OPFG_TEST_SOUND").and_then(|file| File::create(file).ok()),
++                plain: var("OPFG_TEST_SEAM").as_deref() == Some("0"),
++                ..Sound::default()
++            },
+             over: None,
+             winner: None,
+             chose: None,
+@@ -1015,7 +1107,10 @@ impl Net {
+                 system.set_input(InputState::default());
+                 self.frame += 1;
+                 let results = link.results;
++                let before = system.services.dsp.output.len();
+                 let outcome = system.run_frame_synced();
++                let output = &system.services.dsp.output;
++                self.sound.write(self.frame - 1, false, &output[before.min(output.len())..]);
+                 if link.results != results {
+                     self.write(format!("# the result screen comes up w/ frame {}, winner {}", self.frame - 1, link.winner));
+                     if let Some(judged) = self.marks.judged.take() {
+@@ -1052,6 +1147,7 @@ impl Net {
+             outcome: FrameOutcome::Completed,
+             failed: &mut self.failed,
+             marks: &mut self.marks,
++            sound: &mut self.sound,
+             desync_at: self.desync_at,
+         };
+         let tick = live.peer.tick(&mut console, &mut live.link, word, now);
+@@ -1203,7 +1299,8 @@ impl Net {
+             let stats = &live.peer.stats;
+             line += &format!(
+                 ", confirmed {}, waited {} (greeting {}, window {}, ahead {}), went back {} times and ran {} frames again (most {}), \
+-                 guessed {} frames and {} right, sent {} and got {} messages, {} hashes compared",
++                 guessed {} frames and {} right, sent {} and got {} messages, {} hashes compared, \
++                 sound: {} frames run again played something else than was heard, {} seams, largest step {}",
+                 live.peer.confirmed(),
+                 stats.greeting + stats.waits_window + stats.waits_ahead,
+                 stats.greeting,
+@@ -1217,6 +1314,9 @@ impl Net {
+                 stats.sent,
+                 stats.received,
+                 stats.compared,
++                self.sound.changed,
++                self.sound.seams,
++                self.sound.step,
+             );
+         }
+         line
+-- 
+2.55.0.windows.2
+

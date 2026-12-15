@@ -1,0 +1,267 @@
+From 9dda75070caa2852c1331053c7a97420e7e78921 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 04:23:37 -0500
+Subject: [PATCH 68/81] OPFG: the cross select's Dragon Ball rows come from the
+ game's own list call, w/ Dragon Ball's costs
+
+The library's roster_list writes Dragon Ball's rows while the app's side byte is 1, so the app writes no rows: it changes the side and asks the game for its own rebuild (the last tab's byte, the redraw flag). Dragon Ball's 122 assists are one list w/ the cost's filter, priced by Dragon Ball's own table, which the app reads from the files (the build lays it over One Piece's) and lays into the game's memory for the library. The tabs' lit one follows the rows.
+---
+ crates/zakuro/src/faces.rs  |  15 +++++
+ crates/zakuro/src/link.rs   | 107 +++++++++++++++++++-----------------
+ crates/zakuro/src/select.rs |  26 +++------
+ 3 files changed, 80 insertions(+), 68 deletions(-)
+
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+index c6eb3fe..617d0c5 100644
+--- a/crates/zakuro/src/faces.rs
++++ b/crates/zakuro/src/faces.rs
+@@ -208,6 +208,21 @@ pub fn load(title: &zakuro_fs::Title, id: u32, side: usize) -> Option<Picture> {
+     })
+ }
+ 
++/// a file of the game, its update or the mods folder, whole
++pub fn bytes(title: &zakuro_fs::Title, path: &str) -> Option<Vec<u8>> {
++    let titles = [title.update().map(|update| &update.title), Some(title)];
++    for title in titles.into_iter().flatten() {
++        let found = title.romfs.as_ref().and_then(|romfs| romfs.lookup(path).ok()).and_then(|entry| title.read_romfs(&entry, 0, entry.data_size as usize));
++        if let Some(found) = found {
++            return Some(found.to_vec());
++        }
++    }
++    titles.into_iter().flatten().filter_map(|title| title.layered.as_ref()).find_map(|layered| {
++        let (_, found) = layered.modded_files(|laid| laid.eq_ignore_ascii_case(path)).into_iter().next()?;
++        Some(found.to_vec())
++    })
++}
++
+ #[cfg(test)]
+ pub(crate) fn key_of(id: u32, side: usize) -> (u32, usize) {
+     key(id, side)
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 831fd3a..6c5ca37 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -450,6 +450,8 @@ pub struct GameLink {
+     cross_free: bool,
+     cross_kept: bool,
+     cross_flip: bool,
++    /// Dragon Ball's costs are in the game's memory for this select
++    cross_costs: bool,
+     /// the game has to boot again, the app does it
+     pub reboot: bool,
+     /// the side the local player has in the session begun last
+@@ -588,6 +590,7 @@ impl GameLink {
+             cross_free: false,
+             cross_kept: false,
+             cross_flip: false,
++            cross_costs: false,
+             reboot: false,
+             side: 0,
+             quit: false,
+@@ -1355,70 +1358,56 @@ impl GameLink {
+         let charsel = system.memory.peek32(self.of.charsel);
+         let plates = if on && charsel != 0 { system.memory.peek32(charsel + CHARSEL_PLATES) } else { 0 };
+         if plates == 0 {
+-            (self.cross_side, self.cross_tab, self.cross_free, self.cross_flip) = (false, 0, false, false);
+-        }
+-        // (the byte after the flag: whose rows are up, for the list's drawing and the library)
+-        let says = [u8::from(on), u8::from(self.cross_side)];
+-        if system.memory.peek32(flag) & 0xFFFF != u32::from(u16::from_le_bytes(says)) && plates == 0 {
+-            system.memory.write_bytes(flag, &says);
+-        }
+-        if plates == 0 {
++            (self.cross_side, self.cross_tab, self.cross_free, self.cross_flip, self.cross_costs) = (false, 0, false, false, false);
++            let says = [u8::from(on), 0];
++            if system.memory.peek32(flag) & 0xFFFF != u32::from(u16::from_le_bytes(says)) {
++                system.memory.write_bytes(flag, &says);
++            }
+             return;
+         }
++        // Dragon Ball's costs of its assists, where the library's list and its cost function read them
++        if !self.cross_costs {
++            self.cross_costs = true;
++            let costs = guest_costs(system);
++            system.memory.write_bytes(CROSS_COSTS, &costs);
++        }
+         let mut head = [0u8; 8];
+         system.memory.read_bytes(plates, &mut head);
+         // the four tabs: One Piece's fighters and assists, Dragon Ball's fighters and assists. L and R are the
+         // game's own, which go between its two tabs: w/ R the other game's rows come when the game is back on its
+         // fighters' tab, w/ L when it goes to its assists' tab
+         let tab = head[PLATES_TAB];
+-        if self.cross_tab != 0 && tab != self.cross_tab && (tab == 1) == self.cross_right {
+-            self.cross_side = !self.cross_side;
+-            log::info!(target: "opfg::link", "a cross session's select: {} rows", if self.cross_side { "Dragon Ball's" } else { "One Piece's" });
+-        }
++        let mut flip = self.cross_tab != 0 && tab != self.cross_tab && (tab == 1) == self.cross_right;
+         self.cross_tab = tab;
+         // w/ nobody picked the game opens no assists' tab: L and R were kept from it (`input`), and the other game's
+-        // fighters come at once, the cursor on the first of them
++        // fighters come at once
+         let mut pick = [0u8; 10];
+         system.memory.read_bytes(charsel + CHARSEL_PICK, &mut pick);
+         let fighter = pick.chunks(2).map(|id| u16::from_le_bytes([id[0], id[1]])).any(|id| id < FIRST_ASSIST);
+         let mut step = [0u8; 1];
+         system.memory.read_bytes(charsel + self.of.step, &mut step);
+         self.cross_free = tab == 1 && !fighter && step[0] == 1;
+-        if std::mem::take(&mut self.cross_flip) && tab == 1 {
++        flip |= std::mem::take(&mut self.cross_flip) && tab == 1;
++        if flip {
++            // the game makes its list anew at its next update, as after its own change of tab (the last tab's
++            // byte and its redraw flag; docs\engine\TEAMS.md section 7, round 21, in the OPFG repository), and the
++            // library's `roster_list` then writes the rows of the side this byte names
+             self.cross_side = !self.cross_side;
+-            system.memory.write_bytes(plates + PLATES_SCROLL, &[0]);
+-            system.memory.write_bytes(charsel + CHARSEL_CURSOR, &[CURSOR_FIRST]);
+-            log::info!(target: "opfg::link", "a cross session's select: {} fighters, nobody picked yet", if self.cross_side { "Dragon Ball's" } else { "One Piece's" });
++            system.memory.write_bytes(plates + PLATES_LAST_TAB, &[0]);
++            let data = system.memory.peek32(CHARSEL_DATA);
++            if data != 0 {
++                system.memory.write_bytes(data + DATA_REDRAW, &[1]);
++            }
++            log::info!(target: "opfg::link", "a cross session's select: {} rows", if self.cross_side { "Dragon Ball's" } else { "One Piece's" });
+         }
+         system.memory.write_bytes(flag, &[1, u8::from(self.cross_side)]);
+-        // the game makes its list anew w/ its own members when the tab or the cost's filter changes: the rows are
+-        // put right the frame after. every fighter of a cross battle costs 99
++        // every fighter of a cross battle costs 99: One Piece's rows as the game listed them
+         let mut first = [0u8; 4];
+         system.memory.read_bytes(plates + PLATES_LIST, &mut first);
+-        match (tab == 1, self.cross_side) {
+-            (true, false) if first[0] != 99 => {
+-                for row in 0..u32::from(head[0]) {
+-                    system.memory.write_bytes(plates + PLATES_LIST + row * 4, &[99]);
+-                }
+-            }
+-            (true, true) if u16::from_le_bytes([first[2], first[3]]) != GUEST => {
+-                let rows: Vec<u8> = (0..GUEST_FIGHTERS).flat_map(|id| [99, 0, (GUEST + id) as u8, 0]).collect();
+-                system.memory.write_bytes(plates + PLATES_LIST, &rows);
+-                system.memory.write_bytes(plates, &[GUEST_FIGHTERS as u8]);
+-                log::info!(target: "opfg::link", "a cross session's select: Dragon Ball's {GUEST_FIGHTERS} fighters are listed");
+-            }
+-            (false, true) if u16::from_le_bytes([first[2], first[3]]) < GUEST_ASSIST => {
+-                // the list's room is the 102 rows of One Piece's assists (other things of the select follow it), and
+-                // Dragon Ball has 128: two pages, which the cost's filter (Left and Right) goes through
+-                let all: Vec<u16> = (25..155u16).filter(|&id| crate::faces::name(u32::from(id)).is_some()).collect();
+-                let pages: Vec<&[u16]> = all.chunks(GUEST_PAGE).collect();
+-                let ids = pages[usize::from(head[PLATES_FILTER]) % pages.len()];
+-                let rows: Vec<u8> = ids.iter().flat_map(|id| { let [low, high] = (GUEST_ASSIST + id).to_le_bytes(); [1, 0, low, high] }).collect();
+-                system.memory.write_bytes(plates + PLATES_LIST, &rows);
+-                system.memory.write_bytes(plates, &[ids.len() as u8]);
+-                log::info!(target: "opfg::link", "a cross session's select: {} of Dragon Ball's {} assists are listed, from {}", ids.len(), all.len(), ids[0]);
++        if tab == 1 && first[0] != 99 && (500..523).contains(&u16::from_le_bytes([first[2], first[3]])) {
++            for row in 0..u32::from(head[0]) {
++                system.memory.write_bytes(plates + PLATES_LIST + row * 4, &[99]);
+             }
+-            _ => {}
+         }
+     }
+ 
+@@ -1956,19 +1945,39 @@ fn dragon_ball_team(slots: &[i16]) -> Option<Team> {
+ const CHARSEL_PLATES: u32 = 0x240;
+ const PLATES_TAB: usize = 7;
+ const PLATES_LIST: u32 = 0x20;
++#[cfg(test)]
+ const GUEST_FIGHTERS: u16 = 25;
+-/// the list's first row on the screen, and the select's cursor: the row of those on the screen and 0x11
+-const PLATES_SCROLL: u32 = 2;
+-const CHARSEL_CURSOR: u32 = 0x249;
+-const CURSOR_FIRST: u8 = 0x11;
+ /// a Dragon Ball assist (0x19 to 0x9A) as a row of One Piece's select: 1000 and its id, an assist to the game's
+ /// code, which takes every id from 523 for one
+ const GUEST_ASSIST: u16 = 1000;
+-/// how many of them a page of the list has, and the list's filter by cost (0 all, 1 to 7), which picks the page
+-const GUEST_PAGE: usize = 102;
+-const PLATES_FILTER: usize = 5;
++/// the select's last tab (the game makes its list anew when it differs from the tab), its data object and that
++/// object's redraw flag
++const PLATES_LAST_TAB: u32 = 8;
++const CHARSEL_DATA: u32 = 0x0052_7D84;
++const DATA_REDRAW: u32 = 0x282;
++/// where the app lays Dragon Ball's costs of its assists 25 to 154 for the library, 0xFF where there is none: in
++/// the unused end of the page the program's BSS ends in, below the select's own two bytes
++const CROSS_COSTS: u32 = 0x0070_AF60;
++const COSTS_FILE: &str = "data_n3ds/DBZ_AllCharRatioList_JP.dat";
++
++/// Dragon Ball's costs of its assists from its own table, which the player's build laid over One Piece's files
++/// (tools\build\make_play.py in the OPFG repository): a head of 68 bytes w/ the two counts at 4 and 5, then a byte
++/// for each fighter and each assist. w/o the file every assist costs 1
++fn guest_costs(system: &System) -> [u8; 130] {
++    let file = system.title.as_ref().and_then(|title| crate::faces::bytes(title, COSTS_FILE));
++    let costs = file.as_deref().and_then(|file| {
++        let fighters = usize::from(*file.get(4)?);
++        file.get(68 + fighters..68 + fighters + 130)
++    });
++    log::info!(target: "opfg::link", "a cross session's select: Dragon Ball's costs of its assists {}", if costs.is_some() { "are its own" } else { "are 1 each (no table in the files)" });
++    std::array::from_fn(|at| match crate::faces::name(25 + at as u32) {
++        None => 0xFF,
++        Some(_) => costs.map_or(1, |costs| costs[at].min(7)),
++    })
++}
+ 
+ /// a Dragon Ball fighter in One Piece's program: 200 and its id
++#[cfg(test)]
+ const GUEST: u16 = 200;
+ 
+ /// a line the launcher's file takes: plain ASCII, no line ends
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index bb7328c..01c04b0 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -624,7 +624,8 @@ impl Members {
+             Some(read(at & !3) >> ((at & 3) * 8) & 0xFFFF).filter(|id| (1025..1155).contains(id)).unwrap_or(0)
+         });
+         // (the app's two bytes in the game's memory, link.rs: a cross session's select is up, and whose rows)
+-        let cross = Some(read(CROSS_SELECT)).filter(|said| said & 0xFF == 1).map(|said| said >> 8 & 0xFF == 1);
++        // (whose rows: as the rows themselves say, since the game's list follows the byte a frame later)
++        let cross = Some(read(CROSS_SELECT)).filter(|said| said & 0xFF == 1).map(|said| rows.first().map_or(said >> 8 & 0xFF == 1, |row| GUESTS.contains(&row.id) || row.id >= 1000));
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let cursor = byte(charsel + CURSOR).checked_sub(CURSOR_FIRST).map(|row| row as usize).filter(|&row| row < rows.len());
+         Some(Members {
+@@ -686,10 +687,8 @@ impl std::fmt::Display for List {
+         match self {
+             List::Members(members) => {
+                 write!(f, "{}{}", if members.cross == Some(true) { "Dragon Ball's " } else { "" }, if members.assists { "assists" } else { "fighters" })?;
+-                match (members.assists, members.cross == Some(true)) {
+-                    (true, false) if members.filter > 0 => write!(f, " of GP {}", members.filter)?,
+-                    (true, true) => write!(f, ", page {}", members.filter % 2 + 1)?,
+-                    _ => {}
++                if members.assists && members.filter > 0 {
++                    write!(f, " of GP {}", members.filter)?;
+                 }
+                 write!(f, ", {} rows from {}", members.count, members.first)?;
+                 match members.cursor.and_then(|row| members.rows.get(row)) {
+@@ -832,7 +831,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 let name = names.and_then(|names| names.member(row.id)).or(crate::faces::name(row.id)).unwrap_or("?");
+                 let ink = if on { INK } else { WHITE };
+                 fitted(&canvas, left + ROW - 2.0, y + 17.0, Align2::LEFT_CENTER, name, 12.0, ink, right - left - ROW - 12.0);
+-                if row.cost != NO_PRICE && row.id < 1000 {
++                if row.cost != NO_PRICE {
+                     canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
+                 }
+             }
+@@ -856,19 +855,8 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             if members.rows.is_empty() {
+                 canvas.text(LEFT + WIDTH / 2.0, ROWS_TOP + ROW * 2.5, Align2::CENTER_CENTER, "NOTHING HERE", 11.0, GREY);
+             }
+-            // Dragon Ball's assists are more than the game's list has room for: two pages, Left and Right
+-            if members.assists && members.cross == Some(true) {
+-                let y = ROWS_TOP + SHOWN as f32 * ROW + 2.0;
+-                let all = (25..155).filter(|&id| crate::faces::name(id).is_some()).count();
+-                for (index, name) in ["1 - 102".to_owned(), format!("103 - {all}")].iter().enumerate() {
+-                    let (x, wide) = (left + 34.0 + index as f32 * 62.0, 58.0);
+-                    let on = index as u32 == members.filter % 2;
+-                    canvas.fill(x, y, wide, 14.0, 1.5, if on { GOLD } else { RED }, 1.0);
+-                    canvas.text(x + wide / 2.0, y + 7.5, Align2::CENTER_CENTER, name, 8.5, if on { INK } else { GREY });
+-                }
+-                canvas.text(left + 15.0, y + 7.5, Align2::CENTER_CENTER, "PAGE", 8.5, GOLD);
+-            } else if members.assists {
+-                // the assists' filter, Left and Right
++            // the assists' filter, Left and Right
++            if members.assists {
+                 let y = ROWS_TOP + SHOWN as f32 * ROW + 2.0;
+                 for (index, name) in ["ALL", "1", "2", "3", "4", "5", "6", "7"].into_iter().enumerate() {
+                     let (x, wide) = if index == 0 { (left + 20.0, 28.0) } else { (left + 30.0 + index as f32 * 21.0, 19.0) };
+-- 
+2.55.0.windows.2
+

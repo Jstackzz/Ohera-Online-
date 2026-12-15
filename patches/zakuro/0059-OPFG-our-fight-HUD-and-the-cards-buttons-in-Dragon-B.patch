@@ -1,0 +1,81 @@
+From 4ea1c88544b82038d23e778b7f8974248d5a3aa8 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 18:22:00 -0500
+Subject: [PATCH 59/81] OPFG: our fight HUD and the cards' buttons in Dragon
+ Ball's fight
+
+Dragon Ball's fight is One Piece's in another place (docs\engine\DBZ.md in the
+OPFG repository): its object manager's pointer and its setup's teams are read
+as One Piece's words, so the HUD and a card's button work there as they do in
+One Piece. The boxes have no faces: Dragon Ball's pictures are not read yet.
+---
+ crates/zakuro/src/hud.rs | 27 +++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs |  5 ++++-
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+index 1162257..64a99b2 100644
+--- a/crates/zakuro/src/hud.rs
++++ b/crates/zakuro/src/hud.rs
+@@ -38,6 +38,33 @@ const SETUP_ASSISTS: u32 = 0x18;
+ 
+ pub const GAUGE: i32 = 7;
+ 
++/// Dragon Ball Z: Extreme Butoden 1.6.0 has the same fight in another place (docs\engine\DBZ.md in the OPFG
++/// repository: the object manager and the characters are One Piece's, the setup's teams are smaller): its object
++/// manager's pointer, and in the setup the fighters' and the assists' ids, a word each, 0x68 a team
++const DB_OBJMGR: u32 = 0x0051_670C;
++const DB_SETUP_IDS: u32 = 0x0067_035C;
++const DB_SETUP_ASSISTS: u32 = 0x0067_0378;
++const DB_SETUP_TEAM_SIZE: u32 = 0x68;
++
++/// Dragon Ball's memory read as One Piece's: the words `Hud::read` and `cards::Fight::read` ask for, taken from
++/// where Dragon Ball has them. there is no word that says the fight's objects exist: the caller reads only while
++/// the game's scene is the fight, and the object manager's pointer stands in
++pub fn dragon_ball<'a>(read: &'a mut impl FnMut(u32) -> u32) -> impl FnMut(u32) -> u32 + 'a {
++    move |addr| match addr {
++        FIGHT_ON => u32::from(read(DB_OBJMGR) != 0),
++        OBJMGR => read(DB_OBJMGR),
++        _ if (SETUP_TEAM..SETUP_TEAM + 2 * SETUP_TEAM_SIZE).contains(&addr) => {
++            let (team, at) = ((addr - SETUP_TEAM) / SETUP_TEAM_SIZE, (addr - SETUP_TEAM) % SETUP_TEAM_SIZE);
++            match at {
++                0..=0xB => read(DB_SETUP_IDS + team * DB_SETUP_TEAM_SIZE + at),
++                SETUP_ASSISTS..=0x27 => read(DB_SETUP_ASSISTS + team * DB_SETUP_TEAM_SIZE + at - SETUP_ASSISTS),
++                _ => 0,
++            }
++        }
++        _ => read(addr),
++    }
++}
++
+ /// the top screen, which the shapes are laid out on
+ pub const SCREEN: (f32, f32) = (400.0, 240.0);
+ 
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 897f6cb..72a852c 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1272,9 +1272,11 @@ impl App {
+         }
+         self.set_wide(self.active.wide && scene::wide(showing, fight_on));
+         // our HUD stands in for the cards of the bottom screen: only where the arrangement leaves that screen out
+-        let cards_hidden = self.scene.known() && showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
++        let dragon_ball = self.scene.dragon_ball();
++        let cards_hidden = (self.scene.known() || dragon_ball) && showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
+         let was_on = self.hud.is_some();
+         let hud = match &mut self.game {
++            Some(game) if cards_hidden && dragon_ball => hud::Hud::read(&mut hud::dragon_ball(&mut |addr| game.system.memory.peek32(addr))),
+             Some(game) if cards_hidden => hud::Hud::read(&mut |addr| game.system.memory.peek32(addr)),
+             _ => None,
+         };
+@@ -2125,6 +2127,7 @@ impl App {
+             let pads = if self.options.focus_pad && !self.focused { 0 } else { self.gamepads.cards() };
+             let team = self.link.as_ref().map_or(0, |link| link.local_team());
+             let fight = match self.showing {
++                scene::Showing::Fight { paused: false } if self.scene.dragon_ball() => cards::Fight::read(&mut hud::dragon_ball(&mut |addr| game.system.memory.peek32(addr)), team),
+                 scene::Showing::Fight { paused: false } => cards::Fight::read(&mut |addr| game.system.memory.peek32(addr), team),
+                 _ => None,
+             };
+-- 
+2.55.0.windows.2
+

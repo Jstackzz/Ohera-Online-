@@ -1,0 +1,420 @@
+From 531c705736e994fab3c96482cfdcceded6bd2337 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 01:47:48 -0500
+Subject: [PATCH 45/81] OPFG: a lobby's fight watched from the game, and no
+ bottom screen in an online session
+
+link.rs: start ... watch=1 feed=<file> (docs\LAUNCHER.md 4.5 of the OPFG repository, Watching) plays the
+room's fight on this console through System::watch_start, once the feed has its record and a match's line
+(the players pick for up to a minute after the start, and the core takes a followed feed that brings nothing
+for 10 s as gone); the room stays on the screen till then. the statuses are a match's: starting, in_match,
+result, then the launcher's park (held back while the result screen shows).
+online.rs: on the list of lobbies A on a room of two is JOIN TO WATCH (lobby_join ... watch=1, the digits
+first for a locked one); the room names its watchers, and says so to one who watches.
+lib.rs: w/ layout = follow the window shows no bottom screen from a session's start to the park or hold after
+its result (the result screen and the after-match menu over it were both screens side by side), nor for the
+frames between B on the online select and the online menu
+---
+ crates/zakuro/src/lib.rs    | 31 ++++++++-----
+ crates/zakuro/src/link.rs   | 84 ++++++++++++++++++++++++++++++++--
+ crates/zakuro/src/online.rs | 91 +++++++++++++++++++++++++++----------
+ 3 files changed, 168 insertions(+), 38 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 20724f3..218a778 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -157,6 +157,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         letters: None,
+         letters_asked: false,
+         listed: None,
++        arranged: None,
+         names: None,
+         cover_frames: 0,
+         test_input: std::env::var("OPFG_TEST_INPUT").ok().map(|script| link::presses(&script)),
+@@ -528,6 +529,8 @@ struct App {
+     /// OPFG: the list of the character select or of the stage select as the game has it, while the arrangement
+     /// that follows the game shows the top screen w/ our own drawing of that list beside it (select.rs)
+     listed: Option<select::List>,
++    /// the arrangement the window has, once the game was looked at
++    arranged: Option<zakuro_gpu::ScreenLayout>,
+     /// OPFG: the names for that list out of the game's own message table, read w/ the letters
+     names: Option<names::Names>,
+     /// OPFG: frames the link's cover has been up, for its dots
+@@ -1166,7 +1169,9 @@ impl App {
+     /// menu and while a fight is paused; never one inside the other
+     fn screen_layout(&self) -> zakuro_gpu::ScreenLayout {
+         match self.layout {
+-            Screens::Follow if self.showing.both_screens() => zakuro_gpu::ScreenLayout::SideBySide,
++            // (not in an online session: its result screen has nothing on the bottom screen for the player. and not
++            // for the frames between B on the online select and the online menu, when the game is on its VS menu)
++            Screens::Follow if self.showing.both_screens() && !self.link.as_ref().is_some_and(|link| link.in_session() || link.at_select()) => zakuro_gpu::ScreenLayout::SideBySide,
+             // the character select and the stage select: the top screen w/ their list beside it, drawn here
+             Screens::Follow if self.showing.listed() => zakuro_gpu::ScreenLayout::TopBeside,
+             layout => layout.screens(),
+@@ -1261,20 +1266,22 @@ impl App {
+             }
+             self.listed = listed;
+         }
++        // the arrangement follows what the game shows, and whether an online session is on (that changes w/o the scene)
++        let was = self.arranged.unwrap_or_else(|| self.screen_layout());
+         if showing != self.showing {
+-            let was = self.screen_layout();
+             self.showing = showing;
+             log::info!(target: "opfg::scene", "the game shows {showing:?}");
+-            let arrangement = self.screen_layout();
+-            if self.layout == Screens::Follow && was != arrangement {
+-                log::info!(target: "opfg::scene", "{}", match arrangement {
+-                    zakuro_gpu::ScreenLayout::SideBySide => "both screens side by side",
+-                    zakuro_gpu::ScreenLayout::TopBeside => "the top screen w/ our list beside it",
+-                    _ => "the top screen alone",
+-                });
+-                if let Some(backend) = &mut self.backend {
+-                    backend.set_layout(arrangement);
+-                }
++        }
++        let arrangement = self.screen_layout();
++        self.arranged = Some(arrangement);
++        if self.layout == Screens::Follow && was != arrangement {
++            log::info!(target: "opfg::scene", "{}", match arrangement {
++                zakuro_gpu::ScreenLayout::SideBySide => "both screens side by side",
++                zakuro_gpu::ScreenLayout::TopBeside => "the top screen w/ our list beside it",
++                _ => "the top screen alone",
++            });
++            if let Some(backend) = &mut self.backend {
++                backend.set_layout(arrangement);
+             }
+         }
+     }
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index ec22d67..8d47f3e 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -10,7 +10,7 @@
+ use std::path::{Path, PathBuf};
+ use std::time::{Duration, Instant};
+ 
+-use zakuro_core::rollback::{Choice, End, SessionSetup, SessionState, Team};
++use zakuro_core::rollback::{Choice, End, SessionSetup, SessionState, Team, WatchSetup};
+ use zakuro_core::services::hid::{InputState, PadState};
+ use zakuro_core::{Config, FrameOutcome, System};
+ 
+@@ -312,6 +312,8 @@ pub struct GameLink {
+     readied: Option<Instant>,
+     /// this session's wait for the other player's pick is in the log
+     picks_said: bool,
++    /// a fight to watch whose feed has not begun yet (the players still pick): the file the launcher fills
++    watch_wait: Option<PathBuf>,
+     /// the after-match menu the launcher asked for (its `ask` line) and when it came, since when the game could
+     /// show it, and the player's choice there: that stays on the `ready` line till the next match or the menu
+     after: Option<(Asked, Instant)>,
+@@ -424,6 +426,7 @@ impl GameLink {
+             no_search: None,
+             readied: None,
+             picks_said: false,
++            watch_wait: None,
+             after: None,
+             after_up: None,
+             answered: None,
+@@ -801,6 +804,14 @@ impl GameLink {
+     }
+ 
+     /// the game is held on the character select for a match (the pick of a session to come)
++    /// a session is on (a match played or watched, from its start to the park or hold after its result): the
++    /// game's screens between the fight and that (the result screen, whose bottom screen is a menu the session lets
++    /// no button reach) show w/o the bottom screen
++    /// (`behind`: the session is ended and the game still stands on its result screen, our after-match menu over it)
++    pub fn in_session(&self) -> bool {
++        self.at == At::Session || self.behind
++    }
++
+     pub fn at_select(&self) -> bool {
+         self.select
+     }
+@@ -988,6 +999,7 @@ impl GameLink {
+     /// back to the hold point. w/ the launcher's menu contract that is the online menu: the main menu w/ its cursor
+     /// on Grand Online, our screen up over it, `ready`
+     fn to_menu(&mut self, system: &mut System) {
++        self.watch_wait = None;
+         system.session_end();
+         match self.load(system, if self.menus { "online" } else { "hold" }) {
+             Ok(()) => {
+@@ -1299,8 +1311,39 @@ impl GameLink {
+                 self.say("starting match=practice");
+                 self.script = Some(Script { presses: presses(PRACTICE), frame: HOLD_AT, until: PRACTICE_AT, then: Then::Practice });
+             }
+-            // watching a match (watch=1) isn't in the game yet
+-            "battle" if get("watch").is_none() => {
++            // a lobby's fight watched (docs\LAUNCHER.md 4.5 of the OPFG repository, Watching): this console plays it
++            // from the players' words. the launcher writes them into a file as they come, and the core follows it.
++            // the room stays on the screen till the fight's state is loaded; the watcher's buttons do nothing in the
++            // fight; after its end the launcher parks the game (held back till the result screen was to be seen)
++            "battle" if get("watch").is_some_and(|watch| watch != "0") => {
++                let Some(feed) = get("feed").filter(|feed| !feed.is_empty()).map(PathBuf::from) else {
++                    return self.say("error bad command start");
++                };
++                self.match_id = id;
++                self.opponent = String::new();
++                self.start.clear();
++                self.pick_until = None;
++                self.confirmed = None;
++                self.keep = false;
++                self.behind = false;
++                self.after = None;
++                self.after_up = None;
++                self.leaving = None;
++                self.result_at = None;
++                self.pending = None;
++                self.connecting = None;
++                self.again_after = None;
++                // the players' consoles started on the netplay save on disk too
++                self.restore_save(system);
++                log::info!(target: "opfg::link", "watching {} vs {} from {}", get("p1_name").unwrap_or("?"), get("p2_name").unwrap_or("?"), feed.display());
++                // the start comes when the room's match is made, and the players pick for up to a minute after that:
++                // the core takes a followed feed that brings nothing for 10 s as gone, so it gets the feed once the
++                // fight's first lines are in it (`watch`). the room stays on the screen till then
++                self.watch_wait = Some(feed);
++                self.at = At::Session;
++                self.say(&format!("starting match={}", self.match_id));
++            }
++            "battle" => {
+                 // a test names the team; a player picks it on the character select, b4 the start or now
+                 let named = get("p1").or(get("p2")).is_some_and(|team| team != "-");
+                 let wait = get("pick").and_then(|seconds| seconds.parse().ok()).unwrap_or(PICK);
+@@ -1444,6 +1487,18 @@ impl GameLink {
+     /// what the session came to since the last look
+     fn watch(&mut self, system: &mut System) {
+         let id = self.match_id.clone();
++        if let Some(feed) = &self.watch_wait {
++            if !feed_begun(feed) {
++                return;
++            }
++            let feed = self.watch_wait.take();
++            log::info!(target: "opfg::link", "the watched fight's feed has begun");
++            if let Err(error) = system.watch_start(WatchSetup { start_state: self.state("start"), feed, follow: true, behind: 30, view: 0, log: None }) {
++                self.at = At::Ready;
++                self.say(&format!("error {}", plain(&error)));
++            }
++            return;
++        }
+         let state = system.session_state();
+         if !matches!(state, SessionState::Connecting) {
+             self.connecting = None;
+@@ -1491,6 +1546,18 @@ impl GameLink {
+     }
+ }
+ 
++/// a feed to watch has its record and a match's line, each whole: the fight has begun for the players
++fn feed_begun(feed: &Path) -> bool {
++    use std::io::Read;
++    let mut head = Vec::new();
++    if std::fs::File::open(feed).and_then(|file| file.take(1 << 16).read_to_end(&mut head)).is_err() {
++        return false;
++    }
++    let whole = head.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
++    let has = |kind: &[u8]| head[..whole].split(|byte| *byte == b'\n').any(|line| line.starts_with(kind));
++    has(b"f ") && has(b"m ")
++}
++
+ /// a team of the character select's pick (five ids, 0xFFFF none): the fighters, then the assists, each in the
+ /// pick's order, as the select's commit lays them into the fight setup. None w/o a fighter
+ fn team_of(ids: &[u16]) -> Option<Team> {
+@@ -1627,6 +1694,17 @@ mod tests {
+         assert_eq!(plain("the other side\nstarts from another state \u{e9}"), "the other side starts from another state");
+     }
+ 
++    #[test]
++    fn a_feed_has_begun_w_its_record_and_a_match_line_whole() {
++        let file = std::env::temp_dir().join(format!("opfg-feed-{}.txt", std::process::id()));
++        assert!(!feed_begun(&file));
++        for (text, begun) in [("", false), ("f 1 build=1\n", false), ("f 1 build=1\nm 1 1 2 3", false), ("# a note\nf 1 build=1\nm 1 1 2 3 4\nw 0 0", true)] {
++            std::fs::write(&file, text).unwrap();
++            assert_eq!(feed_begun(&file), begun, "{text:?}");
++        }
++        std::fs::remove_file(&file).unwrap();
++    }
++
+     #[test]
+     fn values_are_decoded() {
+         assert_eq!(decode("C:%5CUsers%5CA%20B"), "C:\\Users\\A B");
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index c3f4ca3..63287ec 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -268,6 +268,8 @@ pub struct Menu {
+     joined: String,
+     /// when a join was asked for that has no answer yet
+     join_asked: Option<u64>,
++    /// that join, or the one the digits are picked for, is to watch
++    to_watch: bool,
+     /// the act of this frame is the menu's own, not a press: no sound
+     quiet: bool,
+ }
+@@ -335,6 +337,7 @@ impl Menu {
+                             self.digit = 0;
+                             self.note("WRONG PASSWORD: TRY AGAIN, OR B");
+                         }
++                        "full" if self.to_watch => self.note("THAT LOBBY TAKES NO MORE WATCHERS"),
+                         "full" => self.note("THAT LOBBY IS FULL"),
+                         "gone" => self.note("THAT LOBBY IS GONE"),
+                         "build" => self.note("THAT LOBBY PLAYS ANOTHER VERSION OF THE GAME"),
+@@ -509,24 +512,19 @@ impl Menu {
+                     return None;
+                 }
+                 if a {
++                    // an open lobby is joined to play; one w/ two players in it (full, or a match on) to watch
+                     let lobby = &list[self.lobby - 1];
+-                    match lobby["state"].as_str().unwrap_or("") {
+-                        "open" => {
+-                            let code = lobby["code"].as_str()?.to_owned();
+-                            if lobby["locked"].as_bool() == Some(true) {
+-                                self.page = Page::Password;
+-                                self.digits_for = Some(code);
+-                                self.digits = [0; 4];
+-                                self.digit = 0;
+-                                return None;
+-                            }
+-                            self.join_asked = Some(self.frame);
+-                            return Some(Act::Ask(format!("lobby_join code={}", encode(&code))));
+-                        }
+-                        "playing" => self.note("A MATCH IS ON IN THAT LOBBY"),
+-                        _ => self.note("THAT LOBBY IS FULL"),
++                    let code = lobby["code"].as_str()?.to_owned();
++                    self.to_watch = lobby["state"].as_str() != Some("open");
++                    if lobby["locked"].as_bool() == Some(true) {
++                        self.page = Page::Password;
++                        self.digits_for = Some(code);
++                        self.digits = [0; 4];
++                        self.digit = 0;
++                        return None;
+                     }
+-                    return None;
++                    self.join_asked = Some(self.frame);
++                    return Some(Act::Ask(format!("lobby_join code={}{}", encode(&code), if self.to_watch { " watch=1" } else { "" })));
+                 }
+                 // the list again while it is looked at
+                 if self.listed.is_none_or(|at| self.frame.saturating_sub(at) >= LIST_EVERY) {
+@@ -599,7 +597,7 @@ impl Menu {
+                 self.page = Page::Lobbies;
+                 self.join_asked = self.digits_for.is_some().then_some(self.frame);
+                 Some(Act::Ask(match &self.digits_for {
+-                    Some(code) => format!("lobby_join code={} password={digits}", encode(code)),
++                    Some(code) => format!("lobby_join code={} password={digits}{}", encode(code), if self.to_watch { " watch=1" } else { "" }),
+                     None => self.create(ui, Some(&digits)),
+                 }))
+             }
+@@ -683,7 +681,7 @@ impl Menu {
+             Page::Lobbies => {
+                 let list = lobbies(ui);
+                 let mut rows = vec![Row { name: "CREATE LOBBY".to_owned(), value: String::new(), grey: false }];
+-                rows.extend(list.iter().map(|lobby| Row { name: text(lobby, "name"), value: text(lobby, "text"), grey: lobby["state"].as_str() != Some("open") }));
++                rows.extend(list.iter().map(|lobby| Row { name: text(lobby, "name"), value: text(lobby, "text"), grey: false }));
+                 let cursor = self.lobby.min(rows.len() - 1);
+                 // the rows that fit, the cursor's among them
+                 let first = (cursor + 1).saturating_sub(ROWS);
+@@ -695,7 +693,13 @@ impl Menu {
+                 };
+                 let joining = ui.is_some_and(|ui| ui["lobbies"]["join"]["state"].as_str() == Some("joining"));
+                 let foot = if self.foot().is_empty() && joining { "JOINING".to_owned() } else { self.foot() };
+-                return View { title: "LOBBIES".to_owned(), server: count, rows, cursor: cursor - first, wide: true, foot, keys: "A  CHOOSE     B  BACK".to_owned(), ..View::default() };
++                // what A does on the cursor's row
++                let keys = match self.lobby.checked_sub(1).and_then(|at| list.get(at)) {
++                    None => "A  CHOOSE     B  BACK",
++                    Some(lobby) if lobby["state"].as_str() == Some("open") => "A  JOIN     B  BACK",
++                    Some(_) => "A  JOIN TO WATCH     B  BACK",
++                };
++                return View { title: "LOBBIES".to_owned(), server: count, rows, cursor: cursor - first, wide: true, foot, keys: keys.to_owned(), ..View::default() };
+             }
+             Page::Create => {
+                 let mut rows: Vec<Row> = lobby_options(ui)
+@@ -729,7 +733,9 @@ impl Menu {
+                     .take(2)
+                     .map(|member| Member { name: text(member, "name"), text: text(member, "text"), wins: number(member, "wins"), me: member["me"].as_bool() == Some(true) })
+                     .collect();
++                let watching = lobby["watching"].as_bool() == Some(true);
+                 let head = match lobby["state"].as_str().unwrap_or("") {
++                    _ if watching => "YOU ARE WATCHING".to_owned(),
+                     "waiting" => "WAITING".to_owned(),
+                     "starting" => format!("STARTS IN {}", number(lobby, "starts_in")),
+                     "match" => "MATCH".to_owned(),
+@@ -743,6 +749,12 @@ impl Menu {
+                     panel.truncate(3);
+                     panel.push(cut(&line.to_uppercase(), 30));
+                 }
++                // who watches, in the event's place: the room's two players are the plates
++                let watchers: Vec<String> = lobby["watchers"].as_array().into_iter().flatten().map(|watcher| text(watcher, "name")).collect();
++                if !watchers.is_empty() {
++                    panel.truncate(3);
++                    panel.push(cut(&format!("WATCHING: {}", watchers.join(", ")), 30));
++                }
+                 let password = text(lobby, "password");
+                 let code = match password.is_empty() {
+                     true => format!("CODE {}", text(lobby, "code")),
+@@ -1648,6 +1660,32 @@ mod tests {
+         menu
+     }
+ 
++    #[test]
++    fn a_locked_lobby_is_watched_w_its_digits_and_the_room_names_its_watchers() {
++        let mut ui = lobby_ui(Value::Null, Value::Null);
++        ui["lobbies"]["list"][1]["state"] = json!("full");
++        let mut menu = listed(&ui);
++        tap(&mut menu, DOWN, &ui);
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).title, "PASSWORD");
++        tap(&mut menu, UP, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_join code=AB3DE password=1000 watch=1".into())));
++        // in the room as a watcher: the two players' plates, who watches, and only LEAVE
++        let mut room = room_of("match", true);
++        room["members"][1] = json!({"name": "Usopp", "me": false, "host": false, "ready": true, "wins": 0, "text": "Ready"});
++        room["watchers"] = json!([{"name": "Luffy", "me": true}, {"name": "Chopper", "me": false}]);
++        room["watching"] = json!(true);
++        room["actions"] = json!([{"key": "leave", "name": "Leave", "enabled": true}]);
++        let inside = lobby_ui(Value::Null, room);
++        menu.tick(Some(&inside));
++        let view = menu.view(Some(&inside), Client::Live);
++        assert_eq!((view.panel[0].as_str(), view.panel.last().map(String::as_str)), ("YOU ARE WATCHING", Some("WATCHING: LUFFY, CHOPPER")));
++        assert_eq!(view.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["LEAVE"]);
++        assert_eq!(view.members.len(), 2);
++        assert_eq!(tap(&mut menu, A, &inside), Some(Act::Ask("lobby_act what=leave".into())));
++    }
++
+     #[test]
+     fn the_list_of_lobbies_is_walked_and_an_open_one_joined() {
+         let ui = lobby_ui(Value::Null, Value::Null);
+@@ -1658,8 +1696,9 @@ mod tests {
+             ("CREATE LOBBY", "", false),
+             ("ZORO'S LOBBY", "1/2", false),
+             ("NAMI'S LOBBY", "1/2 LOCKED", false),
+-            ("SANJI'S LOBBY", "2/2 PLAYING", true)
++            ("SANJI'S LOBBY", "2/2 PLAYING", false)
+         ]);
++        assert_eq!(view.keys, "A  CHOOSE     B  BACK");
+         // an open one: the join is asked for, and the list says so while the launcher is at it
+         tap(&mut menu, DOWN, &ui);
+         assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_join code=7KX2Q".into())));
+@@ -1667,11 +1706,17 @@ mod tests {
+         menu.note = None;
+         menu.message = None;
+         assert_eq!(menu.view(Some(&joining), Client::Live).foot, "JOINING");
+-        // one w/ a match on can't be joined: a note, no ask
++        assert_eq!(menu.view(Some(&ui), Client::Live).keys, "A  JOIN     B  BACK");
++        // one w/ two players in it (a match on) is joined to watch
+         tap(&mut menu, DOWN, &ui);
+         tap(&mut menu, DOWN, &ui);
+-        assert_eq!(tap(&mut menu, A, &ui), None);
+-        assert_eq!(menu.view(Some(&ui), Client::Live).foot, "A MATCH IS ON IN THAT LOBBY");
++        assert_eq!(menu.view(Some(&ui), Client::Live).keys, "A  JOIN TO WATCH     B  BACK");
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_join code=ZZ9ZZ watch=1".into())));
++        // a room that takes no watchers refuses as a full one does: the note says which
++        let full = lobby_ui(json!({"code": "ZZ9ZZ", "state": "refused", "why": "full"}), Value::Null);
++        menu.tick(Some(&full));
++        assert_eq!(menu.view(Some(&full), Client::Live).foot, "THAT LOBBY TAKES NO MORE WATCHERS");
++        menu.tick(Some(&ui));
+         // around to CREATE LOBBY, and up from it to the last
+         tap(&mut menu, DOWN, &ui);
+         assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 0);
+-- 
+2.55.0.windows.2
+

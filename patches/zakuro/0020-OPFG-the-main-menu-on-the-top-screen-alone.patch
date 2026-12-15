@@ -1,0 +1,62 @@
+From 384c4f67e5f49c331ddfeb37fefb7dbd0591a4cb Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 06:42:16 -0500
+Subject: [PATCH 20/81] OPFG: the main menu on the top screen alone
+
+The top screen shows the entry under the cursor (its art, its name, the INFO
+line); with the library's override of the menu's cursor function (OPFG
+repository, overrides/op-jp/opfg_menu.c) Up and Down walk every entry, so the
+buttons of the bottom screen are not needed there. Anything an entry opens is
+another scene and shows both screens again.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/src/scene.rs | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 4b01374..6fefef9 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -25,6 +25,8 @@ const TASKS: usize = 64;
+ /// the logos, the opening film and the title screen, one scene: its step at +0x44 is 0, 1 and 2 for those
+ const BOOT: u32 = 0x0050_1C3C;
+ const BOOT_STEP: u32 = 0x44;
++/// the main menu
++const MAIN_MENU: u32 = 0x0050_2AA8;
+ /// the VERSUS screen b4 a fight
+ const VERSUS: u32 = 0x0050_1F44;
+ /// the fight, from its loading to its end
+@@ -44,6 +46,10 @@ pub enum Showing {
+     /// a menu, or anything not known: both screens are in use
+     #[default]
+     Menu,
++    /// the main menu: the top screen shows the entry under the cursor (its art, its name, the INFO line), the
++    /// bottom one the buttons for a finger. Up and Down walk every entry w/ the library of the OPFG repository
++    /// (overrides\op-jp\opfg_menu.c there), A opens one and B goes back: the top screen is enough
++    MainMenu,
+     /// the logos, the opening film or the title screen: all of it is on the top screen, the bottom one is black or
+     /// asks for a touch. `waiting`: the title is up and waits for START or a touch
+     Opening { waiting: bool },
+@@ -122,6 +128,7 @@ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing
+                 && read(title + TITLE_PAGE) & 0xFF == 0;
+             Showing::Opening { waiting }
+         }
++        MAIN_MENU => Showing::MainMenu,
+         VERSUS => Showing::Fight { paused: false },
+         BATTLE => Showing::Fight { paused: read(PAUSED) != 0 },
+         _ => Showing::Menu,
+@@ -183,7 +190,9 @@ mod tests {
+ 
+     #[test]
+     fn menus_and_what_is_not_known_use_both_screens() {
+-        assert_eq!(shown(tasks(&[(0x0050_2AA8, SCENE)])), Showing::Menu);
++        assert_eq!(shown(tasks(&[(0x0050_2AE4, SCENE)])), Showing::Menu, "the VS menu");
++        assert_eq!(shown(tasks(&[(MAIN_MENU, SCENE)])), Showing::MainMenu);
++        assert!(!Showing::MainMenu.both_screens(), "the main menu is walked as a list on the top screen");
+         assert_eq!(shown(Vec::new()), Showing::Menu);
+         assert!(Showing::Menu.both_screens());
+     }
+-- 
+2.55.0.windows.2
+

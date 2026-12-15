@@ -1,0 +1,531 @@
+From 5f90951ef987f83a72ac0ab48ead57cc0baa6ab1 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 06:37:47 -0500
+Subject: [PATCH 51/81] OPFG: Dragon Ball online: its row, its select, its
+ states
+
+The link code has a table of what is one game's (link.rs, Game): the
+scripts that make the netplay save and the states, the character select's
+step and team byte, where the team and the stage are read. Dragon Ball's:
+the count of its main menu's sixth row chosen (the library's byte), one
+select w/ the team byte written in step 4, the team read where the select
+commits it then (the second team of the fight setup), the stage select's
+cursor byte. Our online menu lies over Dragon Ball's main menu w/o the list
+of its rows. A game opened alone names itself to the client.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/src/alone.rs  |   7 +-
+ crates/zakuro/src/lib.rs    |  17 +--
+ crates/zakuro/src/link.rs   | 205 ++++++++++++++++++++++++++++++------
+ crates/zakuro/src/online.rs |   9 ++
+ crates/zakuro/src/scene.rs  |   5 +
+ crates/zakuro/src/select.rs |   2 +-
+ 6 files changed, 199 insertions(+), 46 deletions(-)
+
+diff --git a/crates/zakuro/src/alone.rs b/crates/zakuro/src/alone.rs
+index b9d5a34..5a7cbbb 100644
+--- a/crates/zakuro/src/alone.rs
++++ b/crates/zakuro/src/alone.rs
+@@ -80,15 +80,16 @@ pub struct Alone {
+ 
+ impl Alone {
+     /// makes the session folder and starts the client on it
+-    pub fn start(client: &ClientFile) -> Result<Alone, String> {
++    /// `game`: the launcher's name of the game, `op` or `dbz`
++    pub fn start(client: &ClientFile, game: &str) -> Result<Alone, String> {
+         let stamp = local_stamp();
+         let session = (1..100)
+-            .map(|n| client.sessions.join(if n == 1 { format!("op-{stamp}-alone") } else { format!("op-{stamp}-alone-{n}") }))
++            .map(|n| client.sessions.join(if n == 1 { format!("{game}-{stamp}-alone") } else { format!("{game}-{stamp}-alone-{n}") }))
+             .find(|folder| !folder.exists())
+             .ok_or("no free session folder")?;
+         std::fs::create_dir_all(&session).map_err(|error| format!("could not make {}, {error}", session.display()))?;
+         let mut command = std::process::Command::new(&client.online);
+-        command.arg("--attach").arg(&session).arg("--pid").arg(std::process::id().to_string()).arg("--play").arg("op");
++        command.arg("--attach").arg(&session).arg("--pid").arg(std::process::id().to_string()).arg("--play").arg(game);
+         if let Some(config) = &client.config {
+             command.arg("--config").arg(config);
+         }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a7c7781..eb9d7ac 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1187,6 +1187,8 @@ impl App {
+             },
+             // the character select and the stage select: the top screen w/ their list beside it, drawn here
+             // (the pause menu: not in an online session, which has no list of ours for it)
++            // Dragon Ball's main menu behind our online menu: no list of its rows
++            Screens::Follow if self.showing == scene::Showing::Listed && self.online.is_some() => zakuro_gpu::ScreenLayout::TopOnly,
+             Screens::Follow if self.showing.listed() && !(self.showing == (scene::Showing::Fight { paused: true }) && self.in_session()) => zakuro_gpu::ScreenLayout::TopBeside,
+             layout => layout.screens(),
+         }
+@@ -1245,6 +1247,7 @@ impl App {
+         // our online screen: the library counts each choice of Grand Online in the main menu
+         let asked = match &mut self.game {
+             Some(game) if self.scene.known() => Some(online::asked(game.system.memory.peek32(online::ASKED))),
++            Some(game) if self.scene.dragon_ball() => Some(online::asked_dragon_ball(game.system.memory.peek32(online::DB_ASKED))),
+             _ => None,
+         };
+         self.follow_online(asked, showing);
+@@ -1306,7 +1309,7 @@ impl App {
+         let listed = match (&mut self.game, showing) {
+             (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
+             (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => select::Stages::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Stages),
+-            (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow => {
++            (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() => {
+                 let stages = self.names.as_ref().map_or(0, |names| (1..=60).take_while(|at| names.labelled(&format!("Stage_Name{at:02}")).is_some()).count());
+                 select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr)).map(select::List::Rows)
+             }
+@@ -1363,11 +1366,11 @@ impl App {
+     /// than at its main menu (a state loaded, the game ended); B closes it, in `emulate`. the launcher's game says
+     /// `ready` while it is up
+     fn follow_online(&mut self, asked: Option<u8>, showing: scene::Showing) {
+-        let menu = scene::Showing::MainMenu;
+-        let chosen = asked.zip(self.online_seen).is_some_and(|(now, seen)| now == seen.wrapping_add(1)) && (self.showing == menu || showing == menu);
++        let menu = self.scene.main_menu(showing);
++        let chosen = asked.zip(self.online_seen).is_some_and(|(now, seen)| now == seen.wrapping_add(1)) && (self.showing == scene::Showing::MainMenu || menu);
+         self.online_seen = asked;
+         // the launcher's game came back to the online menu (a search left, a match over), or was started to open it
+-        let back = showing == menu && self.online.is_none() && self.link.as_mut().is_some_and(|link| link.take_open());
++        let back = menu && self.online.is_none() && self.link.as_mut().is_some_and(|link| link.take_open());
+         if chosen && self.online.is_none() {
+             self.alone_start();
+             self.online = Some(0);
+@@ -1378,7 +1381,7 @@ impl App {
+             self.online = Some(online::COMES_AFTER);
+             self.online_menu.open();
+             log::info!(target: "opfg::online", "the game is back at its online menu: our online screen is up");
+-        } else if self.online.is_some() && (asked.is_none() || showing != menu) {
++        } else if self.online.is_some() && (asked.is_none() || !menu) {
+             self.close_online("the game left its main menu");
+         }
+         if let Some(frames) = &mut self.online {
+@@ -1429,7 +1432,7 @@ impl App {
+         if self.link.is_some() || self.alone.as_ref().is_some_and(|alone| alone.lives()) {
+             return;
+         }
+-        self.alone = alone::ClientFile::find().map(|client| alone::Alone::start(&client).unwrap_or_else(|error| {
++        self.alone = alone::ClientFile::find().map(|client| alone::Alone::start(&client, if self.scene.dragon_ball() { "dbz" } else { "op" }).unwrap_or_else(|error| {
+             log::warn!(target: "opfg::alone", "{error}");
+             alone::Alone::failed("The online client did not start.")
+         }));
+@@ -2099,7 +2102,7 @@ impl App {
+             }
+         }
+         // the library plays it in the frame that runs now (a library w/o that override leaves the byte alone)
+-        if let Some(sound) = sound {
++        if let Some(sound) = sound.filter(|_| self.scene.known()) {
+             game.system.memory.write_bytes(online::SOUND, &[sound as u8]);
+         }
+         // OPFG: a card's button: alone it switches to the card's fighter, after a quarter circle it calls one of the
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 8d47f3e..bd1077c 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -84,6 +84,107 @@ const STAGE_CURSOR: u32 = 0x240;
+ const SAVE: &str = "OP_SAVEDATA.DAT";
+ const BLOCK: usize = 0x8000;
+ 
++/// what of this file is one game's: the scripts that make its states, and where its select screens keep what the
++/// link reads. One Piece's is what stands above; Dragon Ball's (Dragon Ball Z: Extreme Butoden, Japan, 1.6.0) was
++/// seen in the harness (docs\RUNTIME.md of the OPFG repository, round 20)
++pub struct Game {
++    first: &'static str,
++    first_frames: u64,
++    /// the save the first boot wrote is made the netplay save, everything unlocked. Dragon Ball's stays as it is
++    unlocks: bool,
++    menus: &'static str,
++    hold_at: u64,
++    online_at: u64,
++    select_at: u64,
++    start_at: u64,
++    practice: &'static str,
++    practice_at: u64,
++    /// the character select's object, and in it the step of its update, the step in which the team byte is
++    /// written, and the team byte
++    charsel: u32,
++    step: u32,
++    closing: u8,
++    team: u32,
++    /// in that object the pick while it is made, five s16 ids, and the first team of the fight setup w/ the
++    /// values of that pick. Dragon Ball's was not found: a pick's time that runs out there has no team
++    slots: Option<(u32, u32)>,
++    /// w/ the team byte at 1 the select commits the team as the second of the fight setup (the library's pick is
++    /// the first): that team, and its ids, colours, assists, assists' values (a word each) and the two counts
++    committed: Option<u32>,
++    /// the stage select's object, the byte of its cursor and the byte of its list's scroll
++    stage: u32,
++    stage_row: u32,
++    stage_scroll: Option<u32>,
++    /// the first fighter alone
++    lone: &'static str,
++}
++
++static ONE_PIECE: Game = Game {
++    first: FIRST,
++    first_frames: FIRST_FRAMES,
++    unlocks: true,
++    menus: MENUS,
++    hold_at: HOLD_AT,
++    online_at: ONLINE_AT,
++    select_at: SELECT_AT,
++    start_at: START_AT,
++    practice: PRACTICE,
++    practice_at: PRACTICE_AT,
++    charsel: CHARSEL,
++    step: CHARSEL_STEP,
++    closing: STEP_CLOSING,
++    team: CHARSEL_TEAM,
++    slots: Some((CHARSEL_PICK, SETUP_TEAM)),
++    committed: None,
++    stage: STAGE_SCREEN,
++    stage_row: STAGE_CURSOR,
++    stage_scroll: Some(STAGE_CURSOR + 1),
++    lone: "500",
++};
++
++/// Dragon Ball's title
++pub const DRAGON_BALL_ID: u64 = 0x0004_0000_0016_3C00;
++/// a first boot of Dragon Ball: its notice, a new save, the film, the title, the main menu (tools\build\make_play.py
++/// of the OPFG repository has the same script)
++const DB_FIRST: &str = "300:A,480:A,640:UP,700:A,2300:START,3400:A,9500:START,9800:A,10100:A";
++/// a boot on that save: the title, the save, the main menu; down to the row that is ours (the sixth, VS Battle)
++/// and up again to Free Battle, its first row, a fighter for each team, the stage select
++const DB_MENUS: &str = "2300:START,3500:START,3800:A,4100:A,4420:DOWN,4450:DOWN,4480:DOWN,4510:DOWN,4540:DOWN,4580:UP,4640:A,4940:A,5290:A,5440:START,5690:A,5890:A,6040:START,6290:A";
++/// from the main menu into Free Battle's training
++const DB_PRACTICE: &str = "4420:DOWN,4450:DOWN,4480:DOWN,4510:DOWN,4570:A,4800:DOWN,4870:A,5220:A,5370:START,5620:A,5820:A,5970:START,6220:A,6520:A,6820:A";
++
++static DRAGON_BALL: Game = Game {
++    first: DB_FIRST,
++    first_frames: 10_600,
++    unlocks: false,
++    menus: DB_MENUS,
++    hold_at: 4300,
++    online_at: 4560,
++    select_at: 5200,
++    start_at: 6600,
++    practice: DB_PRACTICE,
++    practice_at: 7300,
++    // the select's object: step 4 comes after the OK to its question and lasts 20 frames, then the team is
++    // committed by the team byte (0: the first team, and the select comes again for the second; 1: the second
++    // team, and the stage select is next)
++    charsel: 0x0051_9000,
++    step: 0x244,
++    closing: 4,
++    team: 0x3B4,
++    slots: None,
++    committed: Some(0x0067_034C + 0x68),
++    stage: 0x0051_91C0,
++    stage_row: 0x245,
++    stage_scroll: None,
++    lone: "0",
++};
++
++impl Game {
++    fn of(id: u64) -> &'static Game {
++        if id == DRAGON_BALL_ID { &DRAGON_BALL } else { &ONE_PIECE }
++    }
++}
++
+ pub type Press = (u64, PadState, Option<(u16, u16)>);
+ 
+ /// `300:A,420:DOWN+A,500:@160x120`, as the harness reads ZAKURO_INPUT. `CARD2` and `CARD3` are the buttons of the
+@@ -231,6 +332,8 @@ pub struct GameLink {
+     /// OP_NET_LOG, `{match}` in it is the match's id
+     net_log: Option<String>,
+     instance: u32,
++    /// which game's scripts and addresses
++    of: &'static Game,
+     /// <data>\netplay\<title id>
+     dir: PathBuf,
+     /// what the states were made from: the library's build, this program, the mods
+@@ -381,6 +484,7 @@ impl GameLink {
+             status,
+             net_log,
+             instance,
++            of: &ONE_PIECE,
+             dir: PathBuf::new(),
+             key: String::new(),
+             pairing: String::new(),
+@@ -461,13 +565,14 @@ impl GameLink {
+         let id = system.title.as_ref().map_or(0, |title| title.program_id());
+         let kept = std::env::var_os("OPFG_NETPLAY_DIR").filter(|dir| !dir.is_empty()).map_or_else(|| data_dir.join("netplay"), PathBuf::from);
+         self.dir = kept.join(format!("{id:016X}"));
+-        self.key = key(system, data_dir, program, game, id);
++        self.of = Game::of(id);
++        self.key = key(system, data_dir, program, game, id, self.of);
+         self.mods = zakuro_core::rollback::mods_hash(&zakuro_core::mods::dir(data_dir, id));
+         let user = self.dir.join(if self.instance > 1 { format!("user-{}", self.instance) } else { "user".into() });
+         system.services.fs.user_dir = user.clone();
+         if self.second_boot {
+-            log::info!(target: "opfg::link", "making the states of this build: the menus on the netplay save, {START_AT} frames");
+-            self.script = Some(Script { presses: presses(MENUS), frame: 0, until: START_AT, then: Then::Hold });
++            log::info!(target: "opfg::link", "making the states of this build: the menus on the netplay save, {} frames", self.of.start_at);
++            self.script = Some(Script { presses: presses(self.of.menus), frame: 0, until: self.of.start_at, then: Then::Hold });
+             return;
+         }
+         log::info!(target: "opfg::link", "the launcher's game {}, states {} in {}", self.instance, self.key, self.dir.display());
+@@ -502,8 +607,8 @@ impl GameLink {
+                 let _ = std::fs::remove_dir_all(old.path());
+             }
+         }
+-        log::info!(target: "opfg::link", "making the netplay save of this build: a first boot, {FIRST_FRAMES} frames");
+-        self.script = Some(Script { presses: presses(FIRST), frame: 0, until: FIRST_FRAMES, then: Then::Reboot });
++        log::info!(target: "opfg::link", "making the netplay save of this build: a first boot, {} frames", self.of.first_frames);
++        self.script = Some(Script { presses: presses(self.of.first), frame: 0, until: self.of.first_frames, then: Then::Reboot });
+     }
+ 
+     /// the states of this build and the save they were made on are all there
+@@ -622,11 +727,11 @@ impl GameLink {
+         let Some(script) = &self.script else { return };
+         let frame = script.frame;
+         if script.then == Then::Hold {
+-            match frame {
+-                HOLD_AT => self.save(system, "hold"),
+-                ONLINE_AT => self.save(system, "online"),
+-                SELECT_AT => self.save(system, "select"),
+-                _ => {}
++            let of = self.of;
++            for (at, name) in [(of.hold_at, "hold"), (of.online_at, "online"), (of.select_at, "select")] {
++                if frame == at {
++                    self.save(system, name);
++                }
+             }
+         }
+         let script = self.script.as_mut().expect("checked above");
+@@ -642,7 +747,7 @@ impl GameLink {
+         } else if done {
+             self.script = None;
+             match then {
+-                Then::Reboot => match self.unlock(system) {
++                Then::Reboot => match if self.of.unlocks { self.unlock(system) } else { Ok(()) } {
+                     Ok(()) => {
+                         self.second_boot = true;
+                         self.reboot = true;
+@@ -720,11 +825,19 @@ impl GameLink {
+     }
+ 
+     /// the stage under the cursor of the game's stage select, when that screen is up
+-    fn stage_cursor(system: &mut System) -> Option<u16> {
+-        let screen = system.memory.peek32(STAGE_SCREEN);
++    fn stage_cursor(&self, system: &mut System) -> Option<u16> {
++        let screen = system.memory.peek32(self.of.stage);
+         (screen != 0).then(|| {
+-            let cursor = system.memory.peek32(screen + STAGE_CURSOR);
+-            (cursor & 0xFF) as u16 + (cursor >> 8 & 0xFF) as u16
++            let mut byte = [0u8; 1];
++            system.memory.read_bytes(screen + self.of.stage_row, &mut byte);
++            let row = u16::from(byte[0]);
++            match self.of.stage_scroll {
++                Some(scroll) => {
++                    system.memory.read_bytes(screen + scroll, &mut byte);
++                    row + u16::from(byte[0])
++                }
++                None => row,
++            }
+         })
+     }
+ 
+@@ -886,16 +999,16 @@ impl GameLink {
+     /// round for the CPU's team now; w/ the select's team byte at 1 b4 its closing is over it goes on to the
+     /// stage select by its own code. the closing takes 120 frames and more, the byte is written in its first
+     fn one_select(&mut self, system: &mut System) {
+-        let charsel = system.memory.peek32(CHARSEL);
++        let charsel = system.memory.peek32(self.of.charsel);
+         if charsel == 0 || self.confirmed.is_some() {
+             return;
+         }
+         let mut byte = [0u8; 1];
+-        system.memory.read_bytes(charsel + CHARSEL_STEP, &mut byte);
++        system.memory.read_bytes(charsel + self.of.step, &mut byte);
+         let step = byte[0];
+-        system.memory.read_bytes(charsel + CHARSEL_TEAM, &mut byte);
+-        if step == STEP_CLOSING && byte[0] == 0 {
+-            system.memory.write_bytes(charsel + CHARSEL_TEAM, &[1]);
++        system.memory.read_bytes(charsel + self.of.team, &mut byte);
++        if step == self.of.closing && byte[0] == 0 {
++            system.memory.write_bytes(charsel + self.of.team, &[1]);
+             self.confirmed = Some(Instant::now());
+             log::info!(target: "opfg::link", "the team is confirmed: the stage select is next, no second select");
+         }
+@@ -903,24 +1016,42 @@ impl GameLink {
+ 
+     /// the team that stands in the character select's slots, when one does: the pick as the select keeps it while
+     /// it is being made, laid out as its commit would lay it into the fight setup
+-    fn slots(system: &mut System) -> Option<Team> {
+-        let charsel = system.memory.peek32(CHARSEL);
++    fn slots(&self, system: &mut System) -> Option<Team> {
++        let (pick, setup_team) = self.of.slots?;
++        let charsel = system.memory.peek32(self.of.charsel);
+         if charsel == 0 {
+             return None;
+         }
+         let mut bytes = [0u8; 10];
+-        system.memory.read_bytes(charsel + CHARSEL_PICK, &mut bytes);
++        system.memory.read_bytes(charsel + pick, &mut bytes);
+         let ids: Vec<u16> = bytes.chunks_exact(2).map(|id| u16::from_le_bytes([id[0], id[1]])).collect();
+         let mut team = team_of(&ids)?;
+         for (index, colour) in team.colours.iter_mut().enumerate() {
+-            *colour = system.memory.peek32(SETUP_TEAM + 0x1C + 4 * index as u32) as u8;
++            *colour = system.memory.peek32(setup_team + 0x1C + 4 * index as u32) as u8;
+         }
+         for (index, value) in team.assist_values.iter_mut().enumerate() {
+-            *value = system.memory.peek32(SETUP_TEAM + 0x38 + 4 * index as u32) as u8;
++            *value = system.memory.peek32(setup_team + 0x38 + 4 * index as u32) as u8;
+         }
+         Some(team)
+     }
+ 
++    /// the team as Dragon Ball's select committed it into the fight setup: the ids, colours, assists and their
++    /// values a word each, and how many fighters and assists (the library reads the first team the same way)
++    fn committed(system: &mut System, team: u32) -> Option<Team> {
++        let counts = system.memory.peek32(team + 0x4C);
++        let (fighters, assists) = ((counts & 0xFFFF) as usize, (counts >> 16) as usize);
++        let mut made = Team::parse("0")?;
++        for index in 0..3 {
++            made.fighters[index] = if index < fighters { system.memory.peek32(team + 0x10 + 4 * index as u32) as u16 } else { 0xFFFF };
++            made.colours[index] = system.memory.peek32(team + 0x1C + 4 * index as u32) as u8;
++        }
++        for index in 0..4 {
++            made.assists[index] = if index < assists { system.memory.peek32(team + 0x2C + 4 * index as u32) as u16 } else { 0xFFFF };
++            made.assist_values[index] = system.memory.peek32(team + 0x3C + 4 * index as u32) as u8;
++        }
++        (made.fighters[0] != 0xFFFF).then_some(made)
++    }
++
+     /// the player's choice for the launcher, one line of `ask.txt` w/o its count. one ask at a time: it waits till
+     /// the launcher took the last
+     pub fn ask(&mut self, line: &str) {
+@@ -1073,8 +1204,12 @@ impl GameLink {
+     }
+ 
+     /// the team the player picked on the character select since the hold point
+-    fn pick(&self, system: &System) -> Option<Team> {
+-        system.session_pick().filter(|(count, _)| *count > self.picks).map(|(_, team)| team)
++    fn pick(&self, system: &mut System) -> Option<Team> {
++        let (_, team) = system.session_pick().filter(|(count, _)| *count > self.picks)?;
++        match self.of.committed {
++            Some(at) => Self::committed(system, at),
++            None => Some(team),
++        }
+     }
+ 
+     /// the first line of status.txt, when it changes
+@@ -1253,7 +1388,7 @@ impl GameLink {
+                     log::info!(target: "opfg::link", "the team is picked, the player is on the stage select");
+                 }
+                 if self.picked && self.staged.is_none() {
+-                    let cursor = Self::stage_cursor(system);
++                    let cursor = self.stage_cursor(system);
+                     if cursor != self.cursor {
+                         self.cursor = cursor;
+                         log::info!(target: "opfg::link", "the stage under the cursor: {cursor:?}");
+@@ -1276,7 +1411,7 @@ impl GameLink {
+                         } else if !self.picked {
+                             // the time is up on the character select: what the player put into the slots is the
+                             // team, the stage the first. only w/ nothing there it is the first fighter alone
+-                            self.built = if self.behind { None } else { Self::slots(system) };
++                            self.built = if self.behind { None } else { self.slots(system) };
+                             match &self.built {
+                                 Some(team) => log::info!(target: "opfg::link", "the pick's time is up: the team in the slots, fighters {:?}, assists {:?}", team.fighters, team.assists),
+                                 None => log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone"),
+@@ -1309,7 +1444,7 @@ impl GameLink {
+                 self.match_id = "practice".into();
+                 self.at = At::Booting;
+                 self.say("starting match=practice");
+-                self.script = Some(Script { presses: presses(PRACTICE), frame: HOLD_AT, until: PRACTICE_AT, then: Then::Practice });
++                self.script = Some(Script { presses: presses(self.of.practice), frame: self.of.hold_at, until: self.of.practice_at, then: Then::Practice });
+             }
+             // a lobby's fight watched (docs\LAUNCHER.md 4.5 of the OPFG repository, Watching): this console plays it
+             // from the players' words. the launcher writes them into a file as they come, and the core follows it.
+@@ -1399,7 +1534,7 @@ impl GameLink {
+             (None, None, Some(team)) => team,
+             (None, None, None) => {
+                 log::warn!(target: "opfg::link", "no team picked on the character select: the first fighter alone");
+-                Team::parse("500").expect("a fighter's id")
++                Team::parse(self.of.lone).expect("a fighter's id")
+             }
+         };
+         log::info!(target: "opfg::link", "the local team: fighters {:?}, assists {:?}", team.fighters, team.assists);
+@@ -1594,7 +1729,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+ 
+ /// what the kept states depend on, in 16 digits: the recompiled library's build, this program, and the mods laid over
+ /// the game (another language's files are another start of a match)
+-fn key(system: &System, data_dir: &Path, program: &Path, game: &Path, id: u64) -> String {
++fn key(system: &System, data_dir: &Path, program: &Path, game: &Path, id: u64, of: &Game) -> String {
+     let mut hash = 0xCBF2_9CE4_8422_2325u64;
+     let mut add = |bytes: &[u8]| {
+         for byte in bytes {
+@@ -1602,8 +1737,8 @@ fn key(system: &System, data_dir: &Path, program: &Path, game: &Path, id: u64) -
+         }
+     };
+     add(b"opfg states 2");
+-    add(FIRST.as_bytes());
+-    add(MENUS.as_bytes());
++    add(of.first.as_bytes());
++    add(of.menus.as_bytes());
+     if let Some(link) = system.game_link() {
+         add(&link.build);
+     }
+@@ -1661,7 +1796,7 @@ mod tests {
+ 
+     #[test]
+     fn scripts_parse_whole() {
+-        for script in [FIRST, MENUS, PRACTICE] {
++        for script in [FIRST, MENUS, PRACTICE, DB_FIRST, DB_MENUS, DB_PRACTICE] {
+             assert_eq!(presses(script).len(), script.split(',').count());
+         }
+         assert_eq!(presses("500:@160x120")[0], (500, PadState::empty(), Some((160, 120))));
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 63287ec..a69e7ae 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -55,6 +55,15 @@ pub fn asked(word: u32) -> u8 {
+     (word >> 8) as u8
+ }
+ 
++/// Dragon Ball's: the word whose third byte is the library's count of its main menu's sixth row chosen (the
++/// override of the menu's exit in overrides\dbz-jp\opfg_online.c of the OPFG repository; the first two bytes are
++/// the game's, the fourth is the library's own mark)
++pub const DB_ASKED: u32 = 0x0051_9128;
++
++pub fn asked_dragon_ball(word: u32) -> u8 {
++    (word >> 16) as u8
++}
++
+ /// who is at the other end of the menu
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Client {
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index bddf2b4..aef9e6a 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -170,6 +170,11 @@ impl Scene {
+     }
+ 
+     /// the game running is Dragon Ball
++    /// the game's main menu is up (the scene now, `showing` of it): the screen our online menu lies over
++    pub fn main_menu(&self, showing: Showing) -> bool {
++        showing == Showing::MainMenu || (showing == Showing::Listed && self.class == crate::select::DB_MAIN)
++    }
++
+     pub fn dragon_ball(&self) -> bool {
+         self.other == Some(true)
+     }
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 7a2c310..ff5f306 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -999,7 +999,7 @@ mod tests {
+     fn dragon_ball_s_menus_as_rows() {
+         use std::collections::HashMap;
+         let mut memory: HashMap<u32, u32> = HashMap::new();
+-        let mut put = |memory: &mut HashMap<u32, u32>, addr: u32, value: u8| {
++        let put = |memory: &mut HashMap<u32, u32>, addr: u32, value: u8| {
+             let word = memory.entry(addr & !3).or_insert(0);
+             *word = *word & !(0xFF << ((addr & 3) * 8)) | u32::from(value) << ((addr & 3) * 8);
+         };
+-- 
+2.55.0.windows.2
+

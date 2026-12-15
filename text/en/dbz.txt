@@ -1,0 +1,263 @@
+# DRAGON BALL Z Extreme Butoden JP 1.6.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# Our English for strings that the USA release has no English for (new in 1.6.0, changed, or "[LABEL"
+# placeholders in the USA table). Terms follow the USA release (Z Assist, Power Level, Ki gauge, Sparking).
+# Format: <string id>|<English>; \n is a line break, ^n; and ^n are the game's own line breaks.
+# Strings with the same id and Japanese as One Piece take the One Piece tables (names.txt, menus.txt, system.txt).
+
+# --- record counters and units
+0636bf4c|^d;W
+c167feff|^d;W
+519e82b1|^d;L
+5065724c|^d;D
+0aaf10b4|^d; sec
+3785756e|^d;h
+f4a0bb32|^d;m
+23feed96|Battle ^d;
+f5a71400|Win in under ^d; sec
+1d49696b|Win Streak
+4c5262a1|Total Play Time
+f4e8bd22|Total Wins (All Modes)
+ce3b01b1|Top 3 Characters
+0a97f86b|Medals Opened
+ecd6f1c6|Gallery Opened
+0c233340|Points Owned $
+36c6f70d|Total Extreme Points
+91ed0901|Extreme Points Earned
+e799c65b|NEXT Reward
+6fe2b4b6|You got a reward!^n^n^n
+
+# --- modes and menus
+5082d71a|Extreme Survival
+54790225|Normal Battle
+bf3718a4|Cross Battle
+20a02a13|Universe Tournament
+40054678|Battle against ONE PIECE Great Pirate Colosseum.
+9210a521|The normal battle mode between^nDRAGON BALL Z Extreme Butoden players.
+d1108f14|Practice controls and combos with^nany team of characters you like.
+d1108f9c|Battle nearby players over local wireless.
+d1108f9d|Battle players far away over the Internet.
+006451bc| - NOTICE -^n;^n;In Cross Battle, battle characters^n;get no DP handicap.^n;^n;^n;- Parts of Cross Battle contain^n;CERO "B" content.^n;Thank you for your understanding.^n;
+34dd0ee8|You can play together with:^n;^n;- ONE PIECE Great Pirate Colosseum Ver.1.1.0^n;- DRAGON BALL Z Extreme Butoden Ver.1.6.0^n;^n;You cannot play with players^n;on a different version.^n;^n;The version is shown on the title screen.
+b4844fdb|Ki
+fa0f2d31|Sparking!
+0caf87e1|Normal Attack
+3bcce5ae|Special Move
+85ee7a33|Special Move
+c28df35c|Throw
+ff2d6c85|Combo
+786c5ed7|Distortion Drive
+b50bd800|Astral Heat
+14895a28|^mNormal; or ^mHeavy; rapidly
+3e87f16a|Hold ^mNormal; or ^mHeavy;
+53873d0b|Hold ^mNormal; + ^mHeavy;
+86a5eceb|→・→ (also in the air)
+85e14e2b|*With the character facing right
+ce574dc4|*With the character facing right^n;*Some moves cannot be used until unlocked
+d1d50a06|Not enough space on the hard disk.
+619966dc|Not enough space on the HDD.^n;Delete unneeded save data?
+
+# --- block list
+1571bfc7|Failed to add to the block list.
+83fe3a77|Add the opponent to the block list.
+e489caa6|Added the opponent to the block list.
+
+# --- update data
+e7fdcb80|If you delete the update data while newly added^ncharacters are in a team,^nthe game may not work properly.^nIf so, download the update data again^nor register the members again.
+
+# --- stages
+09914cd3|Sabaody Archipelago
+09914cd4|Skypiea
+09914cd5|Zou
+
+# --- characters (1.6.0 additions, test dummies, Extreme Survival bosses)
+2fd0e44a|Botamo
+2fd2087e|Frost
+2fd29654|Hit
+2fd37ac5|Cabba
+2fd403d7|Magetta
+2fd16dc7|Dummy A
+2fd16dc8|Dummy B
+2fd16dc9|Dummy C
+2fd16dca|Dummy D
+2fd16dcb|Dummy E
+e549ebe5|Extreme Raditz
+e549ebe6|Extreme Nappa
+e549ebe7|Extreme Krillin
+e549ebe8|Extreme Gohan (Kid)
+e549ebe9|Extreme Captain Ginyu
+e549ebea|Extreme Goku
+e549ebeb|Extreme Piccolo
+e549ebec|Extreme Vegeta
+e549ebed|Extreme Frieza (Final Form)
+e549ec6d|Extreme Trunks (Future/SS)
+e549ec6e|Extreme Android #18
+e549ec6f|Extreme Gohan (Teen/SS)
+e549ec71|Extreme Bardock
+e549ec72|Extreme Goku (Super Saiyan)
+e549ec73|Extreme Vegeta (S. Saiyan)
+e549ec74|Extreme Gohan (Kid/SS)
+e549ec75|Extreme Cell (Perfect Form)
+e549ec76|Extreme Gohan (Unleashed)
+e549ecf6|Extreme Hercule
+e549ecf7|Extreme Gotenks (S. Saiyan)
+e549ecf8|Extreme Broly
+
+# --- Z Assist actions of the 1.6.0 assists
+0e85172a|Fires Gigantic Destruction
+0e851843|Botamo counters an opponent who attacks him
+0e856085|Officer Krillin rides around on a motorbike.^nWhoever he catches gets pushed along
+0e85a1c0|Dummy A move
+0e85a1c1|Dummy B move
+0e85a1c2|Dummy C move
+0e85a1c3|Dummy D move
+0e85a1c4|Dummy E move
+0e863c77|Ki blast when the foe is close; charges and^nfires an energy wave when the foe is far
+0e868065|Unleashes the Dragon Fist
+0e86ca4d|Stops time with a chop, then a rush^nsends the foe flying
+0e87aebe|Kicks upward, then follows with a side kick
+0e8837d0|Blows hot steam from his head:^ndamage plus a smoke screen
+0e883da0|Grabs the foe and drains their ki
+0e883e3b|Five Sergeant Murasakis jump out^nand throw shuriken
+0e88d40b|Goku and Gohan fire a Kamehameha together
+0e89ed09|Fires a high-speed Revenge Death Ball
+0e89ed94|Farmer Goku rams the foe,^nwho then cannot move
+0e89f1cb|Sukesan attacks with invisible punches
+0e89f371|Seals away the foe's battle character^nand Z Assist characters
+0e8a3a12|Recovers all cooldowns except Shenron's
+0e8a3b20|Drops the lightning of time's judgment^nfrom the sky
+0e8a3d52|Fires an energy ball that poisons the foe
+0e8aca0d|For a while, lowers the defense of battle^ncharacters (both yours and the foe's)
+0e8acb99|Vegeta dances; when he is done,^nthe Ki gauge goes up
+
+# --- titles (whole titles; pieces below carry a trailing space so joined pieces read as words)
+0b4d1b29|Challenger for Glory
+0b78043e|Title "Flash of Fighting Spirit"
+101d0185|Rookie
+101d0186|Survivor
+16cc155c|Survival Master
+848c0d7b|Survival Master
+44a09eda|Glory
+44a09edb|Challenger
+2db65a1b|Limit
+2db65a1c|Breaker
+2db65a1d|Stamina
+47ec9452|Limit-Breaking Stamina
+48177d67|Title "Indomitable Fight King"
+6c076d51|Grinding Fighter
+72bf01cc|Rookie Survivor
+72e9eae1|Title "Grinding Fighter"
+76150358|God of Martial Arts
+83cf3ac7|Indomitable Fight King
+84b6f690|Title "God of Martial Arts"
+87ff6911|Veteran
+91897236|Flash of Fighting Spirit
+99f54438|Veteran Survivor
+9a202d4d|Title "Reckless Fighter"
+ea311c9d|Reckless Fighter
+e549ebe4|Title "Rookie Survivor"
+e549ec70|Title "Veteran Survivor"
+e549ecf9|Title "Challenger for Glory"
+e549ecfa|Title "Limit-Breaking Stamina"
+e549ecfb|Title "Survival Master"
+86f030be|Rookie
+86f030bf|Survivor
+86f030c0|Veteran
+86f030c1|Glory
+86f03141|Challenger
+86f03142|Limit
+86f03143|Breaker
+86f03144|Stamina
+86f03145|Survival
+86f03146|Grinding
+86f03147|Fighter
+86f03148|Reckless
+86f03149|Fighting Spirit
+86f0314a|Flash
+86f031ca|Indomitable
+86f031cb|Fight King
+86f031cc|Martial God
+
+# --- options and story viewer (the USA table has only placeholders here)
+1ce672d2|Reset to Default
+788f85ce|Reset to Default
+98cbe542|Reset to Default
+317e245f|Close
+3f003fbb|Close
+741a1c4f|Close
+66a93449|Off
+66a9344a|On
+c2404ad9|Slow
+c2404ada|Normal
+c2404adb|Fast
+c2404adc|Instant
+f0671dac|Black
+f0671dad|Blue
+f0671dae|Green
+e7b314c0|Type A
+e7b314c1|Type B
+e7b314c2|Type C
+e7b314c3|Type D
+e04bf10e|Player Name
+89a909b3|Message Speed
+8c091b6a|Window Frame
+41bdda96|Window Background Color
+1f8a9f1f|Background Transparency
+8d86865c|Control Type
+7335b0a0|Per-Character Settings
+b4ef0023|Arakune Translation
+45b6bbe8|Story Select Screen
+257d1c6f|… Open the pause menu
+26a15faa|… Advance text/Confirm
+6c10420a|… Cancel/Fast-forward read text
+7d95fc5f|… Backlog
+89b71c04|… Select item
+bee2799d|… Hide menu
+c39b9709|… Start auto-read
+cc01ae5b|… Skip to next choice (read text only)
+21f9269b|Close the pause menu and return to the game.
+2e99fa9a|Set the color of the window background.
+3376c114|Adjust the amount of "red". Higher is stronger.
+3bb027e1|Adjust the amount of "blue". Higher is stronger.
+9beac3aa|Adjust the amount of "green". Higher is stronger.
+4eca8f7c|End the current story and return to the scenario select screen.
+775372b6|Reset the text color to its default.
+7c81772b|Close the text color settings.
+84ce9b92|Reset everything on this page to default (per-character voice ON / OFF and text colors are reset too)
+a7bb85f4|Set the text color and voice ON / OFF for each character.
+ab76311f|Set the message speed.
+b7221b67|Close the per-character settings.
+bcfde790|Choose the battle control type: "Technical" or "Stylish".
+c51db0a6|Reset everything on this page to default.
+d3e7130f|Turn showing all of Arakune's lines ON / OFF.
+e12f27eb|Set the window background transparency. Higher values are more transparent.
+f0dfac0e|Set the type of the message window frame.
+fa89f3ce|Return to the story select screen.^n;Progress will not be saved. Are you sure?
+
+# --- demo data and bonuses
+4059beea|No demo save data^nwas found.^nCheck that the demo save data^nwas made correctly.
+705073c4|No demo save data was found.^nStarting without carrying over^nPower Level and Battle Record.^nTo switch to the SD card with the demo data,^nturn the system off without choosing OK.
+87bcd4d4|Power Level and Battle Record were carried over from the demo.^nTo carry over characters, start the game^nand choose Link Data under Extra.
+a031c614|Demo save data found.^nCarry over Power Level and Battle Record?
+a8529783|Link with demo save data or^nDRAGON BALL HEROES^nULTIMATE MISSION 2^nadd-on data^nto receive bonuses.^nReceive the bonus?
+b9bcee58|Failed to carry over the data.^nQuit the game and check that^nthe demo data is all right.
+d3f05098|If you played the demo, you can carry^nover Power Level and Battle Record.
+e8dd49bd|If you do not carry over now,^nPower Level and Battle Record^ncan never be carried over.^nAre you sure?^n*Characters can still be carried over later.
+
+# --- control pages of the pause screen: the program writes each line from a fixed place, and the USA wording runs
+# over the buttons or out of the picture there (seen 2026-12-15); SG is the USA table's own short form of spirit gauge
+ab8bad5f|Any button (when down/in the air)
+2a94fc9a|Needs time to cool down
+bce77036|Uses 50% of SG.
+d6f50abf|Uses 25% of SG.
+b7d235c5|Uses 150% of SG.
+dc531284|Hold X to power up.
+31fb9e82|or (crouched)
+bfa7d3c4|Allows Z Cancel.
+8c6da1d1|Knocks back (Air/Ground)
+4782bdfb|Ground
+48e0065e|Air
+eae4299d|Starts a button duel.
+5c1d4e8f|(Awakened, under attack)
+9402b77e|(Awakened)
+69dde2d7|Assists need time to cool down
+5393eadd|(Z Combo)

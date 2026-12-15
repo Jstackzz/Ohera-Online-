@@ -1,0 +1,8 @@
+# Layout boxes made wider for English: <layout file>:<pane>|<width in layout units>|<why>.
+# Applied by tools/formats/layouts_en.py to every container holding the layout. Found in the running game.
+# Character select list: the game squeezes a name to its box at about half the width the box gives in pixels
+# ("Monkey D. Luffy" came out 60 px wide in a 130-unit box); at 200 the names keep their width and a long name
+# is still squeezed before the GP column (checked with a 31-character test name).
+listicon_char.bflyt:char_name|200|names squeezed in the character select list
+# Item Shop list: the same squeeze as the character list ("Super Party Set" came out about half width)
+listicon_item.bflyt:item_name|180|names squeezed in the Item Shop list

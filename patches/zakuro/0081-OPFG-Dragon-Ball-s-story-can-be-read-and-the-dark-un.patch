@@ -1,0 +1,138 @@
+From 08a6ff58892c1226efd985ccc3c17ef73843cf01 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 15:16:36 -0500
+Subject: [PATCH 81/81] OPFG: Dragon Ball's story can be read, and the dark
+ under a box is as wide as the picture
+
+The story's talk had its two buttons (skip, next) of the bottom screen moved
+over its words: START and A press them, so they stay away. The dark under the
+box of a match found, the after-match menu and the game's question covered the
+middle 400 of a wide picture.
+---
+ crates/zakuro/src/lib.rs    |  2 +-
+ crates/zakuro/src/online.rs | 15 +++++++++++----
+ crates/zakuro/src/scene.rs  | 10 +++++++++-
+ crates/zakuro/src/select.rs |  2 +-
+ 4 files changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 446f5e6..333b2e6 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1249,7 +1249,7 @@ impl App {
+         let paused = self.layout == Screens::Follow && showing == (scene::Showing::Fight { paused: true }) && !self.in_session();
+         let (moved, asked) = match &mut self.game {
+             Some(game) => {
+-                let moved = self.scene.bottom_on_top(&mut game.system, over);
++                let moved = self.scene.bottom_on_top(&mut game.system, over && self.scene.wants_layouts());
+                 let asked = match () {
+                     _ if (over || paused || (showing == scene::Showing::Listed && self.layout == Screens::Follow)) && self.scene.known() => select::asked(&mut |addr| game.system.memory.peek32(addr)),
+                     _ if (over || paused || showing == scene::Showing::Listed) && self.layout == Screens::Follow && self.scene.dragon_ball() => select::asked_dragon_ball(&mut |addr| game.system.memory.peek32(addr)).or_else(|| self.scene.note().filter(|_| over).map(select::noted)),
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index ec69698..89a103b 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -1416,6 +1416,8 @@ pub(crate) struct Canvas<'a> {
+     painter: &'a Painter,
+     /// the game's own letters, once its font is read and the painter has its sheet
+     letters: Option<(&'a Font, egui::TextureId)>,
++    /// the whole top screen, also what is beside the 400
++    whole: Rect,
+     left: f32,
+     top: f32,
+     unit: f32,
+@@ -1426,7 +1428,7 @@ impl<'a> Canvas<'a> {
+     pub(crate) fn new(painter: &'a Painter, top: Rect, shown: f32, letters: Option<&'a Font>) -> Canvas<'a> {
+         let unit = top.height() / 240.0;
+         let letters = letters.and_then(|font| Some((font, font.made()?)));
+-        Canvas { painter, letters, left: top.center().x - 200.0 * unit, top: top.min.y, unit, shown }
++        Canvas { painter, letters, whole: top, left: top.center().x - 200.0 * unit, top: top.min.y, unit, shown }
+     }
+ 
+     pub(crate) fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+@@ -1441,12 +1443,17 @@ impl<'a> Canvas<'a> {
+         self.painter.rect_filled(self.rect(x, y, w, h), round * self.unit, self.faded(color, solid));
+     }
+ 
+-    /// a box w/ a dark gold edge
++    /// the whole top screen darker, under a box, as wide as it is shown
++    pub(crate) fn shade(&self, solid: f32) {
++        self.painter.rect_filled(self.whole, 0.0, self.faded(INK, solid));
++    }
++
+     /// a whole picture in that place
+     pub(crate) fn image(&self, texture: egui::TextureId, x: f32, y: f32, w: f32, h: f32) {
+         self.painter.image(texture, self.rect(x, y, w, h), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+     }
+ 
++    /// a box w/ a dark gold edge
+     pub(crate) fn framed(&self, x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32) {
+         self.fill(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 2.0, GOLD_DARK, 1.0);
+         self.fill(x, y, w, h, 1.5, fill, solid);
+@@ -1676,7 +1683,7 @@ pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Opti
+ /// the box of a match found
+ fn paint_found(canvas: &Canvas, select: &Select) {
+     if let Some((head, lines)) = select.found.split_first() {
+-        canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.45);
++        canvas.shade(0.45);
+         canvas.framed(70.0, 64.0, 260.0, 112.0, RED_DARK, 0.97);
+         canvas.framed(70.0, 64.0, 260.0, 26.0, GOLD, 1.0);
+         canvas.text(200.0, 77.0, Align2::CENTER_CENTER, head, 15.0, INK);
+@@ -1703,7 +1710,7 @@ pub fn paint_cover(painter: &Painter, whole: Rect, top: Rect, line: &str, dots:
+ /// the other player took. `shown` is 0 to 1 while it comes up
+ pub fn paint_after(painter: &Painter, top: Rect, view: &AfterView, shown: f32, letters: Option<&Font>) {
+     let canvas = Canvas::new(painter, top, shown, letters);
+-    canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.45);
++    canvas.shade(0.45);
+     let (x0, y0, width, height) = (64.0, 20.0, 272.0, 200.0);
+     canvas.framed(x0, y0, width, height, RED_DARK, 0.95);
+     canvas.framed(x0, y0, 124.0, 22.0, GOLD, 1.0);
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 59bcab0..99af3e6 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -74,6 +74,8 @@ const DB_APP: u32 = 0x0051_6184;
+ const DB_TITLE: u32 = 0x004F_4B80;
+ const DB_VERSUS: u32 = 0x004F_4F38;
+ const DB_BATTLE: u32 = 0x004F_4504;
++/// the story's talk (docs\engine\DBZ.md, "Story script")
++const DB_TALK: u32 = 0x004F_380C;
+ /// its layout manager, and a layout object's fields: One Piece's less 0x10
+ const DB_LAYOUTS: u32 = 0x0051_2E64;
+ const DB_LAYOUT_SCREEN: u32 = 0x7C;
+@@ -165,12 +167,18 @@ impl Scene {
+         self.known() || self.other == Some(true)
+     }
+ 
+-    /// the game running is Dragon Ball
++    /// the bottom layouts of this screen belong on the top screen. not those of the story's talk in Dragon Ball: two
++    /// buttons, "skip" and "next", which START and A press as well, and on the top screen they lay over the words
++    pub fn wants_layouts(&self) -> bool {
++        !(self.dragon_ball() && self.class == DB_TALK)
++    }
++
+     /// the game's main menu is up (the scene now, `showing` of it): the screen our online menu lies over
+     pub fn main_menu(&self, showing: Showing) -> bool {
+         showing == Showing::Listed && (self.class == crate::select::DB_MAIN || self.class == MAIN_MENU)
+     }
+ 
++    /// the game running is Dragon Ball
+     pub fn dragon_ball(&self) -> bool {
+         self.other == Some(true)
+     }
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index fff3f70..051feba 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -1132,7 +1132,7 @@ pub fn paint_asked(painter: &Painter, top: Rect, asked: &Asked, names: Option<&N
+         fitted(&canvas, 200.0, 219.5, Align2::CENTER_CENTER, asked.note, 12.0, GOLD, 264.0);
+         return;
+     }
+-    canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.6);
++    canvas.shade(0.6);
+     let sentence = names.and_then(|names| names.labelled(&asked.label)).unwrap_or("");
+     boxed(&canvas, (400.0 - WIDTH) / 2.0, 120.0, sentence, asked.yes, asked.cancel);
+ }
+-- 
+2.55.0.windows.2
+

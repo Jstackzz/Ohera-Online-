@@ -1,0 +1,8 @@
+toolchain\bin (clang, lld-link, llvm-ar) and toolchain\lib\clang (clang's headers) are from the LLVM Project, https://llvm.org, under the Apache License 2.0 with LLVM Exceptions:
+
+LLVM System Interface Library
+-------------------------------------------------------------------------------
+
+Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+See https://llvm.org/LICENSE.txt for license information.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

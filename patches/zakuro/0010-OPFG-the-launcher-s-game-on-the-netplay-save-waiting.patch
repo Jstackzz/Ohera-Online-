@@ -1,0 +1,626 @@
+From ed9f6527d35b4bb2ceabd96a663ef36bb01dbbed Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 21:26:06 -0500
+Subject: [PATCH 10/81] OPFG: the launcher's game on the netplay save, waiting
+ for the player's pick
+
+The states are made in two boots now: a first boot writes the save, the netplay save is made of it (every
+fighter and assist unlocked, the same bytes as tools\save\mksave.py of the OPFG repository writes), and a
+boot on that save goes to the stage select. So every fighter can be picked online.
+
+A hold puts the game on the character select; once the player has come to the stage select the status says
+picked=1 and the buttons are held back. A start that comes before the pick waits for it (starting ...
+picking=1), 30 seconds or what pick= says, then takes the first fighter. %XX in a command's values is
+decoded. A test can press the player's buttons with the keys command (OPFG_TEST_KEYS).
+---
+ crates/zakuro/src/lib.rs  |  15 +-
+ crates/zakuro/src/link.rs | 310 ++++++++++++++++++++++++++++++++------
+ 2 files changed, 281 insertions(+), 44 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b6604a9..75443e1 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1509,18 +1509,31 @@ impl App {
+         if link.quit {
+             self.stop = true;
+         }
++        // the netplay save is made: the game boots again on it
++        if std::mem::take(&mut link.reboot) {
++            if let Some(path) = self.game.as_ref().map(|game| game.path.clone()) {
++                if let Err(error) = self.play(&path) {
++                    log::error!("{error}");
++                }
++            }
++            return true;
++        }
+         scripted
+     }
+ 
+     /// runs one frame of the game
+     fn emulate(&mut self) {
+         let Some(game) = &mut self.game else { return };
+-        let input = match &mut game.replay {
++        let mut input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+             // with --focus-pad, a window in front of the game keeps the controller
+             None if self.options.focus_pad && !self.focused => self.keyboard.state(),
+             None => self.gamepads.apply(self.keyboard.state()),
+         };
++        // OPFG: the launcher's game holds the player's buttons back while it waits on a pick made
++        if let Some(link) = &mut self.link {
++            link.input(&mut input);
++        }
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+             recorder.record(input);
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index b483d4d..e7226bc 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -2,8 +2,9 @@
+ //!
+ //! w/ OPFG_NET=1 the game is the launcher's: it says where it is in OPFG_STATUS and follows the commands in OPFG_CMD.
+ //! it plays on a save of its own under <data>\netplay, never the player's, since a match loads a state over the game
++//! that save is the fixed netplay save, everything unlocked (tools\save\mksave.py of the OPFG repository does the same)
+ //! the states it needs (the hold point at the main menu, the character select, the start of a match at the stage
+-//! select) it makes itself the first time, w/ a fixed clock and scripted presses from a first boot, and keeps
++//! select) it makes itself the first time, w/ a fixed clock and scripted presses, and keeps
+ //! a session is the core's (System::session_start and what follows), this only maps commands and states
+ 
+ use std::path::{Path, PathBuf};
+@@ -17,8 +18,11 @@ use zakuro_core::{Config, FrameOutcome, System};
+ const CLOCK: u64 = 3_900_000_000_000;
+ /// one console for every player: the id is in the state both sides start from
+ const CONSOLE_ID: u64 = 0x4F50_4647_0000_0001;
+-/// from a first boot to versus CPU's stage select: the first dialogs, the title, VS Battle, the first fighter
+-const BOOT: &str = "400:A,520:A,640:UP,700:A,1560:START,1800:START,2040:DOWN,2100:A,2280:A,2460:A,2520:START,2640:A,2880:DOWN,2920:A,2980:START,3070:A";
++/// a first boot: its dialogs, and the game writes its first save (netplay\tools\net.py has the same two scripts)
++const FIRST: &str = "400:A,520:A,640:UP,700:A";
++const FIRST_FRAMES: u64 = 1500;
++/// a boot on the netplay save, to versus CPU's stage select: the title, VS Battle, the first fighter each
++const MENUS: &str = "1560:START,1800:START,2040:DOWN,2100:A,2280:A,2460:A,2520:START,2640:A,2880:DOWN,2920:A,2980:START,3070:A";
+ /// the main menu is up and takes buttons
+ const HOLD_AT: u64 = 2030;
+ /// the player's character select of VS Battle, nothing picked
+@@ -30,6 +34,12 @@ const PRACTICE: &str = "2050:@255x165,2120:A,2400:A,2520:START,2640:A,2940:DOWN,
+ const PRACTICE_AT: u64 = 4200;
+ /// a start nobody answers
+ const NO_ANSWER: Duration = Duration::from_secs(20);
++/// how long a start waits for the player's pick, w/o `pick=` in it
++const PICK: u64 = 30;
++
++/// the game's save file, and its first block
++const SAVE: &str = "OP_SAVEDATA.DAT";
++const BLOCK: usize = 0x8000;
+ 
+ type Press = (u64, PadState, Option<(u16, u16)>);
+ 
+@@ -48,6 +58,10 @@ fn presses(spec: &str) -> Vec<Press> {
+                 held |= match name {
+                     "A" => PadState::A,
+                     "B" => PadState::B,
++                    "X" => PadState::X,
++                    "Y" => PadState::Y,
++                    "L" => PadState::L,
++                    "R" => PadState::R,
+                     "START" => PadState::START,
+                     "UP" => PadState::UP,
+                     "DOWN" => PadState::DOWN,
+@@ -61,9 +75,68 @@ fn presses(spec: &str) -> Vec<Press> {
+         .collect()
+ }
+ 
++/// what a list of presses holds at a frame, each for six frames
++fn held(presses: &[Press], frame: u64) -> InputState {
++    let held = || presses.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
++    let buttons = held().fold(PadState::empty(), |all, (_, buttons, _)| all | *buttons);
++    InputState { buttons, touch: held().find_map(|(.., touch)| *touch), ..InputState::default() }
++}
++
++/// 16 bit sum w/ end around carry of the block's words, 0xFFFF for a block the game takes
++fn checksum(block: &[u8]) -> u16 {
++    let mut sum = 0u32;
++    for word in block.chunks_exact(2) {
++        sum += u32::from(u16::from_le_bytes([word[0], word[1]]));
++        sum = (sum & 0xFFFF) + (sum >> 16);
++    }
++    sum as u16
++}
++
++/// the netplay save out of a first boot's: every fighter and assist unlocked, no first boot dialogs, the save's
++/// random number fixed. the same changes as tools\save\mksave.py (layout: docs\engine\SAVE.md), so the same bytes
++fn netplay_save(save: &[u8]) -> Result<Vec<u8>, String> {
++    let mut block = save.get(..BLOCK).ok_or("the save is shorter than a block")?.to_vec();
++    if &block[8..12] != b"Save" || checksum(&block) != 0xFFFF {
++        return Err("the first boot left no save of this game".into());
++    }
++    for bit in 0..125 {
++        block[0xDC + (bit >> 3)] |= 1 << (bit & 7);
++    }
++    block[0x9F0..0x9F4].copy_from_slice(&1u32.to_le_bytes());
++    block[4..8].copy_from_slice(&0x4F50_4647u32.to_le_bytes());
++    block[BLOCK - 8..].fill(0);
++    block[0..2].fill(0);
++    let sum = checksum(&block) ^ 0xFFFF;
++    block[0..2].copy_from_slice(&sum.to_le_bytes());
++    Ok(block)
++}
++
++/// `%XX` in a value is that byte
++fn decode(value: &str) -> String {
++    let bytes = value.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut at = 0;
++    while at < bytes.len() {
++        let byte = (bytes[at] == b'%').then(|| value.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
++        match byte {
++            Some(byte) => {
++                out.push(byte);
++                at += 3;
++            }
++            None => {
++                out.push(bytes[at]);
++                at += 1;
++            }
++        }
++    }
++    String::from_utf8_lossy(&out).into_owned()
++}
++
+ /// what the game does once a script is thru
+ #[derive(Clone, Copy, PartialEq)]
+ enum Then {
++    /// the first boot wrote its save: the netplay save is made of it and the game boots again
++    Reboot,
+     /// the states are made: to the hold point
+     Hold,
+     /// a training fight is on
+@@ -82,6 +155,8 @@ struct Script {
+ enum At {
+     Booting,
+     Ready,
++    /// a start is taken on the character select and the player hasn't picked yet
++    Picking,
+     Session,
+     Practice,
+     /// no game to drive: it stopped
+@@ -110,8 +185,19 @@ pub struct GameLink {
+     connecting: Option<Instant>,
+     /// the stage selects the game had seen when it was put at its hold point: a pick past it is the player's
+     picks: u32,
++    /// the hold is on the character select, and the player has picked there (the game stands on the stage select)
++    select: bool,
++    picked: bool,
++    /// a start waits for the pick till then
++    pick_until: Option<Instant>,
+     /// a second game of a one PC test started while the first one makes the states: it waits for them
+     waiting: Option<Instant>,
++    /// the first boot is done and its save is the netplay save now: the next boot makes the states
++    second_boot: bool,
++    /// presses a test put in for the player (the `keys` command w/ OPFG_TEST_KEYS), and the frame they are at
++    keys: Option<(u64, Vec<Press>)>,
++    /// the game has to boot again, the app does it
++    pub reboot: bool,
+     /// the launcher said quit
+     pub quit: bool,
+ }
+@@ -139,7 +225,13 @@ impl GameLink {
+             again_after: None,
+             connecting: None,
+             picks: 0,
++            select: false,
++            picked: false,
++            pick_until: None,
+             waiting: None,
++            second_boot: false,
++            keys: None,
++            reboot: false,
+             quit: false,
+         };
+         // a command left from a game b4 isn't for this one
+@@ -156,13 +248,19 @@ impl GameLink {
+     }
+ 
+     /// the game is loaded and no frame ran: its save folder is the link's, and it goes to the hold point,
+-    /// right away w/ the states of this build at hand, thru a scripted first boot that makes them w/o
++    /// right away w/ the states of this build at hand. w/o them it makes them: a scripted first boot for the save,
++    /// then a boot on the netplay save made of it, to the stage select
+     pub fn attach(&mut self, system: &mut System, data_dir: &Path, program: &Path) {
+         let id = system.title.as_ref().map_or(0, |title| title.program_id());
+         self.dir = data_dir.join("netplay").join(format!("{id:016X}"));
+         self.key = key(system, data_dir, program, id);
+         let user = self.dir.join(if self.instance > 1 { format!("user-{}", self.instance) } else { "user".into() });
+         system.services.fs.user_dir = user.clone();
++        if self.second_boot {
++            log::info!(target: "opfg::link", "making the states of this build: the menus on the netplay save, {START_AT} frames");
++            self.script = Some(Script { presses: presses(MENUS), frame: 0, until: START_AT, then: Then::Hold });
++            return;
++        }
+         log::info!(target: "opfg::link", "the launcher's game {}, states {} in {}", self.instance, self.key, self.dir.display());
+         if system.game_link().is_none() {
+             log::warn!(target: "opfg::link", "the recompiled library has no hand-written functions: no online match can start");
+@@ -174,13 +272,6 @@ impl GameLink {
+                 Err(error) => log::warn!(target: "opfg::link", "the hold state did not load ({error}): making the states again"),
+             }
+         }
+-        // states of another build are of no use any more
+-        for old in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+-            let name = old.file_name().to_string_lossy().into_owned();
+-            if name.ends_with(".state") && !name.contains(&self.key) {
+-                let _ = std::fs::remove_file(old.path());
+-            }
+-        }
+         // a first boot
+         let _ = std::fs::remove_dir_all(&user);
+         if self.instance > 1 {
+@@ -189,8 +280,20 @@ impl GameLink {
+             self.waiting = Some(Instant::now());
+             return;
+         }
+-        log::info!(target: "opfg::link", "making the states of this build: a first boot, {START_AT} frames");
+-        self.script = Some(Script { presses: presses(BOOT), frame: 0, until: START_AT, then: Then::Hold });
++        // what another build left is of no use any more
++        for old in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
++            let name = old.file_name().to_string_lossy().into_owned();
++            if name.contains(&self.key) {
++                continue;
++            }
++            if name.ends_with(".state") {
++                let _ = std::fs::remove_file(old.path());
++            } else if name.starts_with("save-") {
++                let _ = std::fs::remove_dir_all(old.path());
++            }
++        }
++        log::info!(target: "opfg::link", "making the netplay save of this build: a first boot, {FIRST_FRAMES} frames");
++        self.script = Some(Script { presses: presses(FIRST), frame: 0, until: FIRST_FRAMES, then: Then::Reboot });
+     }
+ 
+     /// the states of this build and the save they were made on are all there
+@@ -202,7 +305,7 @@ impl GameLink {
+         self.dir.join(format!("{name}-{}.state", self.key))
+     }
+ 
+-    /// the save as it was when the start state was made, every session starts on it
++    /// the netplay save as it was when the start state was made, every session starts on it
+     fn kept_save(&self) -> PathBuf {
+         self.dir.join(format!("save-{}", self.key))
+     }
+@@ -215,6 +318,17 @@ impl GameLink {
+         }
+     }
+ 
++    /// turns the save the first boot wrote into the netplay save, where it lies
++    fn unlock(&self, system: &System) -> Result<(), String> {
++        let mut files = Vec::new();
++        list(&system.services.fs.user_dir, &mut files);
++        let file = files.into_iter().find(|file| file.file_name().is_some_and(|name| name == SAVE)).ok_or("the first boot wrote no save")?;
++        let save = std::fs::read(&file).map_err(|error| error.to_string())?;
++        let made = netplay_save(&save)?;
++        log::info!(target: "opfg::link", "the netplay save, every fighter and assist unlocked: {}", file.display());
++        std::fs::write(&file, made).map_err(|error| error.to_string())
++    }
++
+     fn save(&self, system: &mut System, name: &str) {
+         let file = self.state(name);
+         let part = file.with_extension(format!("part{}", self.instance));
+@@ -241,7 +355,7 @@ impl GameLink {
+ 
+     /// one frame of the script
+     pub fn script_frame(&mut self, system: &mut System) {
+-        let Some(script) = &mut self.script else { return };
++        let Some(script) = &self.script else { return };
+         let frame = script.frame;
+         if script.then == Then::Hold {
+             match frame {
+@@ -251,10 +365,7 @@ impl GameLink {
+             }
+         }
+         let script = self.script.as_mut().expect("checked above");
+-        let held = || script.presses.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
+-        let buttons = held().fold(PadState::empty(), |all, (_, buttons, _)| all | *buttons);
+-        let touch = held().find_map(|(.., touch)| *touch);
+-        system.set_input(InputState { buttons, touch, ..InputState::default() });
++        system.set_input(held(&script.presses, frame));
+         let outcome = system.run_frame();
+         script.frame += 1;
+         let done = script.frame >= script.until;
+@@ -266,7 +377,18 @@ impl GameLink {
+         } else if done {
+             self.script = None;
+             match then {
++                Then::Reboot => match self.unlock(system) {
++                    Ok(()) => {
++                        self.second_boot = true;
++                        self.reboot = true;
++                    }
++                    Err(error) => {
++                        self.at = At::Dead;
++                        self.say(&format!("error {}", plain(&error)));
++                    }
++                },
+                 Then::Hold => {
++                    self.second_boot = false;
+                     self.save(system, "start");
+                     // whole or not there, for a game that waits for it
+                     let kept = self.kept_save();
+@@ -292,15 +414,37 @@ impl GameLink {
+         }
+     }
+ 
+-    /// at the hold point
++    /// the player's buttons for this frame, as the game gets them: a test's presses in their place, and none at all once
++    /// the player has picked, so that the game stays on the stage select till the match starts
++    pub fn input(&mut self, input: &mut InputState) {
++        if let Some((frame, presses)) = &mut self.keys {
++            *input = held(presses, *frame);
++            *frame += 1;
++            if presses.iter().all(|(start, ..)| start + 6 < *frame) {
++                self.keys = None;
++            }
++        } else if self.picked && matches!(self.at, At::Ready | At::Picking) {
++            *input = InputState::default();
++        }
++    }
++
++    /// at the hold point: the main menu, or the character select
+     fn ready(&mut self, system: &System, select: bool) {
+         self.at = At::Ready;
+         self.again_after = None;
+         self.connecting = None;
++        self.pick_until = None;
++        self.select = select;
++        self.picked = false;
+         self.picks = system.session_pick().map_or(0, |(count, _)| count);
+         self.say(if select { "ready at=select" } else { "ready" });
+     }
+ 
++    /// the team the player picked on the character select since the hold point
++    fn pick(&self, system: &System) -> Option<Team> {
++        system.session_pick().filter(|(count, _)| *count > self.picks).map(|(_, team)| team)
++    }
++
+     /// the first line of status.txt, when it changes
+     fn say(&mut self, line: &str) {
+         if line == self.said {
+@@ -337,7 +481,7 @@ impl GameLink {
+ 
+     /// once a frame of the app, w/ the game when one runs: the launcher's command and what the session came to
+     pub fn tick(&mut self, mut system: Option<&mut System>) {
+-        if system.is_none() && self.at != At::Dead {
++        if system.is_none() && self.at != At::Dead && !self.reboot {
+             self.at = At::Dead;
+             self.say("error the game stopped");
+         }
+@@ -359,7 +503,7 @@ impl GameLink {
+             log::info!(target: "opfg::link", "command: {line}");
+             let mut tokens = line.split_whitespace();
+             let verb = tokens.next().unwrap_or("");
+-            let keys: Vec<(String, String)> = tokens.filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), value.to_owned())).collect();
++            let keys: Vec<(String, String)> = tokens.filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), decode(value))).collect();
+             match (verb, system.as_deref_mut()) {
+                 ("quit", system) => {
+                     if let Some(system) = system {
+@@ -372,12 +516,25 @@ impl GameLink {
+                     log::warn!(target: "opfg::link", "crashing on purpose (OPFG_TEST_CRASH)");
+                     unsafe { std::ptr::write_volatile(8 as *mut u8, 0) };
+                 }
++                ("keys", _) if std::env::var_os("OPFG_TEST_KEYS").is_some() => {
++                    // a test's player: presses counted from this frame on, `keys seq=10:DOWN,40:A`
++                    let seq = keys.iter().find(|(key, _)| key == "seq").map_or("", |(_, value)| value.as_str());
++                    self.keys = Some((0, presses(seq)));
++                }
+                 (_, None) => self.say("error the game stopped"),
+-                ("park" | "hold", Some(system)) => {
++                ("park", Some(system)) => {
++                    system.session_end();
++                    match self.load(system, "hold") {
++                        Ok(()) => self.ready(system, false),
++                        Err(error) => self.say(&format!("error {}", plain(&error))),
++                    }
++                }
++                // already on the character select and still picking: the pick under way stays
++                ("hold", Some(_)) if self.at == At::Ready && self.select && !self.picked => {}
++                ("hold", Some(system)) => {
+                     system.session_end();
+-                    let select = verb == "hold";
+-                    match self.load(system, if select { "select" } else { "hold" }) {
+-                        Ok(()) => self.ready(system, select),
++                    match self.load(system, "select") {
++                        Ok(()) => self.ready(system, true),
+                         Err(error) => self.say(&format!("error {}", plain(&error))),
+                     }
+                 }
+@@ -388,15 +545,32 @@ impl GameLink {
+                 _ => self.say(&format!("error bad command {}", plain(verb))),
+             }
+         }
+-        if let (At::Session, Some(system)) = (self.at, system) {
+-            self.watch(system);
++        let Some(system) = system else { return };
++        match self.at {
++            At::Session => self.watch(system),
++            // the player came to the stage select: picked
++            At::Ready if self.select && !self.picked && self.pick(system).is_some() => {
++                self.picked = true;
++                self.say("ready at=select picked=1");
++            }
++            At::Picking => {
++                let picked = self.pick(system).is_some();
++                if picked || self.pick_until.is_some_and(|until| Instant::now() >= until) {
++                    if !picked {
++                        log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone");
++                    }
++                    self.picked = picked;
++                    self.begin(system);
++                }
++            }
++            _ => {}
+         }
+     }
+ 
+     fn start(&mut self, system: &mut System, keys: Vec<(String, String)>) {
+         let get = |name: &str| keys.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+         let id = get("match").unwrap_or("match").to_owned();
+-        if self.at == At::Session && id == self.match_id {
++        if matches!(self.at, At::Session | At::Picking) && id == self.match_id {
+             // the launcher sends a start again when it saw no answer in time
+             return;
+         }
+@@ -413,10 +587,20 @@ impl GameLink {
+                 self.say("starting match=practice");
+                 self.script = Some(Script { presses: presses(PRACTICE), frame: HOLD_AT, until: PRACTICE_AT, then: Then::Practice });
+             }
++            // watching a match (watch=1) isn't in the game yet
+             "battle" if get("watch").is_none() => {
++                // a test names the team; a player picks it on the character select, b4 the start or now
++                let named = get("p1").or(get("p2")).is_some_and(|team| team != "-");
++                let wait = get("pick").and_then(|seconds| seconds.parse().ok()).unwrap_or(PICK);
+                 self.match_id = id;
+                 self.start = keys.clone();
+-                self.begin(system);
++                if self.select && !named && self.pick(system).is_none() {
++                    self.at = At::Picking;
++                    self.pick_until = Some(Instant::now() + Duration::from_secs(wait));
++                    self.say(&format!("starting match={} picking=1", self.match_id));
++                } else {
++                    self.begin(system);
++                }
+             }
+             _ => self.say("error bad command start"),
+         }
+@@ -427,18 +611,18 @@ impl GameLink {
+         let get = |name: &str| self.start.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+         let number = |name: &str| get(name).and_then(|value| value.parse::<u32>().ok());
+         let side = number("side").unwrap_or(1).clamp(1, 2) as u8 - 1;
+-        // the team: the launcher's when it names one, else what the player picked on the game's own character select
+-        // since the hold point, else the first fighter alone (nobody picked: a test w/o a player)
++        // the team: a test's when the start names one (p1, p2), else what the player picked on the game's own character
++        // select since the hold point, else the first fighter alone
+         let named = get(if side == 0 { "p1" } else { "p2" }).filter(|team| *team != "-").and_then(Team::parse);
+-        let picked = system.session_pick().filter(|(count, _)| *count > self.picks).map(|(_, team)| team);
+-        let team = match (named, picked) {
++        let team = match (named, self.pick(system)) {
+             (Some(team), _) => team,
+             (None, Some(team)) => team,
+             (None, None) => {
+-                log::warn!(target: "opfg::link", "no team named and none picked on the character select: the first fighter alone");
++                log::warn!(target: "opfg::link", "no team picked on the character select: the first fighter alone");
+                 Team::parse("500").expect("a fighter's id")
+             }
+         };
++        log::info!(target: "opfg::link", "the local team: fighters {:?}, assists {:?}", team.fighters, team.assists);
+         let setup = (|| {
+             Some(SessionSetup {
+                 side,
+@@ -454,7 +638,9 @@ impl GameLink {
+                 log: self.net_log.as_ref().map(|path| path.replace("{match}", &self.match_id).into()),
+             })
+         })();
++        self.pick_until = None;
+         let Some(setup) = setup else {
++            self.at = At::Ready;
+             return self.say("error bad command start");
+         };
+         // both sides start on the same save on disk too
+@@ -466,7 +652,10 @@ impl GameLink {
+                 self.connecting = Some(Instant::now());
+                 self.say(&format!("starting match={}", self.match_id));
+             }
+-            Err(error) => self.say(&format!("error {}", plain(&error))),
++            Err(error) => {
++                self.at = At::Ready;
++                self.say(&format!("error {}", plain(&error)));
++            }
+         }
+     }
+ 
+@@ -519,7 +708,7 @@ impl GameLink {
+             // waiting for the other side's answer to a rematch keeps saying so
+             SessionState::Result { number, .. } if self.again_after == Some(number) => {}
+             SessionState::Result { winner, .. } => {
+-                // a versus match of this game is one round
++                // a versus match of this game is one round, and a draw is a result: winner 0
+                 let (winner, one, two) = match winner {
+                     Some(0) => (1, 1, 0),
+                     Some(_) => (2, 0, 1),
+@@ -564,8 +753,9 @@ fn key(system: &System, data_dir: &Path, program: &Path, id: u64) -> String {
+             hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3);
+         }
+     };
+-    add(b"opfg states 1");
+-    add(BOOT.as_bytes());
++    add(b"opfg states 2");
++    add(FIRST.as_bytes());
++    add(MENUS.as_bytes());
+     if let Some(link) = system.game_link() {
+         add(&link.build);
+     }
+@@ -574,11 +764,13 @@ fn key(system: &System, data_dir: &Path, program: &Path, id: u64) -> String {
+         let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+         add(&modified.map_or(0, |time| time.as_secs()).to_le_bytes());
+     }
++    let mods = zakuro_core::mods::dir(data_dir, id);
+     let mut files = Vec::new();
+-    list(&zakuro_core::mods::dir(data_dir, id), &mut files);
++    list(&mods, &mut files);
+     files.sort();
+     for file in files {
+-        add(file.to_string_lossy().as_bytes());
++        // where the data folder is doesn't matter
++        add(file.strip_prefix(&mods).unwrap_or(&file).to_string_lossy().as_bytes());
+         add(&std::fs::read(&file).unwrap_or_default());
+     }
+     format!("{hash:016x}")
+@@ -600,14 +792,46 @@ mod tests {
+ 
+     #[test]
+     fn scripts_parse_whole() {
+-        assert_eq!(presses(BOOT).len(), BOOT.split(',').count());
+-        assert_eq!(presses(PRACTICE).len(), PRACTICE.split(',').count());
++        for script in [FIRST, MENUS, PRACTICE] {
++            assert_eq!(presses(script).len(), script.split(',').count());
++        }
+         assert_eq!(presses("500:@160x120")[0], (500, PadState::empty(), Some((160, 120))));
+         assert_eq!(presses("7:DOWN+A")[0], (7, PadState::DOWN | PadState::A, None));
++        let script = presses("10:A,12:DOWN");
++        assert_eq!(held(&script, 9).buttons, PadState::empty());
++        assert_eq!(held(&script, 13).buttons, PadState::A | PadState::DOWN);
++        assert_eq!(held(&script, 17).buttons, PadState::DOWN);
+     }
+ 
+     #[test]
+     fn status_text_is_plain() {
+         assert_eq!(plain("the other side\nstarts from another state \u{e9}"), "the other side starts from another state");
+     }
++
++    #[test]
++    fn values_are_decoded() {
++        assert_eq!(decode("C:%5CUsers%5CA%20B"), "C:\\Users\\A B");
++        assert_eq!(decode("100%"), "100%");
++        assert_eq!(decode("a%zzb"), "a%zzb");
++    }
++
++    #[test]
++    fn the_netplay_save_unlocks_all_and_sums_right() {
++        // a block the game would take: the magic, and a checksum that makes the sum 0xFFFF
++        let mut save = vec![0u8; BLOCK + 0x8000];
++        save[8..12].copy_from_slice(b"Save");
++        save[0x100] = 7;
++        save[BLOCK - 3] = 9;
++        let sum = checksum(&save[..BLOCK]) ^ 0xFFFF;
++        save[0..2].copy_from_slice(&sum.to_le_bytes());
++        let made = netplay_save(&save).unwrap();
++        assert_eq!(made.len(), BLOCK);
++        assert_eq!(checksum(&made), 0xFFFF);
++        assert_eq!(&made[0xDC..0xEB], &[0xFF; 15]);
++        assert_eq!(made[0xEB], 0x1F);
++        assert_eq!(made[0x9F0], 1);
++        assert_eq!(&made[BLOCK - 8..], &[0; 8]);
++        assert_eq!(made[0x100], 7);
++        assert!(netplay_save(&vec![0u8; BLOCK]).is_err());
++    }
+ }
+-- 
+2.55.0.windows.2
+

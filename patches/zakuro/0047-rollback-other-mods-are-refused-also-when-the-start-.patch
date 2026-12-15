@@ -1,0 +1,73 @@
+From f610763c58217d55ace3bb3458aec2289876d798 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 05:54:01 -0500
+Subject: [PATCH 47/81] rollback: other mods are refused also when the start
+ states are equal
+
+The greeting compared the names (mods, 3d, ...) only when the two start states' hashes differed. A start
+state loaded from a file is the same memory with or without a mods folder, and a file the game reads later
+(a card laid in by the folder) is then there on one side only. Now both sides refuse when both named their
+mods folder and the two differ, before a frame runs; a watcher refuses a record with other mods the same way.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/net.rs | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 3621a98..d9de43e 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -530,6 +530,12 @@ pub fn mods_hash(dir: &std::path::Path) -> u64 {
+     })
+ }
+ 
++/// both sides named their mods folder and the two differ (a side from before the names names none: not compared)
++fn other_mods(mine: &[(String, u64)], theirs: &[(String, u64)]) -> bool {
++    let mods = |named: &[(String, u64)]| named.iter().find(|(name, _)| name == "mods").map(|(_, hash)| *hash);
++    matches!((mods(mine), mods(theirs)), (Some(a), Some(b)) if a != b)
++}
++
+ /// two start states differ: which of the things both sides named is it. None when the other side named nothing
+ fn what_differs(mine: &[(String, u64)], theirs: &[(String, u64)]) -> Option<String> {
+     if theirs.is_empty() {
+@@ -1434,6 +1440,16 @@ impl Net {
+         let Play::Session(live) = &mut self.play else { return true };
+         let playing = live.peer.greet(&mut live.link, now);
+         let gone = live.real_time && live.peer.silence(now).is_some_and(|silence| silence > GONE);
++        // equal start states and still other mods: a start state loaded from a file is the same memory with or w/o
++        // the folder, and a file the game reads later (a card) is there on one side only. Both sides see it
++        let differ = playing
++            && live.peer.their_about.as_deref().and_then(About::from_bytes).is_some_and(|theirs| {
++                self.about.as_ref().is_some_and(|mine| other_mods(&mine.named, &theirs.named))
++            });
++        if differ {
++            self.finish(system, link, End::Refused("the other side has other mods (the files in the mods folder)".to_owned()));
++            return false;
++        }
+         if let Some(mut reason) = live.peer.refused.take() {
+             if reason.starts_with("the other side starts from another state") {
+                 // both said what their start state is made of: which of it differs
+@@ -1778,6 +1794,8 @@ impl Net {
+                             Some(what) => format!("the fight was played with {what}"),
+                             None => "the fight was played from another start state or with other settings".to_owned(),
+                         })
++                    } else if other_mods(&named, &record.named) {
++                        Err("the fight was played with other mods (the files in the mods folder)".to_owned())
+                     } else {
+                         record.teams.iter().enumerate().try_for_each(|(side, team)| {
+                             team.check_ids(&link.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))
+@@ -2265,6 +2283,10 @@ mod tests {
+         let old = &mine.bytes()[..Team::BYTES + 8];
+         assert!(About::from_bytes(old).is_some_and(|about| about.named.is_empty()));
+         assert_eq!(what_differs(&mine.named, &[]), None);
++        // equal start states: only the mods folder is still compared, and only when both named one
++        assert!(other_mods(&mine.named, &about(&[("mods", 6), ("3d", 0)]).named));
++        assert!(!other_mods(&mine.named, &about(&[("mods", 5), ("3d", 1)]).named));
++        assert!(!other_mods(&mine.named, &[]));
+         let other = |named: &[(&str, u64)]| what_differs(&mine.named, &about(named).named).unwrap();
+         assert_eq!(other(&[("mods", 6), ("3d", 0), ("save", 9)]), "other mods (the files in the mods folder)");
+         assert_eq!(other(&[("mods", 5), ("3d", 1), ("save", 8)]), "another 3D setting and another save");
+-- 
+2.55.0.windows.2
+

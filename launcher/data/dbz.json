@@ -1,0 +1,78 @@
+{
+  "id": "dbz",
+  "title": "Dragon Ball Z: Extreme Butoden",
+  "short": "Dragon Ball",
+  "edition": "3DS, Japan, 1.6.0",
+  "year": "2015",
+  "blurb": "Dragon Ball fighters on the same engine. Coming in Phase 3.",
+  "title_id": "0004000000163C00",
+  "available": false,
+  "build_game": "dbz-jp",
+  "needs": [
+    "dbz"
+  ],
+  "play": "",
+  "dumps": [
+    {
+      "key": "base",
+      "label": "Game",
+      "hint": "Dragon Ball Z: Extreme Butoden (Japan), decrypted .3ds, .cci or .cia",
+      "filter": "3DS games (*.3ds *.cci *.cia)"
+    },
+    {
+      "key": "update",
+      "label": "Update 1.6.0",
+      "hint": "its update 1.6.0 (title version 7328), decrypted .cia",
+      "filter": "3DS updates (*.cia)"
+    }
+  ],
+  "modes": [
+    {
+      "id": "battle",
+      "name": "Team Battle",
+      "description": "A team battle: each player picks their team and stage on the game's own select screen.",
+      "online": true,
+      "ranked": true,
+      "roster": "fighters",
+      "character_select": "in_game",
+      "in_game_team": true,
+      "rounds": [
+        1,
+        3,
+        5
+      ],
+      "default_rounds": 1
+    },
+    {
+      "id": "training",
+      "name": "Online Training",
+      "description": "Training with a friend through a lobby's code. Nothing is recorded.",
+      "online": true,
+      "ranked": false,
+      "lobby_only": true,
+      "roster": "fighters",
+      "character_select": "in_game",
+      "in_game_team": true,
+      "rounds": [
+        1
+      ],
+      "default_rounds": 1
+    },
+    {
+      "id": "practice",
+      "name": "Training",
+      "description": "Offline training on this PC.",
+      "online": false,
+      "ranked": false,
+      "roster": "fighters",
+      "character_select": "in_game",
+      "rounds": [
+        1
+      ],
+      "default_rounds": 1
+    }
+  ],
+  "rosters": {
+    "fighters": []
+  }
+}

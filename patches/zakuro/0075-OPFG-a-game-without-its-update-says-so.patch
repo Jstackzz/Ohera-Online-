@@ -1,0 +1,79 @@
+From 01edd8c3a0a3790a07a6e67f44057a280cd09577 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 07:41:08 -0500
+Subject: [PATCH 75/81] OPFG: a game without its update says so
+
+The recompiled code is the update's program. Without the update beside the cart's image the first boot crashed and the
+launcher heard that no save was written. Now the app names the missing update: in the window when it was opened by hand,
+as the status' error for the launcher.
+---
+ crates/zakuro/src/lib.rs  | 22 ++++++++++++++++++++++
+ crates/zakuro/src/link.rs |  5 +++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 94b9b64..6814adb 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -651,6 +651,12 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
+ }
+ 
+ /// what the player is told when the 3D can't be drawn on the GPU
++/// the two games whose recompiled code is their update's program, and that update's name
++const UPDATED: [(u64, &str); 2] = [
++    (0x0004_0000_0018_EA00, "One Piece's update 1.1.0"),
++    (link::DRAGON_BALL_ID, "Dragon Ball's update 1.6.0"),
++];
++
+ const GPU_FALLBACK: &str = "The 3D can't be drawn on the GPU, as Vulkan isn't working on this computer, so it's drawn in software. \
+ Games run much slower that way, and texture packs are left out. Updating the graphics driver usually fixes it; the log says \
+ what went wrong. To draw in software without this message, turn off \"Draw the 3D on the GPU\" in Settings, Graphics.";
+@@ -809,6 +815,15 @@ impl App {
+         } else if let Some(rom) = self.options.rom.clone() {
+             if let Err(error) = self.play(Path::new(&rom)) {
+                 eprintln!("zakuro: {error}");
++                match &mut self.link {
++                    Some(link) => link.refuse(&error),
++                    // opened by hand there's no console to read it in: the window says it
++                    None if self.options.recompiled.is_some() => {
++                        self.menus.message = Some(error);
++                        return;
++                    }
++                    None => {}
++                }
+                 std::process::exit(1);
+             }
+             if let (Some(file), Some(game)) = (self.options.state_load.clone(), &mut self.game) {
+@@ -868,6 +883,13 @@ impl App {
+             config.dlc = dlc.into_iter().map(|dlc| dlc.path).collect();
+             config.dlp_child = dlp_child.map(|child| child.path);
+         }
++        // the recompiled code is the update's program: on the cart's alone the first boot would crash
++        if config.update.is_none() && config.recompiled.is_some() {
++            let program = zakuro_fs::Title::load(path).map(|title| title.program_id()).ok();
++            if let Some((_, name)) = UPDATED.iter().find(|(id, _)| Some(*id) == program) {
++                return Err(format!("{name} is missing: it belongs beside {}. Build the game again in OPFG Online, with the update's file.", path.display()));
++            }
++        }
+         // a recording starts the clock at a known time, for playing it back
+         let record = std::env::var_os("ZAKURO_RECORD").map(PathBuf::from);
+         let clock = zakuro_core::memory::config::host_clock();
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 8bf7c1d..d778021 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -1486,6 +1486,11 @@ impl GameLink {
+         }
+     }
+ 
++    /// the game did not start: the launcher shows the words
++    pub fn refuse(&mut self, why: &str) {
++        self.say(&format!("error {}", plain(why)));
++    }
++
+     /// the first line of status.txt, when it changes
+     fn say(&mut self, line: &str) {
+         if line == self.said {
+-- 
+2.55.0.windows.2
+

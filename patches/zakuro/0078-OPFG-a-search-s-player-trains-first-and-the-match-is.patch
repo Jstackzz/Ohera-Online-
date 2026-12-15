@@ -1,0 +1,1417 @@
+From a6efea02983bb69801e1ca4cd02a3072eef036ca Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 12:06:28 -0500
+Subject: [PATCH 78/81] OPFG: a search's player trains first, and the match is
+ offered in training
+
+CASUAL and RANKED lead to the game's own training: its character select, its
+stage select, the fight with its options. The search goes out once training
+runs. The box of a match found takes A or B only after every button was let
+go. After ACCEPT the training's team is on the slots of the one select.
+B and the pause menu's ways out stop the search.
+
+Dragon Ball's own character select has each member's picture beside the name,
+the stage select says the stage's name on its picture, and the window is
+called Ohera Online.
+---
+ crates/zakuro/examples/online_picture.rs |   2 +-
+ crates/zakuro/src/contract.rs            |   2 +-
+ crates/zakuro/src/lib.rs                 |  36 +-
+ crates/zakuro/src/link.rs                | 491 +++++++++++++++++++++--
+ crates/zakuro/src/online.rs              |  80 +++-
+ crates/zakuro/src/scene.rs               |  39 ++
+ crates/zakuro/src/select.rs              | 181 +++++++--
+ 7 files changed, 745 insertions(+), 86 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 00fd389..712453f 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -115,7 +115,7 @@ fn main() {
+         println!("{found} of {asked} faces, {} names", names.as_ref().map_or(0, |names| names.strings()));
+     }
+     let picking = named("picking").map(|_| (number("picking") as u32, named("stage") == Some("1")));
+-    let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, picking, named("connecting"), &menu));
++    let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, picking, named("connecting"), None, true, &menu));
+     let cover = named("cover");
+ 
+     let after = named("after").map(|line| {
+diff --git a/crates/zakuro/src/contract.rs b/crates/zakuro/src/contract.rs
+index 7f4f931..0b1440d 100644
+--- a/crates/zakuro/src/contract.rs
++++ b/crates/zakuro/src/contract.rs
+@@ -113,7 +113,7 @@ fn every_state_of_the_contract_is_drawn() {
+             let ui = state(&link, name);
+             let mut menu = up();
+             menu.tick(Some(&ui));
+-            (name.as_str(), menu.view(Some(&ui), Client::Live), Select::of(Some(&ui), Client::Live, None, None, &menu))
++            (name.as_str(), menu.view(Some(&ui), Client::Live), Select::of(Some(&ui), Client::Live, None, None, None, true, &menu))
+         })
+         .collect();
+     let of = |name: &str| views.iter().find(|(state, ..)| *state == name).unwrap_or_else(|| panic!("no state {name:?}"));
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 345bfe3..e3109d9 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -158,7 +158,6 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         online_held: false,
+         online_menu: online::Menu::default(),
+         after_menu: online::After::default(),
+-        online_last: online::Pad::default(),
+         letters: None,
+         letters_asked: false,
+         listed: None,
+@@ -537,7 +536,6 @@ struct App {
+     online_menu: online::Menu,
+     /// OPFG: the after-match menu's own state
+     after_menu: online::After,
+-    online_last: online::Pad,
+     /// OPFG: the game's own menu font for it, read from the game's files when the menu first comes up
+     letters: Option<font::Font>,
+     letters_asked: bool,
+@@ -668,7 +666,7 @@ impl ApplicationHandler for App {
+         }
+ 
+         let size = self.window_size();
+-        let mut attributes = Window::default_attributes().with_title("Zakuro").with_inner_size(size);
++        let mut attributes = Window::default_attributes().with_title("Ohera Online").with_inner_size(size);
+         if let Some((x, y)) = self.options.at {
+             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+         }
+@@ -1387,8 +1385,16 @@ impl App {
+                 let stages = self.names.as_ref().map_or(0, |names| (1..=60).take_while(|at| names.labelled(&format!("Stage_Name{at:02}")).is_some()).count());
+                 select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr)).map(select::List::Rows)
+             }
+-            (Some(game), scene::Showing::Fight { paused: true }) if paused && self.scene.dragon_ball() => select::Pause::read_dragon_ball(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Pause),
+-            (Some(game), scene::Showing::Fight { paused: true }) if paused => select::Pause::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Pause),
++            (Some(game), scene::Showing::Fight { paused: true }) if paused => {
++                let dragon_ball = self.scene.dragon_ball();
++                let mut read = |addr: u32| game.system.memory.peek32(addr);
++                // (training's pause menu opens its own options)
++                match select::training_options(&mut read, dragon_ball) {
++                    true => select::Rows::training(&mut read, dragon_ball).map(select::List::Rows),
++                    false if dragon_ball => select::Pause::read_dragon_ball(&mut read).map(select::List::Pause),
++                    false => select::Pause::read(&mut read).map(select::List::Pause),
++                }
++            }
+             _ => None,
+         };
+         // OPFG: the result screen of a match online has the poster of the player's own first fighter; the game has none of
+@@ -2023,8 +2029,13 @@ impl App {
+             }
+             if let Some(window) = &self.window {
+                 let title = match &self.game {
+-                    Some(game) => format!("Zakuro - {} - {}", game.name, game.system.status_line()),
+-                    None => "Zakuro".to_owned(),
++                    // OPFG: the two games in their window's words; the numbers are for who works on it
++                    Some(game) => match game.system.title.as_ref().and_then(|title| link::english_name(title.program_id())) {
++                        Some(name) if std::env::var_os("OPFG_DEV_TITLE").is_none() => format!("Ohera Online - {name}"),
++                        Some(name) => format!("Ohera Online - {name} - {}", game.system.status_line()),
++                        None => format!("Zakuro - {} - {}", game.name, game.system.status_line()),
++                    },
++                    None => "Ohera Online".to_owned(),
+                 };
+                 window.set_title(&title);
+             }
+@@ -2115,7 +2126,6 @@ impl App {
+             self.online_menu.refused = self.alone.as_ref().map_or_else(String::new, |alone| alone.client().1);
+         }
+         let pad = online::Pad::of(&input);
+-        let last = std::mem::replace(&mut self.online_last, pad);
+         // the game's own menu sound for a press on a screen of ours
+         let mut sound = None;
+         // the after-match menu b4 everything else: it is up over the game's result screen (or wherever the game
+@@ -2181,14 +2191,12 @@ impl App {
+             input = zakuro_core::services::hid::InputState::default();
+         } else if let Some(link) = self.link.as_mut().filter(|link| link.online_select()) {
+             let found = client == online::Client::Live && link.ui().is_some_and(|ui| ui["queue"]["state"].as_str() == Some("found"));
++            let answer = link.offer(input.buttons, found);
+             if found {
++                // (a training fight goes on under the box, and its fighter stands still)
+                 input = zakuro_core::services::hid::InputState::default();
+-                let answer = match (pad.a && !last.a, pad.b && !last.b) {
+-                    (true, _) => Some("accept"),
+-                    (_, true) => Some("decline"),
+-                    _ => None,
+-                };
+                 if let Some(answer) = answer {
++                    log::info!(target: "opfg::online", "the match found: {answer}");
+                     sound = Some(if answer == "accept" { online::Sound::Choose } else { online::Sound::Back });
+                     link.ask(answer);
+                     // the game's select doesn't get that press
+@@ -2501,7 +2509,7 @@ impl App {
+         let online_select = self.link.as_ref().filter(|link| (link.online_select() || link.connecting().is_some()) && self.game.is_some()).zip(self.window.as_ref()).and_then(|(link, window)| {
+             let size = window.inner_size();
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+-            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::Select::of(link.ui(), link.client(), link.picking(), link.connecting(), &self.online_menu), top))
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::Select::of(link.ui(), link.client(), link.picking(), link.connecting(), link.training().map(|place| (place, matches!(self.showing, scene::Showing::Fight { paused: true }))), link.offer_open(), &self.online_menu), top))
+         });
+         // OPFG: the after-match menu, over the top screen
+         let after = self.link.as_ref().filter(|_| self.game.is_some()).and_then(|link| link.after()).zip(self.window.as_ref()).and_then(|((asked, chosen, left), window)| {
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index c0c3cc6..bd1ea29 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -38,6 +38,17 @@ const START_AT: u64 = 3400;
+ /// from the main menu into a training fight
+ const PRACTICE: &str = "2050:@255x165,2120:A,2400:A,2520:START,2640:A,2940:DOWN,3000:A,3120:START,3240:A,3600:A,3780:A,4000:A";
+ const PRACTICE_AT: u64 = 4200;
++/// in that script: training's character select is up, nothing picked. a search starts there (`Training`)
++const TRAIN_AT: u64 = 2390;
++/// the select's step while "Go with these members?" is up
++const STEP_QUESTION: u8 = 5;
++/// a search's training: the ask goes out when the fight has run that many frames; a search that is idle again is
++/// asked for anew after that long, twice as long each time
++const TRAIN_RUNS: u32 = 30;
++const ASK_AGAIN: Duration = Duration::from_secs(3);
++/// a match found while the player fights: the box takes a button only after all of them were up for that many
++/// frames on end, so a button mashed in a combo neither accepts nor declines
++const OFFER_QUIET: u32 = 24;
+ /// a start nobody answers, counted from when the other player is known to have picked (the launcher's `pick` in
+ /// `ui.json`); w/o that knowledge the other may still be picking: the pick's time and the loading are waited out
+ const NO_ANSWER: Duration = Duration::from_secs(20);
+@@ -106,6 +117,11 @@ pub struct Game {
+     start_at: u64,
+     practice: &'static str,
+     practice_at: u64,
++    train_at: u64,
++    /// the select's step while its question is up; None: the question is the game's message box, and no step of it
++    question: Option<u8>,
++    /// training's other side, which the player does not pick: a fighter, and another one for a player w/ that one
++    dummies: [u16; 2],
+     /// the character select's object, and in it the step of its update, the step in which the team byte is
+     /// written, and the team byte
+     charsel: u32,
+@@ -149,6 +165,9 @@ static ONE_PIECE: Game = Game {
+     start_at: START_AT,
+     practice: PRACTICE,
+     practice_at: PRACTICE_AT,
++    train_at: TRAIN_AT,
++    question: Some(STEP_QUESTION),
++    dummies: [501, 500],
+     charsel: CHARSEL,
+     step: CHARSEL_STEP,
+     closing: STEP_CLOSING,
+@@ -165,8 +184,19 @@ static ONE_PIECE: Game = Game {
+     result_show: RESULT_SHOW,
+ };
+ 
++/// the label of the question on Dragon Ball's character select
++const DB_QUESTION: &str = "CharSelect_Confirm";
+ /// Dragon Ball's title
+ pub const DRAGON_BALL_ID: u64 = 0x0004_0000_0016_3C00;
++
++/// the two games as the window's title has them
++pub fn english_name(id: u64) -> Option<&'static str> {
++    match id {
++        0x0004_0000_0018_EA00 => Some("One Piece"),
++        DRAGON_BALL_ID => Some("Dragon Ball"),
++        _ => None,
++    }
++}
+ /// a first boot of Dragon Ball: its notice, a new save, the film, the title, the main menu (tools\build\make_play.py
+ /// of the OPFG repository has the same script)
+ const DB_FIRST: &str = "300:A,480:A,640:UP,700:A,2300:START,3400:A,9500:START,9800:A,10100:A";
+@@ -189,6 +219,9 @@ static DRAGON_BALL: Game = Game {
+     start_at: 6600,
+     practice: DB_PRACTICE,
+     practice_at: 7300,
++    train_at: 5210,
++    question: None,
++    dummies: [1, 0],
+     // the select's object: step 4 comes after the OK to its question and lasts 20 frames, then the team is
+     // committed by the team byte (0: the first team, and the select comes again for the second; 1: the second
+     // team, and the stage select is next)
+@@ -212,6 +245,21 @@ impl Game {
+     fn of(id: u64) -> &'static Game {
+         if id == DRAGON_BALL_ID { &DRAGON_BALL } else { &ONE_PIECE }
+     }
++
++    /// "Go with these members?" is up on the character select
++    fn question_up(&self, system: &mut System) -> bool {
++        match self.question {
++            Some(question) => {
++                let charsel = system.memory.peek32(self.charsel);
++                let mut step = [0u8; 1];
++                if charsel != 0 {
++                    system.memory.read_bytes(charsel + self.step, &mut step);
++                }
++                step[0] == question
++            }
++            None => crate::select::asked_dragon_ball(&mut |addr| system.memory.peek32(addr)).is_some_and(|asked| asked.label == DB_QUESTION),
++        }
++    }
+ }
+ 
+ pub type Press = (u64, PadState, Option<(u16, u16)>);
+@@ -357,10 +405,41 @@ enum Then {
+     Reboot,
+     /// the states are made: to the hold point
+     Hold,
++    /// training's character select stands: that state is kept too
++    Train,
+     /// a training fight is on
+     Practice,
+ }
+ 
++/// where the player of a search is: the game's own training mode, from its character select on. the search itself
++/// goes to the server only while the training fight runs, so a match is offered to nobody who still picks
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub enum Place {
++    Select,
++    Stage,
++    Fight,
++}
++
++/// a search from the online menu, and the training it runs in
++struct Training {
++    kind: String,
++    roster: Option<String>,
++    place: Place,
++    /// the frames the training fight runs, its objects there
++    ran: u32,
++    /// the frames from the stage select to the fight
++    versus: u32,
++    /// when the search was asked for last, and how often it came to nothing since it last ran
++    asked: Option<Instant>,
++    tries: u32,
++    /// the character select as it stood when the player said it is their team, w/ that team on the slots: what the
++    /// player comes back to from the stage select, from training, and for the match that was found
++    team: Option<Vec<u8>>,
++    /// the four tabs' side, tab and last key that state was made w/
++    tabs: (bool, u8, bool),
++    question: bool,
++}
++
+ struct Script {
+     presses: Vec<Press>,
+     frame: u64,
+@@ -482,6 +561,12 @@ pub struct GameLink {
+     open: bool,
+     /// the select the game is on is the online menu's (a search, a series): going back from it leaves the search
+     online_select: bool,
++    /// the search that select is for runs in the game's own training mode
++    training: Option<Training>,
++    /// a match found is in its box: for how many frames no button was down, and whether the box takes one
++    offer: Offer,
++    /// nothing is on the select's slots: a B would leave it
++    empty: bool,
+     /// since when no search and no series was seen there
+     no_search: Option<Instant>,
+     /// when Ready was taken in a lobby's room
+@@ -612,6 +697,9 @@ impl GameLink {
+             waiting_asks: std::collections::VecDeque::new(),
+             open,
+             online_select: false,
++            training: None,
++            offer: Offer::default(),
++            empty: false,
+             no_search: None,
+             readied: None,
+             picks_said: false,
+@@ -709,7 +797,7 @@ impl GameLink {
+ 
+     /// the states of this build and the save they were made on are all there
+     fn made(&self) -> bool {
+-        if ![self.state("hold"), self.state("online"), self.state("select"), self.state("start")].iter().all(|file| file.is_file()) || !self.kept_save().is_dir() {
++        if ![self.state("hold"), self.state("online"), self.state("select"), self.state("start"), self.state("train")].iter().all(|file| file.is_file()) || !self.kept_save().is_dir() {
+             return false;
+         }
+         // the kept save is copied over the game's own at every start: it has to be what it was when it was kept
+@@ -879,6 +967,18 @@ impl GameLink {
+                     }
+                     let _ = std::fs::write(self.kept_sum(), sum_dir(&kept));
+                     self.learn(system);
++                    // from the main menu on to training's character select
++                    match self.load(system, "hold") {
++                        Ok(()) => self.script = Some(Script { presses: presses(self.of.practice), frame: self.of.hold_at, until: self.of.train_at, then: Then::Train }),
++                        Err(error) => {
++                            self.at = At::Dead;
++                            self.say(&format!("error {}", plain(&error)));
++                        }
++                    }
++                }
++                Then::Train => {
++                    self.save(system, "train");
++                    self.restore_save(system);
+                     match self.load(system, "hold") {
+                         Ok(()) => self.ready(system, false),
+                         Err(error) => {
+@@ -936,6 +1036,25 @@ impl GameLink {
+         } else if input.buttons.contains(PadState::L) {
+             self.cross_right = false;
+         }
++        // a match is starting: the select is left w/ a team, not w/ a B on empty slots
++        if self.at == At::Picking && self.empty {
++            input.buttons.remove(PadState::B);
++        }
++        // a search's training: the game has the stage select's buttons, only a cross battle's stages are fewer
++        if let Some(training) = &mut self.training {
++            if let (Place::Stage, Some(stages), Some(cursor)) = (training.place, self.of.cross_stages.filter(|_| self.cross), self.cursor) {
++                let (keep, stick) = cross_cursor(input.buttons, input.circle_y, cursor, stages);
++                let a = if cursor >= stages { PadState::A } else { PadState::empty() };
++                input.buttons = (input.buttons - (PadState::UP | PadState::DOWN) - a) | keep;
++                input.circle_y = stick;
++            }
++            // the VERSUS screen stands for half a minute unless somebody presses A: nothing is to be read there
++            if training.place == Place::Fight && training.ran == 0 {
++                training.versus = training.versus.wrapping_add(1);
++                *input = InputState { buttons: if training.versus % 30 < 4 { PadState::A } else { PadState::empty() }, ..InputState::default() };
++            }
++            return;
++        }
+         if self.picked && matches!(self.at, At::Ready | At::Picking) {
+             if self.staged.is_some() || self.confirm {
+                 *input = InputState::default();
+@@ -949,19 +1068,8 @@ impl GameLink {
+             let mut moves = input.buttons & (PadState::UP | PadState::DOWN);
+             let mut stick = input.circle_y;
+             if let (Some(stages), Some(cursor)) = (self.cross_stages(), self.cursor) {
+-                // a cross battle's stages are the list's first ones: the cursor does not leave them (the game's own
+-                // list goes on below them, and round from the first to the last), and one that stands further down
+-                // is brought up
+-                if cursor >= stages {
+-                    (moves, stick, self.confirm) = (PadState::UP, 0.0, false);
+-                } else {
+-                    if cursor + 1 == stages {
+-                        (moves, stick) = (moves - PadState::DOWN, 0.0);
+-                    }
+-                    if cursor == 0 {
+-                        (moves, stick) = (moves - PadState::UP, 0.0);
+-                    }
+-                }
++                (moves, stick) = cross_cursor(moves, stick, cursor, stages);
++                self.confirm &= cursor < stages;
+             }
+             *input = InputState { buttons: moves, circle_x: input.circle_x, circle_y: stick, ..InputState::default() };
+         }
+@@ -1039,7 +1147,8 @@ impl GameLink {
+     /// the main menu stands: B on the select the launcher had sent the game to leads there too, and the status
+     /// said `ready at=select` for as long as the game ran
+     pub fn at_main_menu(&mut self) {
+-        if self.at == At::Ready && self.select && self.script.is_none() {
++        // (`watch_training` takes a search's player back to the online menu)
++        if self.training.is_none() && self.at == At::Ready && self.select && self.script.is_none() {
+             log::info!(target: "opfg::link", "the player left the character select for the main menu");
+             self.select = false;
+             self.roster = None;
+@@ -1090,7 +1199,23 @@ impl GameLink {
+     }
+ 
+     pub fn at_select(&self) -> bool {
+-        self.select
++        self.select && self.training() != Some(Place::Fight)
++    }
++
++    /// where in its training the player of a search is
++    pub fn training(&self) -> Option<Place> {
++        self.training.as_ref().map(|training| training.place)
++    }
++
++    /// a match found is offered (`found`), and these are the player's buttons: the answer, once there is one. the
++    /// player may be in the middle of a combo, so the box takes a button only after every one was let go
++    pub fn offer(&mut self, buttons: PadState, found: bool) -> Option<&'static str> {
++        self.offer.take(buttons, found)
++    }
++
++    /// the box of a match found takes a button now
++    pub fn offer_open(&self) -> bool {
++        self.offer.open
+     }
+ 
+     /// the game is on the character select or the stage select of the online menu
+@@ -1209,6 +1334,15 @@ impl GameLink {
+         Some(team)
+     }
+ 
++    /// the character select stands and nothing is on its slots
++    fn no_slot(&self, system: &mut System) -> bool {
++        let charsel = system.memory.peek32(self.of.charsel);
++        let Some(pick) = self.of.mixed_slots.or(self.of.slots.map(|(pick, _)| pick)).filter(|_| charsel != 0) else { return false };
++        let mut bytes = [0u8; 10];
++        system.memory.read_bytes(charsel + pick, &mut bytes);
++        bytes.iter().all(|byte| *byte == 0xFF)
++    }
++
+     /// the team as Dragon Ball's select committed it into the fight setup: the ids, colours, assists and their
+     /// values a word each, and how many fighters and assists (the library reads the first team the same way)
+     fn committed(system: &mut System, team: u32) -> Option<Team> {
+@@ -1258,8 +1392,204 @@ impl GameLink {
+         if roster.is_some_and(|roster| !self.set_roster(roster)) {
+             return;
+         }
+-        self.ask(&queue_ask(kind, roster));
+-        self.to_select(system);
++        system.session_end();
++        match self.load(system, "train") {
++            Ok(()) => {
++                log::info!(target: "opfg::link", "a {kind} search: training's character select, the search starts in training");
++                self.online_select = self.menus;
++                self.behind = false;
++                self.training = Some(Training { kind: kind.to_owned(), roster: roster.map(str::to_owned), place: Place::Select, ran: 0, versus: 0, asked: None, tries: 0, team: None, tabs: (false, 0, true), question: false });
++                self.ready(system, true);
++            }
++            Err(error) => self.say(&format!("error {}", plain(&error))),
++        }
++    }
++
++    /// the player of a search is in the game's own training mode: what they came to there since the last frame
++    fn watch_training(&mut self, system: &mut System) {
++        let Some(training) = &mut self.training else { return };
++        let queue = self.ui.as_ref().filter(|_| self.ui_new.is_some_and(|new| new.elapsed() < SILENT)).map(|ui| ui["queue"]["state"].as_str().unwrap_or("idle").to_owned());
++        let seen = crate::scene::training(system);
++        let was = training.place;
++        match seen {
++            // B on the select, or the pause menu's way to the main menu
++            crate::scene::Training::Menu => {
++                log::info!(target: "opfg::link", "menu: the player left training for the menu");
++                self.stop_search(queue.as_deref());
++                return self.to_menu(system);
++            }
++            crate::scene::Training::Select if was != Place::Select => {
++                log::info!(target: "opfg::link", "the player went back to the character select");
++                self.stop_search(queue.as_deref());
++                if !self.training_team(system) {
++                    self.ready(system, true);
++                }
++                if let Some(training) = &mut self.training {
++                    (training.place, training.ran, training.asked, training.tries) = (Place::Select, 0, None, 0);
++                }
++                return;
++            }
++            crate::scene::Training::Select => {
++                // the question whether that is the team: the select is kept as it stands under it
++                let up = self.of.question_up(system);
++                if up && !std::mem::replace(&mut training.question, up) {
++                    let began = Instant::now();
++                    match system.save_state() {
++                        Ok(bytes) => {
++                            log::info!(target: "opfg::link", "the select w/ this team on it is kept: {} bytes in {} ms", bytes.len(), began.elapsed().as_millis());
++                            training.tabs = (self.cross_side, self.cross_tab, self.cross_right);
++                            training.team = Some(bytes);
++                        }
++                        Err(error) => log::warn!(target: "opfg::link", "the select could not be kept: {error}"),
++                    }
++                }
++                training.question = up;
++            }
++            crate::scene::Training::Stage => training.place = Place::Stage,
++            crate::scene::Training::Fight { runs } => {
++                training.place = Place::Fight;
++                training.ran = if runs { training.ran.saturating_add(1) } else { 0 };
++            }
++            crate::scene::Training::Between => {}
++        }
++        if training.place != was {
++            log::info!(target: "opfg::link", "the search's player is at: {:?}", training.place);
++        }
++        if training.place != Place::Fight || training.ran < TRAIN_RUNS {
++            return;
++        }
++        match queue.as_deref() {
++            Some("idle") => {
++                let wait = ASK_AGAIN * 2u32.pow(training.tries.saturating_sub(1).min(4));
++                if training.asked.is_none_or(|at| at.elapsed() >= wait) && self.waiting_asks.is_empty() {
++                    training.asked = Some(Instant::now());
++                    training.tries += 1;
++                    log::info!(target: "opfg::link", "training runs: the search starts");
++                    let line = queue_ask(&training.kind, training.roster.as_deref());
++                    self.ask(&line);
++                }
++            }
++            Some(_) => training.tries = 1,
++            None => {}
++        }
++    }
++
++    /// the player leaves training: the search stops w/ it
++    fn stop_search(&mut self, queue: Option<&str>) {
++        let asked = self.training.as_ref().is_some_and(|training| training.asked.is_some());
++        if asked && !matches!(queue, None | Some("idle")) || !self.waiting_asks.is_empty() {
++            self.ask("cancel");
++        }
++    }
++
++    /// back on the character select w/ the team the player trains w/ on its slots. false: none was kept
++    fn training_team(&mut self, system: &mut System) -> bool {
++        let Some(training) = &self.training else { return false };
++        let Some(bytes) = &training.team else { return false };
++        let began = Instant::now();
++        if let Err(error) = system.load_state(bytes) {
++            log::warn!(target: "opfg::link", "the kept select did not load: {error}");
++            return false;
++        }
++        (self.cross_side, self.cross_tab, self.cross_right) = training.tabs;
++        // the question is up in it: No, in frames that nobody sees
++        let mut frames = 0;
++        for frame in 0..90 {
++            if frame > 8 && !self.of.question_up(system) {
++                break;
++            }
++            system.set_input(InputState { buttons: if (2..8).contains(&(frame % 30)) { PadState::B } else { PadState::empty() }, ..InputState::default() });
++            system.run_frame();
++            system.take_audio();
++            frames = frame;
++        }
++        self.ready(system, true);
++        log::info!(target: "opfg::link", "the team of the training is on the slots ({frames} frames, {} ms): {:?}", began.elapsed().as_millis(), self.slots(system).map(|team| (team.fighters, team.assists)));
++        true
++    }
++
++    /// training's character select was left w/ a team: the other side of the fight is ours to fill, since the game's
++    /// second select is skipped, and Dragon Ball's members get what a cross battle's have in One Piece's setup
++    /// (docs\engine\CROSS.md, "The writes", and MAP.md section 6 in the OPFG repository)
++    fn training_setup(&mut self, system: &mut System) {
++        if self.of.committed.is_some() {
++            return self.training_setup_dragon_ball(system);
++        }
++        let (mine, other) = (SETUP_TEAM, SETUP_TEAM + 0x174);
++        let mut guests = false;
++        let counts = system.memory.peek32(mine + 0x48);
++        for index in 0..(counts & 0xFFFF).min(3) {
++            let id = system.memory.peek32(mine + 0x10 + 4 * index);
++            let guest = (u32::from(GUEST)..u32::from(GUEST) + 25).contains(&id);
++            guests |= guest;
++            if guest {
++                system.memory.write_bytes(mine + 0x10 + 4 * index, &(id - u32::from(GUEST)).to_le_bytes());
++                system.memory.write_bytes(mine + 0x1C + 4 * index, &7u32.to_le_bytes());
++            }
++            system.memory.write_bytes(mine + 0x4C + index, &[u8::from(guest)]);
++        }
++        for index in 0..(counts >> 16).min(4) {
++            let id = system.memory.peek32(mine + 0x28 + 4 * index);
++            if (u32::from(GUEST_ASSIST)..0xFFFF).contains(&id) {
++                guests = true;
++                system.memory.write_bytes(mine + 0x28 + 4 * index, &(id - u32::from(GUEST_ASSIST)).to_le_bytes());
++            }
++        }
++        let lead = system.memory.peek32(mine + 0x10);
++        let dummy = if lead == u32::from(self.of.dummies[0]) { self.of.dummies[1] } else { self.of.dummies[0] };
++        // the second team as the game's own select commits one fighter alone (read out of it in the harness)
++        let mut word = |at: u32, value: u32| system.memory.write_bytes(other + at, &value.to_le_bytes());
++        word(0x00, 1);
++        word(0x04, 0);
++        for (at, value) in [(0x10, u32::from(dummy)), (0x14, 0xFFFF), (0x18, 0xFFFF), (0x28, 0xFFFF), (0x2C, 0xFFFF), (0x30, 0xFFFF), (0x34, 0xFFFF), (0x48, 1), (0x4C, 0)] {
++            word(at, value);
++        }
++        for record in 0..5 {
++            let at = 0x50 + record * 0x1C;
++            word(at, 0);
++            word(at + 4, 0xFFFF_0000);
++            for rest in 2..7 {
++                word(at + rest * 4, 0xFFFF_FFFF);
++            }
++        }
++        if guests {
++            system.memory.write_bytes(CROSS_FLAG, &1u32.to_le_bytes());
++        }
++        log::info!(target: "opfg::link", "training against {dummy}{}", if guests { ", a cross battle" } else { "" });
++    }
++
++    /// Dragon Ball's own training: the team byte at 1 made the select commit the player's team as the second one
++    /// (`committed`), and the first is empty. the player's goes to the first, and the second is a fighter alone, as
++    /// the game's own two selects leave it (read out of it in the harness)
++    fn training_setup_dragon_ball(&mut self, system: &mut System) {
++        let Some(second) = self.of.committed else { return };
++        let mut team = [0u8; DB_TEAM as usize];
++        system.memory.read_bytes(second, &mut team);
++        system.memory.write_bytes(second - DB_TEAM, &team);
++        let lead = u16::from_le_bytes([team[0x10], team[0x11]]);
++        let dummy = if lead == self.of.dummies[0] { self.of.dummies[1] } else { self.of.dummies[0] };
++        let mut other = [0u8; DB_TEAM as usize];
++        let mut word = |at: usize, value: u32| other[at..at + 4].copy_from_slice(&value.to_le_bytes());
++        word(0x00, 1);
++        word(0x10, u32::from(dummy));
++        for at in [0x14, 0x18, 0x2C, 0x30, 0x34, 0x38] {
++            word(at, 0xFFFF_FFFF);
++        }
++        word(0x4C, 1);
++        system.memory.write_bytes(second, &other);
++        log::info!(target: "opfg::link", "training against {dummy}");
++    }
++
++    /// a cross battle's VERSUS screen has the other game's archives to load: its object says so from its first step
++    fn cross_versus(&mut self, system: &mut System) {
++        if self.training() != Some(Place::Fight) || self.of.committed.is_some() || system.memory.peek32(CROSS_FLAG) & 0xFF != 1 {
++            return;
++        }
++        let screen = system.memory.peek32(VERSUS_SCREEN);
++        if screen != 0 {
++            system.memory.write_bytes(screen + 0x240, &4u32.to_le_bytes());
++            system.memory.write_bytes(screen + 0x272, &[1]);
++        }
+     }
+ 
+     /// the roster of the select that comes next: `op` is the game's own two tabs, `cross` the four tabs w/ any team
+@@ -1298,6 +1628,7 @@ impl GameLink {
+ 
+     /// to the character select for online
+     fn to_select(&mut self, system: &mut System) {
++        self.training = None;
+         system.session_end();
+         match self.load(system, "select") {
+             Ok(()) => {
+@@ -1326,6 +1657,7 @@ impl GameLink {
+     /// back to the hold point. w/ the launcher's menu contract that is the online menu: the main menu w/ its cursor
+     /// on Grand Online, our screen up over it, `ready`
+     fn to_menu(&mut self, system: &mut System) {
++        self.training = None;
+         self.watch_wait = None;
+         system.session_end();
+         match self.load(system, if self.menus { "online" } else { "hold" }) {
+@@ -1421,7 +1753,7 @@ impl GameLink {
+     /// fight and while states are made, so it is in no state two games compare
+     fn cross_select(&mut self, system: &mut System) {
+         let Some(flag) = self.of.cross_select.filter(|_| self.cross) else { return };
+-        let on = self.select && self.script.is_none() && matches!(self.at, At::Ready | At::Picking);
++        let on = self.select && self.script.is_none() && self.training() != Some(Place::Fight) && matches!(self.at, At::Ready | At::Picking);
+         let charsel = system.memory.peek32(self.of.charsel);
+         let plates = if on && charsel != 0 { system.memory.peek32(charsel + CHARSEL_PLATES) } else { 0 };
+         if plates == 0 {
+@@ -1660,9 +1992,13 @@ impl GameLink {
+             self.to_menu(system);
+         }
+         self.cross_select(system);
+-        if self.at == At::Ready && self.online_select && self.select {
++        if self.at == At::Ready && self.training.is_some() {
++            self.watch_training(system);
++            self.cross_versus(system);
++        } else if self.at == At::Ready && self.online_select && self.select {
+             self.watch_select(system);
+         }
++        self.empty = self.at == At::Picking && !self.picked && self.confirmed.is_none() && self.no_slot(system);
+         match self.at {
+             At::Session => self.watch(system),
+             At::Ready | At::Picking if self.select => {
+@@ -1673,6 +2009,9 @@ impl GameLink {
+                 if !self.picked && self.pick(system).is_some() {
+                     self.picked = true;
+                     log::info!(target: "opfg::link", "the team is picked, the player is on the stage select");
++                    if self.training.is_some() {
++                        self.training_setup(system);
++                    }
+                 }
+                 if self.picked && self.staged.is_none() {
+                     let cursor = self.stage_cursor(system);
+@@ -1684,7 +2023,7 @@ impl GameLink {
+                     if self.confirm && self.cross_stages().zip(cursor).is_some_and(|(stages, cursor)| cursor >= stages) {
+                         self.confirm = false;
+                     }
+-                    if self.confirm {
++                    if self.confirm && self.training.is_none() {
+                         self.staged = Some(cursor.unwrap_or(0));
+                         log::info!(target: "opfg::link", "the player chose stage {}", cursor.unwrap_or(0));
+                     }
+@@ -1801,6 +2140,16 @@ impl GameLink {
+                         return;
+                     }
+                 }
++                // a match found while the player trains: one select, w/ the team of the training on its slots
++                if self.training.is_some() {
++                    if !self.training_team(system) {
++                        self.to_select(system);
++                        if !(self.at == At::Ready && self.select) {
++                            return;
++                        }
++                    }
++                    self.training = None;
++                }
+                 if self.select && !named && self.staged.is_none() {
+                     self.at = At::Picking;
+                     self.pick_until = Some(Instant::now() + Duration::from_secs(wait));
+@@ -2027,6 +2376,27 @@ fn dragon_ball_team(slots: &[i16]) -> Option<Team> {
+     (fighters != 0).then_some(team)
+ }
+ 
++/// a cross battle's stages are the list's first ones: the cursor does not leave them (the game's own list goes on
++/// below them, and round from the first to the last), and one that stands further down is brought up. what is left of
++/// Up and Down, and of the stick
++fn cross_cursor(buttons: PadState, stick: f32, cursor: u16, stages: u16) -> (PadState, f32) {
++    let moves = buttons & (PadState::UP | PadState::DOWN);
++    match cursor {
++        _ if cursor >= stages => (PadState::UP, 0.0),
++        _ if cursor + 1 == stages => (moves - PadState::DOWN, 0.0),
++        0 => (moves - PadState::UP, 0.0),
++        _ => (moves, stick),
++    }
++}
++
++/// the size of a team in Dragon Ball's setup of a fight
++const DB_TEAM: u32 = 0x68;
++/// One Piece's setup of a fight: the flag of a cross battle, and the pointer to the VERSUS screen's object
++const CROSS_FLAG: u32 = 0x0068_4DC4;
++const VERSUS_SCREEN: u32 = 0x0052_6EFC;
++/// a Dragon Ball fighter in One Piece's select and in a session is 200 and its id
++const GUEST: u16 = 200;
++
+ /// in One Piece's select: the pointer to the lists' data, and in that the rows' count (a byte), the tab (1 the
+ /// fighters') and the rows, four bytes each (cost, a byte, the id)
+ const CHARSEL_PLATES: u32 = 0x240;
+@@ -2065,10 +2435,6 @@ fn guest_costs(system: &System) -> [u8; 130] {
+     })
+ }
+ 
+-/// a Dragon Ball fighter in One Piece's program: 200 and its id
+-#[cfg(test)]
+-const GUEST: u16 = 200;
+-
+ /// Ready in a lobby's room, for `ask.txt`
+ pub const READY_ASK: &str = "lobby_act what=ready";
+ 
+@@ -2165,10 +2531,85 @@ fn list(dir: &Path, files: &mut Vec<PathBuf>) {
+     }
+ }
+ 
++/// the buttons of the box of a match found, frame by frame
++#[derive(Debug, Default)]
++struct Offer {
++    /// the frames on end w/ every button up, since the box is there
++    quiet: u32,
++    open: bool,
++}
++
++impl Offer {
++    fn take(&mut self, buttons: PadState, found: bool) -> Option<&'static str> {
++        let pressed = buttons & (PadState::A | PadState::B | PadState::X | PadState::Y | PadState::L | PadState::R | PadState::START | PadState::SELECT);
++        if !found {
++            *self = Offer::default();
++            return None;
++        }
++        if !self.open {
++            self.quiet = if pressed.is_empty() { self.quiet + 1 } else { 0 };
++            self.open = self.quiet >= OFFER_QUIET;
++            return None;
++        }
++        let answer = match (pressed.contains(PadState::A), pressed.contains(PadState::B)) {
++            (true, false) => "accept",
++            (false, true) => "decline",
++            _ => return None,
++        };
++        *self = Offer::default();
++        Some(answer)
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_mashed_button_answers_no_offer() {
++        let mut offer = Offer::default();
++        // A, B and Y in turn, never up for long enough
++        for frame in 0..596 {
++            let button = [PadState::A, PadState::B, PadState::Y][frame / 8 % 3];
++            assert_eq!(offer.take(if frame % 8 < 4 { button } else { PadState::empty() }, true), None);
++        }
++        // all up (a direction held is no button): the box opens, and A held before it opened would not have
++        for _ in 0..OFFER_QUIET {
++            assert!(!offer.open);
++            assert_eq!(offer.take(PadState::LEFT, true), None);
++        }
++        assert!(offer.open);
++        assert_eq!(offer.take(PadState::A | PadState::B, true), None);
++        assert_eq!(offer.take(PadState::B, true), Some("decline"));
++        // the next one starts over, and so does one that lapsed
++        assert_eq!(offer.take(PadState::A, true), None);
++        for _ in 0..OFFER_QUIET {
++            offer.take(PadState::empty(), true);
++        }
++        assert_eq!(offer.take(PadState::empty(), false), None);
++        assert_eq!(offer.take(PadState::A, true), None);
++        for _ in 0..OFFER_QUIET {
++            offer.take(PadState::empty(), true);
++        }
++        assert_eq!(offer.take(PadState::A, true), Some("accept"));
++    }
++
++    #[test]
++    fn the_cross_stages_end_at_the_sixth() {
++        let all = PadState::UP | PadState::DOWN;
++        assert_eq!(cross_cursor(all, 0.5, 0, 6), (PadState::DOWN, 0.0));
++        assert_eq!(cross_cursor(all, 0.5, 3, 6), (all, 0.5));
++        assert_eq!(cross_cursor(all, 0.5, 5, 6), (PadState::UP, 0.0));
++        assert_eq!(cross_cursor(PadState::empty(), 0.0, 9, 6), (PadState::UP, 0.0));
++    }
++
++    #[test]
++    fn the_windows_names() {
++        assert_eq!(english_name(DRAGON_BALL_ID), Some("Dragon Ball"));
++        assert_eq!(english_name(0x0004_0000_0018_EA00), Some("One Piece"));
++        assert_eq!(english_name(1), None);
++    }
++
+     #[test]
+     fn scripts_parse_whole() {
+         for script in [FIRST, MENUS, PRACTICE, DB_FIRST, DB_MENUS, DB_PRACTICE] {
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index accfae3..a52118f 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -14,6 +14,7 @@
+ //! design): the list, CREATE w/ its option rows, a private lobby's four digits picked on the pad, and the room
+ //! (its members, its `actions` rows); Ready in a room goes to the character select like a search does
+ 
++use crate::link::Place;
+ use egui::{Align, Align2, Color32, FontId, Painter, Rect, pos2, vec2};
+ use serde_json::Value;
+ 
+@@ -1035,13 +1036,30 @@ pub struct Select {
+     pub message: String,
+     /// the box: its head, then lines, the last one what the buttons do. empty: no box
+     pub found: Vec<String>,
++    /// the line lies over a training fight: in the middle, under the clock, clear of the two sides' bars
++    pub fight: bool,
++    /// nothing is drawn but the box (the pause menu's page is up)
++    pub hidden: bool,
+ }
+ 
+ impl Select {
+     /// `picking`: a match is starting and waits for this player's pick: the seconds left for it, and whether the
+     /// team is picked (the stage is next). `connecting`: this player's side of the match is ready and the other
+-    /// side's answer is waited for, the other player's name; the launcher's `pick` says whether they still pick
+-    pub fn of(ui: Option<&Value>, client: Client, picking: Option<(u32, bool)>, connecting: Option<&str>, menu: &Menu) -> Select {
++    /// side's answer is waited for, the other player's name; the launcher's `pick` says whether they still pick.
++    /// `training`: the search's player is in the game's training mode, where, and whether its pause menu is up.
++    /// `open`: the box of a match found takes a button now
++    pub fn of(ui: Option<&Value>, client: Client, picking: Option<(u32, bool)>, connecting: Option<&str>, training: Option<(Place, bool)>, open: bool, menu: &Menu) -> Select {
++        let mut select = Select::line(ui, client, picking, connecting, training.map(|(place, _)| place), menu);
++        if let Some(keys) = select.found.last_mut().filter(|_| !open) {
++            *keys = "LET GO OF THE BUTTONS".to_owned();
++        }
++        if let Some((Place::Fight, paused)) = training {
++            (select.fight, select.hidden) = (true, paused);
++        }
++        select
++    }
++
++    fn line(ui: Option<&Value>, client: Client, picking: Option<(u32, bool)>, connecting: Option<&str>, training: Option<Place>, menu: &Menu) -> Select {
+         let dots = (menu.frame / 20 % 4) as usize;
+         let mut message = menu.message().unwrap_or("").to_owned();
+         let clock = |secs: i64| format!("{}:{:02}", secs.max(0) / 60, secs.max(0) % 60);
+@@ -1066,6 +1084,14 @@ impl Select {
+             };
+         }
+         let queue = &ui["queue"];
++        // a search's training is picked first: nothing is searched for yet, and the line says what to do
++        if let Some(place) = training.filter(|place| *place != Place::Fight) {
++            let line = if place == Place::Stage { "PICK A STAGE" } else { "PICK A TEAM" };
++            if message.is_empty() {
++                message = "THE SEARCH STARTS IN TRAINING".to_owned();
++            }
++            return Select { line: line.to_owned(), message, ..Select::default() };
++        }
+         let kind = text(queue, "kind");
+         let secs = number(queue, "secs");
+         let opponent = text(queue, "opponent");
+@@ -1082,6 +1108,7 @@ impl Select {
+             "accepted" => format!("WAITING FOR {opponent}"),
+             "connecting" => format!("CONNECTING TO {opponent}"),
+             "starting" => format!("STARTING VS {opponent}"),
++            _ if training.is_some() => "THE SEARCH STARTS".to_owned(),
+             // Ready in a lobby's room: the room's state, its sentence where a message would go
+             _ if ui["lobby"].is_object() => {
+                 let lobby = &ui["lobby"];
+@@ -1107,7 +1134,7 @@ impl Select {
+         };
+         // the dots are for a wait
+         let dots = if matches!(line.as_str(), "ONLINE" | "MATCH FOUND" | "LOBBY") || line.starts_with("THE MATCH STARTS IN") { 0 } else { dots };
+-        Select { line: cut(&line, 32), dots, clock: String::new(), message, found }
++        Select { line: cut(&line, 32), dots, message, found, ..Select::default() }
+     }
+ }
+ 
+@@ -1415,6 +1442,11 @@ impl<'a> Canvas<'a> {
+     }
+ 
+     /// a box w/ a dark gold edge
++    /// a whole picture in that place
++    pub(crate) fn image(&self, texture: egui::TextureId, x: f32, y: f32, w: f32, h: f32) {
++        self.painter.image(texture, self.rect(x, y, w, h), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
++    }
++
+     pub(crate) fn framed(&self, x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32) {
+         self.fill(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 2.0, GOLD_DARK, 1.0);
+         self.fill(x, y, w, h, 1.5, fill, solid);
+@@ -1603,6 +1635,25 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Opt
+ /// match found in the middle of the screen
+ pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Option<&Font>) {
+     let canvas = Canvas::new(painter, top, 1.0, letters);
++    if select.fight {
++        if !select.hidden {
++            // under the clock, as wide as its words
++            let dots = if select.dots > 0 { 24.0 } else { 0.0 };
++            let wide = (canvas.width(&select.line, 8.5) + dots + 14.0).min(236.0);
++            let left = 200.0 - wide / 2.0;
++            canvas.framed(left, 40.0, wide, 14.0, RED_DARK, 0.85);
++            canvas.text_in(left + 7.0, 47.0, Align2::LEFT_CENTER, &select.line, 8.5, GOLD, wide - dots - 12.0);
++            if select.dots > 0 {
++                canvas.dots(left + wide - 26.0, 44.5, select.dots);
++            }
++            if !select.message.is_empty() {
++                canvas.framed(80.0, 57.0, 240.0, 13.0, RED_DARK, 0.85);
++                canvas.text_in(200.0, 63.5, Align2::CENTER_CENTER, &select.message, 8.0, WHITE, 230.0);
++            }
++        }
++        paint_found(&canvas, select);
++        return;
++    }
+     canvas.framed(190.0, 3.0, 208.0, 19.0, RED_DARK, 0.97);
+     let room = match (select.clock.is_empty(), select.dots > 0) {
+         (false, _) => 190.0 - canvas.width(&select.clock, 10.5),
+@@ -1619,6 +1670,11 @@ pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Opti
+         canvas.framed(190.0, 25.0, 208.0, 14.0, RED_DARK, 0.92);
+         canvas.text_in(197.0, 32.0, Align2::LEFT_CENTER, &select.message, 8.0, WHITE, 196.0);
+     }
++    paint_found(&canvas, select);
++}
++
++/// the box of a match found
++fn paint_found(canvas: &Canvas, select: &Select) {
+     if let Some((head, lines)) = select.found.split_first() {
+         canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.45);
+         canvas.framed(70.0, 64.0, 260.0, 112.0, RED_DARK, 0.97);
+@@ -2040,7 +2096,7 @@ mod tests {
+     #[test]
+     fn ready_in_a_room_waits_on_the_select_w_the_rooms_line() {
+         let menu = Menu::default();
+-        let line = |room: Value| Select::of(Some(&lobby_ui(Value::Null, room)), Client::Live, None, None, &menu).line;
++        let line = |room: Value| Select::of(Some(&lobby_ui(Value::Null, room)), Client::Live, None, None, None, true, &menu).line;
+         let mut alone = room_of("waiting", true);
+         alone["turn"] = json!("");
+         assert_eq!(line(alone), "WAITING FOR A PLAYER");
+@@ -2273,31 +2329,31 @@ mod tests {
+     #[test]
+     fn the_select_says_how_the_search_stands() {
+         let menu = Menu::at("top", 0, 20);
+-        let line = |queue: &str| Select::of(Some(&ui("signed_in", queue)), Client::Live, None, None, &menu);
++        let line = |queue: &str| Select::of(Some(&ui("signed_in", queue)), Client::Live, None, None, None, true, &menu);
+         assert_eq!(line("searching").line, "SEARCHING CASUAL   1:14");
+         assert!(line("searching").found.is_empty());
+         assert_eq!(line("found").found, ["MATCH FOUND", "ZORO", "PING 23 MS   9 S TO ACCEPT", "A  ACCEPT     B  DECLINE"]);
+         assert_eq!(line("accepted").line, "WAITING FOR ZORO");
+         assert_eq!(line("connecting").line, "CONNECTING TO ZORO");
+         // the pick's clock, w/ the launcher and w/o: the team first, then the stage
+-        let pick = Select::of(Some(&ui("signed_in", "starting")), Client::Live, Some((42, false)), None, &menu);
++        let pick = Select::of(Some(&ui("signed_in", "starting")), Client::Live, Some((42, false)), None, None, true, &menu);
+         assert_eq!((pick.line.as_str(), pick.clock.as_str(), pick.dots), ("PICK YOUR TEAM", "0:42", 0));
+-        let pick = Select::of(None, Client::Silent, Some((60, true)), None, &menu);
++        let pick = Select::of(None, Client::Silent, Some((60, true)), None, None, true, &menu);
+         assert_eq!((pick.line.as_str(), pick.clock.as_str()), ("PICK THE STAGE", "1:00"));
+         // this side is ready: who is waited for, w/ the launcher's clock while they pick
+         let mut waiting = ui("signed_in", "starting");
+-        let wait = Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), &menu);
++        let wait = Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), None, true, &menu);
+         assert_eq!((wait.line.as_str(), wait.clock.as_str(), wait.dots), ("CONNECTING TO ZORO", "", 1));
+         waiting["pick"] = json!({"state": "waiting", "secs": 37, "opponent": "Zoro", "me_picked": true, "them_picked": false, "text": ""});
+-        let wait = Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), &menu);
++        let wait = Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), None, true, &menu);
+         assert_eq!((wait.line.as_str(), wait.clock.as_str(), wait.dots), ("ZORO IS PICKING", "0:37", 0));
+         waiting["pick"]["them_picked"] = json!(true);
+-        assert_eq!(Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), &menu).line, "CONNECTING TO ZORO");
++        assert_eq!(Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), None, true, &menu).line, "CONNECTING TO ZORO");
+         let mut series = ui("signed_in", "idle");
+         series["series"] = json!({"state": "choosing", "text": "You 1, Zoro 0. Rematch? (12 s)"});
+-        let between = Select::of(Some(&series), Client::Live, None, None, &menu);
++        let between = Select::of(Some(&series), Client::Live, None, None, None, true, &menu);
+         assert_eq!((between.line.as_str(), between.dots, between.message.as_str()), ("ONLINE", 0, "YOU 1, ZORO 0. REMATCH? (12 S)"));
+-        assert_eq!(Select::of(None, Client::Silent, None, None, &menu).line, "THE LAUNCHER IS NOT ANSWERING");
++        assert_eq!(Select::of(None, Client::Silent, None, None, None, true, &menu).line, "THE LAUNCHER IS NOT ANSWERING");
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 6961e92..59bcab0 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -278,6 +278,45 @@ pub fn left_select(system: &mut System) -> bool {
+     scene(&mut read, APP).is_some_and(|scene| matches!(read(scene), VS_MENU | MAIN_MENU))
+ }
+ 
++/// where a player who trains is, by the game's scene
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Training {
++    /// the main menu or the menu that leads to training
++    Menu,
++    Select,
++    Stage,
++    /// the VERSUS screen and the fight; `runs`: the fight's objects exist, the loading is over
++    Fight { runs: bool },
++    /// between two of them
++    Between,
++}
++
++/// for the launcher's link, which knows which of the two games this is and that it stood on training's select
++pub fn training(system: &mut System) -> Training {
++    let other = system.title.as_ref().is_some_and(|title| title.program_id() == DRAGON_BALL);
++    let mut read = |addr: u32| system.memory.peek32(addr);
++    let app = if other { DB_APP } else { APP };
++    let Some(class) = scene(&mut read, app).map(&mut read) else { return Training::Between };
++    if other {
++        return match class {
++            crate::select::DB_MAIN | crate::select::DB_VERSUS_MENU => Training::Menu,
++            crate::select::DB_SELECT => Training::Select,
++            crate::select::DB_STAGE => Training::Stage,
++            DB_VERSUS => Training::Fight { runs: false },
++            DB_BATTLE => Training::Fight { runs: read(crate::hud::DB_FIGHT_ON) == 1 },
++            _ => Training::Between,
++        };
++    }
++    match class {
++        VS_MENU | MAIN_MENU => Training::Menu,
++        CHARACTER_SELECT => Training::Select,
++        STAGE_SELECT => Training::Stage,
++        VERSUS => Training::Fight { runs: false },
++        BATTLE => Training::Fight { runs: read(crate::hud::FIGHT_ON) == 1 },
++        _ => Training::Between,
++    }
++}
++
+ /// the scene's task: the last one of the scenes' priority in the game's task list, the newer of two
+ fn scene(read: &mut impl FnMut(u32) -> u32, app: u32) -> Option<u32> {
+     let app = read(app);
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 43307ed..c87a3ae 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -110,6 +110,8 @@ const STAGE_SCROLL: u32 = 0x241;
+ 
+ /// the game's lists show five rows
+ pub const SHOWN: usize = 5;
++/// where the stage select's picture has the stage's name, on the top screen: left, top, width, height
++const STAGE_NAME: (f32, f32, f32, f32) = (158.0, 174.0, 214.0, 24.0);
+ /// more rows than a list ever has (102 assists)
+ const MOST: usize = 128;
+ 
+@@ -279,7 +281,7 @@ pub struct Rows {
+     pub note: String,
+ }
+ 
+-#[derive(Clone, Debug, PartialEq, Eq)]
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct Line {
+     /// words of ours, or the label of the game's words in its message table
+     pub ours: &'static str,
+@@ -287,6 +289,10 @@ pub struct Line {
+     /// what stands at the row's right end
+     pub mark: String,
+     pub dim: bool,
++    /// a fighter's or an assist's row, w/ its picture beside the name
++    pub member: Option<u32>,
++    /// it is in the team being picked
++    pub set: bool,
+ }
+ 
+ /// the classes of the four scenes, and their objects
+@@ -307,6 +313,8 @@ const DB_CHARSEL_ASSISTS: u32 = 0x24A;
+ const DB_CHARSEL_TAB: u32 = 0x252;
+ const DB_CHARSEL_LIST: u32 = 0x274;
+ const DB_CHARSEL_COUNT: u32 = 0x388;
++/// the five picked, in their order: the id (a fighter's EX form 200 more), or all ones
++const DB_CHARSEL_PICK: u32 = 0x38C;
+ const DB_CHARSEL_TEAM: u32 = 0x3B4;
+ const DB_STAGES: u32 = 0x0051_91C0;
+ const DB_STAGE_CURSOR: u32 = 0x245;
+@@ -380,7 +388,7 @@ pub fn gallery_characters(read: &mut impl FnMut(u32) -> u32) -> bool {
+ impl Rows {
+     /// the list of the scene of that class; `stages`: how many stages the game's table names
+     pub fn read(class: u32, stages: usize, read: &mut impl FnMut(u32) -> u32) -> Option<Rows> {
+-        let plain = |ours: &'static str, dim: bool| Line { ours, label: String::new(), mark: String::new(), dim };
++        let plain = |ours: &'static str, dim: bool| Line { ours, label: String::new(), mark: String::new(), dim, ..Line::default() };
+         match class {
+             OP_MAIN => {
+                 let menu = Some(read(OP_MAIN_MENU)).filter(|&menu| menu != 0)?;
+@@ -407,8 +415,10 @@ impl Rows {
+                 let (row, scroll) = (read(select + DB_CHARSEL_ROW & !3) >> 16 & 0xFFFF, read(select + DB_CHARSEL_SCROLL) as u16 as i16);
+                 let cursor = (scroll as i32 + row as i32 - 1).clamp(0, count.max(1) as i32 - 1) as usize;
+                 let assists = byte(read, select + DB_CHARSEL_ASSISTS) == 1;
+-                let first = cursor.saturating_sub(DB_SHOWN / 2).min(count.saturating_sub(DB_SHOWN));
+-                let rows = (first..count.min(first + DB_SHOWN))
++                // (five rows as One Piece's list: a row has the member's picture)
++                let first = cursor.saturating_sub(SHOWN / 2).min(count.saturating_sub(SHOWN));
++                let picked = [0u32, 1, 2, 3, 4].map(|place| read(select + DB_CHARSEL_PICK + place * 2 & !3) >> (place % 2 * 16) & 0xFFFF);
++                let rows = (first..count.min(first + SHOWN))
+                     .map(|at| {
+                         let entry = select + DB_CHARSEL_LIST + at as u32 * 2;
+                         let (id, cost) = (byte(read, entry), byte(read, entry + 1));
+@@ -416,7 +426,9 @@ impl Rows {
+                             true => read(DB_ASSIST_CODES + (id + DB_ASSIST_FIRST) * 4),
+                             false => read(DB_FIGHTER_CODES + id * 4),
+                         };
+-                        Line { ours: "", label: format!("Chara_Name{}", code(read, text)), mark: format!("DP {cost}"), dim: false }
++                        let member = if assists { id + DB_ASSIST_FIRST } else { id };
++                        let set = picked.iter().any(|&one| one == member || one == member + 200 && !assists);
++                        Line { label: format!("Chara_Name{}", code(read, text)), mark: format!("DP {cost}"), member: Some(member), set, ..Line::default() }
+                     })
+                     .collect();
+                 let side = if read(select + DB_CHARSEL_TEAM) == 0 { "TEAM 1" } else { "TEAM 2" };
+@@ -428,7 +440,7 @@ impl Rows {
+                 let cursor = byte(read, select + DB_STAGE_CURSOR) as usize;
+                 let count = stages.max(cursor + 1);
+                 let first = cursor.saturating_sub(DB_SHOWN / 2).min(count.saturating_sub(DB_SHOWN));
+-                let rows = (first..count.min(first + DB_SHOWN)).map(|at| Line { ours: "", label: format!("Stage_Name{:02}", at + 1), mark: String::new(), dim: false }).collect();
++                let rows = (first..count.min(first + DB_SHOWN)).map(|at| Line { ours: "", label: format!("Stage_Name{:02}", at + 1), mark: String::new(), dim: false, ..Line::default() }).collect();
+                 Some(Rows { head: "STAGE".to_owned(), rows, count, first, cursor, keys: "A CHOOSE    B BACK", tab: None, note: String::new() })
+             }
+             OP_EXTRAS if gallery_characters(read) => {
+@@ -442,7 +454,7 @@ impl Rows {
+                         let record = read(list + at as u32 * 4);
+                         let (cost, id) = (record & 0xFF, record >> 16);
+                         let label = crate::faces::name(id).filter(|_| cost != 0).map_or(String::new(), |name| format!("Chara_Name{}", name.to_ascii_uppercase()));
+-                        Line { ours: if label.is_empty() { "-" } else { "" }, label, mark: if cost == 0 { String::new() } else { format!("GP {cost}") }, dim: cost == 0 }
++                        Line { ours: if label.is_empty() { "-" } else { "" }, label, mark: if cost == 0 { String::new() } else { format!("GP {cost}") }, dim: cost == 0, ..Line::default() }
+                     })
+                     .collect();
+                 Some(Rows { head: "GALLERY".to_owned(), rows, count, first, cursor, keys: "A VIEW    B BACK", tab: None, note: String::new() })
+@@ -460,7 +472,7 @@ impl Rows {
+                         let (id, owned) = (record & 0xFFFF, record >> 16 & 0xFF);
+                         // the game makes the label of an item's name from its id that way
+                         let label = if id & 0x1000 == 0 { format!("EV_ITEM_{:03}", id + 1) } else { format!("BT_ITEM_{:03}", (id & 0xFFF) + 1) };
+-                        Line { ours: "", label, mark: if owned == 0 { String::new() } else { format!("x {owned}") }, dim: false }
++                        Line { ours: "", label, mark: if owned == 0 { String::new() } else { format!("x {owned}") }, dim: false, ..Line::default() }
+                     })
+                     .collect();
+                 Some(Rows { head: format!("ITEM SHOP    {} P", read(shop + OP_SHOP_POINTS)), rows, count, first, cursor, keys: "A BUY    B BACK", tab: None, note: String::new() })
+@@ -494,6 +506,57 @@ const MODE_STORY: u32 = 0x1A;
+ const PAUSE_VS: [u32; 4] = [0x5C59_CD78, 0x35E9_A82F, 0x8996_766F, 0xB522_1874];
+ const PAUSE_ON: u32 = 0xB522_1874;
+ 
++/// training's pause menu: its options, the character select, the main menu, go on (seen in the game)
++const MODE_TRAINING: u32 = 0xB;
++const PAUSE_TRAINING: [u32; 4] = [0xFCDB_8A07, 0x5C59_CD78, 0x8996_766F, 0xB522_1874];
++/// the options in the pause menu's object: whether their page is open, which of the two pages, the row under each
++/// page's cursor (9 is the last line, OK and Default), what that line's cursor is on, and the nine values, a word
++/// each (all seen in the harness, a press at a time)
++const OPTIONS_OPEN: u32 = 0x284;
++const OPTIONS_PAGE: u32 = 0x2AC;
++const OPTIONS_ROWS: u32 = 0x2B0;
++const OPTIONS_VALUES: u32 = 0x2B8;
++const OPTIONS_LAST: u32 = 0x2DC;
++const OPTIONS: [(&str, &[&str]); 9] = [
++    ("KEY INPUT", &["OFF", "Y", "X", "A", "B", "L+Y", "L+X", "L+A"]),
++    ("ENEMY", &["OFF", "JUMP", "CROUCH", "CPU"]),
++    ("GUARD", &["OFF", "ON"]),
++    ("RECOVERY", &["OFF", "ON"]),
++    ("COUNTER HIT", &["OFF", "ON"]),
++    ("HEALTH", &["NORMAL", "AUTO RECOVER", "AFTER A KO"]),
++    ("SPECIAL", &["NORMAL", "RECOVER", "INFINITE"]),
++    ("BUSTER SOUL", &["NORMAL", "INFINITE"]),
++    ("COUNTER EDGE", &["NORMAL", "INFINITE"]),
++];
++
++/// training's options are up over its pause menu
++pub fn training_options(read: &mut impl FnMut(u32) -> u32, dragon_ball: bool) -> bool {
++    let (at, class, mode) = if dragon_ball { (DB_PAUSE_MENU, DB_PAUSE_CLASS, DB_MODE) } else { (PAUSE_MENU, PAUSE_CLASS, MODE) };
++    let menu = read(at);
++    menu != 0 && read(menu) == class && read(mode) & 0xFF == MODE_TRAINING && byte(read, menu + OPTIONS_OPEN) == 1
++}
++
++impl Rows {
++    /// training's options, a page at a time as the game has them, each w/ its value
++    pub fn training(read: &mut impl FnMut(u32) -> u32, dragon_ball: bool) -> Option<Rows> {
++        let menu = Some(read(if dragon_ball { DB_PAUSE_MENU } else { PAUSE_MENU })).filter(|&menu| menu != 0)?;
++        let page = read(menu + OPTIONS_PAGE).min(1);
++        let (from, to) = if page == 0 { (0, 6) } else { (6, 9) };
++        let mut rows: Vec<Line> = (from..to)
++            .map(|at| {
++                let (name, values) = OPTIONS[at];
++                let value = values.get(read(menu + OPTIONS_VALUES + at as u32 * 4) as usize).copied().unwrap_or("?");
++                Line { ours: name, label: String::new(), mark: value.to_owned(), dim: false, ..Line::default() }
++            })
++            .collect();
++        let last = if read(menu + OPTIONS_LAST) == 1 { "DEFAULT" } else { "OK" };
++        rows.push(Line { ours: "OK   DEFAULT", label: String::new(), mark: format!("< {last} >"), dim: false, ..Line::default() });
++        let count = rows.len();
++        let cursor = (read(menu + OPTIONS_ROWS + page * 4) as usize).min(count - 1);
++        Some(Rows { head: format!("TRAINING OPTIONS  {}/2", page + 1), rows, count, first: 0, cursor, keys: "LEFT RIGHT CHANGE   L R PAGE   B BACK", tab: None, note: String::new() })
++    }
++}
++
+ /// the fight's pause menu, which the game has on its bottom screen
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct Pause {
+@@ -527,6 +590,7 @@ impl Pause {
+     pub fn entries(&self) -> &'static [u32] {
+         match self.mode {
+             MODE_VS => &PAUSE_VS,
++            MODE_TRAINING => &PAUSE_TRAINING,
+             MODE_STORY => &[0, 0, PAUSE_ON],
+             _ => &[0, 0, 0, PAUSE_ON],
+         }
+@@ -668,7 +732,8 @@ impl List {
+         match self {
+             List::Members(members) => members.rows.iter().map(|row| row.id).collect(),
+             List::Crews(crews) => crews.rows.iter().flatten().map(|&(id, _)| id).collect(),
+-            List::Stages(_) | List::Pause(_) | List::Rows(_) => Vec::new(),
++            List::Rows(rows) => rows.rows.iter().filter_map(|row| row.member).collect(),
++            List::Stages(_) | List::Pause(_) => Vec::new(),
+         }
+     }
+ 
+@@ -715,8 +780,9 @@ impl std::fmt::Display for List {
+             List::Stages(stages) => write!(f, "stages{}, {} rows from {}, the cursor on stage {}", if stages.cross { " of a cross battle" } else { "" }, stages.count, stages.first, stages.first + stages.cursor),
+             List::Pause(pause) => write!(f, "the pause menu of mode {:#X}, {} rows, the cursor on row {}", pause.mode, pause.entries().len(), pause.cursor),
+             List::Rows(rows) => {
+-                let on = rows.cursor.checked_sub(rows.first).and_then(|place| rows.rows.get(place)).map_or("", |row| if row.ours.is_empty() { row.label.as_str() } else { row.ours });
+-                write!(f, "{}, {} rows, the cursor on row {} ({on})", rows.head, rows.count, rows.cursor)
++                let row = rows.cursor.checked_sub(rows.first).and_then(|place| rows.rows.get(place));
++                let on = row.map_or("", |row| if row.ours.is_empty() { row.label.as_str() } else { row.ours });
++                write!(f, "{}, {} rows, the cursor on row {} ({on}){}", rows.head, rows.count, rows.cursor, if row.is_some_and(|row| row.set) { " (picked)" } else { "" })
+             }
+         }
+     }
+@@ -740,6 +806,24 @@ fn fitted(canvas: &Canvas, x: f32, y: f32, align: Align2, line: &str, size: f32,
+     canvas.text_in(x, y, align, line, size, color, room);
+ }
+ 
++/// a fighter's or an assist's row in either game's list: its picture, its name and what it costs; `at`: the list's
++/// left and right and the row's top
++fn member_row(canvas: &Canvas, face: Option<egui::TextureId>, name: &str, mark: &str, at: (f32, f32, f32), on: bool, set: bool) {
++    let (left, right, y) = at;
++    canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
++    canvas.fill(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0, 1.0, INK, 0.6);
++    if let Some(texture) = face {
++        canvas.image(texture, left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0);
++    }
++    if set {
++        canvas.fill(left + 2.0, y + ROW - 20.0, 24.0, 12.0, 1.0, Color32::from_rgb(0x1C, 0x4E, 0xB8), 1.0);
++        canvas.text(left + 14.0, y + ROW - 13.5, Align2::CENTER_CENTER, "SET", 8.0, WHITE);
++    }
++    let ink = if on { INK } else { WHITE };
++    fitted(canvas, left + ROW - 2.0, y + 17.0, Align2::LEFT_CENTER, name, 12.0, ink, right - left - ROW - 12.0);
++    canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, mark, 11.0, if on { INK } else { GOLD });
++}
++
+ /// draws the list beside the top screen. `window` is the whole window and `top` where the top screen is in it (in
+ /// egui's points): all of the window that is not the top screen gets the menus' dark red, and the list stands at
+ /// the top screen's right. `face` gives a member's picture where the game has one. w/o a list (the game is between
+@@ -818,24 +902,9 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 }
+             }
+             for (place, row) in members.rows.iter().enumerate() {
+-                let y = ROWS_TOP + place as f32 * ROW;
+-                let on = cursor == Some(place);
+-                canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
+-                let picture = canvas.rect(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0);
+-                canvas.fill(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0, 1.0, INK, 0.6);
+-                if let Some(texture) = face(row.id, 0) {
+-                    painter.image(texture, picture, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+-                }
+-                if row.set {
+-                    canvas.fill(left + 2.0, y + ROW - 20.0, 24.0, 12.0, 1.0, Color32::from_rgb(0x1C, 0x4E, 0xB8), 1.0);
+-                    canvas.text(left + 14.0, y + ROW - 13.5, Align2::CENTER_CENTER, "SET", 8.0, WHITE);
+-                }
+                 let name = names.and_then(|names| names.member(row.id)).or(crate::faces::name(row.id)).unwrap_or("?");
+-                let ink = if on { INK } else { WHITE };
+-                fitted(&canvas, left + ROW - 2.0, y + 17.0, Align2::LEFT_CENTER, name, 12.0, ink, right - left - ROW - 12.0);
+-                if row.cost != NO_PRICE {
+-                    canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
+-                }
++                let mark = if row.cost != NO_PRICE { format!("GP {}", row.cost) } else { String::new() };
++                member_row(&canvas, face(row.id, 0), name, &mark, (left, right, ROWS_TOP + place as f32 * ROW), cursor == Some(place), row.set);
+             }
+             // a Dragon Ball fighter's plate, which the game leaves empty: its card
+             for (column, &id) in members.guests.iter().enumerate() {
+@@ -895,6 +964,14 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         List::Stages(stages) => {
+             canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
+             canvas.text(LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, "STAGE", 11.0, INK);
++            // the name of the stage under the cursor on the game's picture of it, where the game has it: the picture
++            // is away for a second after every move while the game loads the next one, and the name with it
++            let here = (stages.first + stages.cursor) as u32;
++            if let Some(name) = names.and_then(|names| if stages.cross { names.cross_stage(here) } else { names.stage(here) }) {
++                let (x, y, wide, high) = STAGE_NAME;
++                canvas.framed(x, y, wide, high, RED_DARK, 0.95);
++                fitted(&canvas, x + wide / 2.0, y + high / 2.0 + 0.5, Align2::CENTER_CENTER, name, 14.0, WHITE, wide - 12.0);
++            }
+             for place in 0..SHOWN.min(stages.count.saturating_sub(stages.first)) {
+                 let y = ROWS_TOP + place as f32 * ROW;
+                 let on = place == stages.cursor;
+@@ -908,17 +985,23 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         List::Rows(list) => {
+             canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
+             fitted(&canvas, LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, &list.head, 11.0, INK, right - left - 12.0);
+-            let high = (SHOWN as f32 * ROW - 6.0) / DB_SHOWN as f32;
++            let members = list.rows.iter().any(|row| row.member.is_some());
++            let high = if members { ROW } else { (SHOWN as f32 * ROW - 6.0) / DB_SHOWN as f32 };
+             for (place, row) in list.rows.iter().enumerate() {
+                 let y = ROWS_TOP + place as f32 * high;
+                 let on = list.first + place == list.cursor;
++                if let Some(id) = row.member {
++                    let name = names.and_then(|names| names.labelled(&row.label)).or(crate::faces::name(id)).unwrap_or("?");
++                    member_row(&canvas, face(id, 0), name, &row.mark, (left, right, y), on, row.set);
++                    continue;
++                }
+                 canvas.framed(left, y, right - left - 8.0, high - 4.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
+                 let words = match row.ours {
+                     "" => names.and_then(|names| names.labelled(&row.label)).unwrap_or(row.label.trim_start_matches("Chara_Name")),
+                     ours => ours,
+                 };
+                 let ink = if on { INK } else if row.dim { GREY } else { WHITE };
+-                let room = right - left - 24.0 - if row.mark.is_empty() { 0.0 } else { 40.0 };
++                let room = right - left - 24.0 - if row.mark.is_empty() { 0.0 } else { canvas.width(&row.mark, 10.0).max(34.0) + 6.0 };
+                 fitted(&canvas, left + 8.0, y + (high - 4.0) / 2.0 + 0.5, Align2::LEFT_CENTER, words.split("^n").next().unwrap_or(words), 12.0, ink, room);
+                 if !row.mark.is_empty() {
+                     canvas.text(right - 14.0, y + (high - 4.0) / 2.0 + 0.5, Align2::RIGHT_CENTER, &row.mark, 10.0, if on { INK } else { GOLD });
+@@ -960,7 +1043,8 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             let y = ROWS_TOP + place as f32 * ROW;
+             let on = place == pause.cursor;
+             canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
+-            let name = names.and_then(|names| names.string(id)).map_or_else(|| if id == PAUSE_ON { "RESUME".to_owned() } else { format!("ENTRY {}", place + 1) }, str::to_owned);
++            // (Dragon Ball's table has that one in Japanese only)
++            let name = names.and_then(|names| names.string(id)).filter(|_| id != PAUSE_TRAINING[0]).or((id == PAUSE_TRAINING[0]).then_some("Training Options")).map_or_else(|| if id == PAUSE_ON { "RESUME".to_owned() } else { format!("ENTRY {}", place + 1) }, str::to_owned);
+             fitted(&canvas, left + (right - left - 8.0) / 2.0, y + (ROW - 6.0) / 2.0 + 0.5, Align2::CENTER_CENTER, &name, 12.0, if on { INK } else { WHITE }, right - left - 24.0);
+         }
+     }
+@@ -1318,8 +1402,15 @@ mod tests {
+             memory.insert(0x0820_0000 + at * 8, u32::from_le_bytes([b'G', b'K', b'A' + at as u8, 0]));
+         }
+         let rows = Rows::read(DB_SELECT, 16, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap();
+-        assert_eq!((rows.count, rows.cursor, rows.first, rows.rows.len(), rows.tab), (21, 11, 7, DB_SHOWN, Some(0)));
+-        assert_eq!((rows.rows[4].label.as_str(), rows.rows[4].mark.as_str(), rows.head.as_str()), ("Chara_NameGKL", "DP 3", "TEAM 2    FIGHTERS"));
++        assert_eq!((rows.count, rows.cursor, rows.first, rows.rows.len(), rows.tab), (21, 11, 9, SHOWN, Some(0)));
++        assert_eq!((rows.rows[2].label.as_str(), rows.rows[2].mark.as_str(), rows.head.as_str()), ("Chara_NameGKL", "DP 3", "TEAM 2    FIGHTERS"));
++        // the member of each row, whose picture stands beside the name; 10 is picked, 11 as its EX form
++        memory.insert(0x0810_0000 + DB_CHARSEL_PICK, 211 << 16 | 10);
++        memory.insert(0x0810_0000 + DB_CHARSEL_PICK + 4, 0xFFFF_FFFF);
++        memory.insert(0x0810_0000 + DB_CHARSEL_PICK + 8, 0xFFFF);
++        let rows = Rows::read(DB_SELECT, 16, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap();
++        assert_eq!(rows.rows.iter().map(|row| row.set).collect::<Vec<_>>(), [false, true, true, false, false]);
++        assert_eq!(List::Rows(rows).faces(), [9, 10, 11, 12, 13]);
+         // the stage select: the table names 16, the cursor on the last
+         memory.insert(DB_STAGES, 0x0830_0000);
+         put(&mut memory, 0x0830_0000 + DB_STAGE_CURSOR, 15);
+@@ -1330,6 +1421,30 @@ mod tests {
+         assert_eq!(Rows::read(0x004F_4504, 16, &mut |addr| memory.get(&addr).copied().unwrap_or(0)), None);
+     }
+ 
++    #[test]
++    fn the_trainings_options() {
++        // as the harness had them, for both games: the second page, its third row, the bar never ends
++        for (at, class, mode, dragon_ball) in [(PAUSE_MENU, PAUSE_CLASS, MODE, false), (DB_PAUSE_MENU, DB_PAUSE_CLASS, DB_MODE, true)] {
++            let mut memory = Memory::default();
++            assert_eq!(Rows::training(&mut memory.read(), dragon_ball), None);
++            memory.word(at, OBJECT);
++            memory.word(OBJECT, class);
++            memory.word(mode, MODE_TRAINING);
++            assert!(!training_options(&mut memory.read(), dragon_ball));
++            memory.put(OBJECT + OPTIONS_OPEN, &[1]);
++            assert!(training_options(&mut memory.read(), dragon_ball));
++            memory.word(OBJECT + OPTIONS_PAGE, 1);
++            memory.word(OBJECT + OPTIONS_ROWS + 4, 2);
++            memory.word(OBJECT + OPTIONS_VALUES + 6 * 4, 2);
++            let rows = Rows::training(&mut memory.read(), dragon_ball).unwrap();
++            assert_eq!((rows.head.as_str(), rows.count, rows.cursor), ("TRAINING OPTIONS  2/2", 4, 2));
++            assert_eq!((rows.rows[0].ours, rows.rows[0].mark.as_str(), rows.rows[3].mark.as_str()), ("SPECIAL", "INFINITE", "< OK >"));
++            // (the cursor's word is 9 on the last line)
++            memory.word(OBJECT + OPTIONS_ROWS + 4, 9);
++            assert_eq!(Rows::training(&mut memory.read(), dragon_ball).unwrap().cursor, 3);
++        }
++    }
++
+     #[test]
+     fn dragon_ball_s_box_and_pause_menu() {
+         let mut memory = Memory::default();
+-- 
+2.55.0.windows.2
+

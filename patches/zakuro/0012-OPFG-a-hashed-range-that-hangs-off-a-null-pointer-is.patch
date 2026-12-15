@@ -1,0 +1,43 @@
+From f1938d25f043bf3f9285b0426052b8bc1028a2b6 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 21:35:35 -0500
+Subject: [PATCH 12/81] OPFG: a hashed range that hangs off a null pointer is
+ empty, not read at address 0
+
+Between two fights the object manager is gone and the session's state hash
+read unmapped pages through it (153 warnings at a rematch).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/regions.rs | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/regions.rs b/crates/zakuro-core/src/rollback/regions.rs
+index ae0f3b6..218cf6c 100644
+--- a/crates/zakuro-core/src/rollback/regions.rs
++++ b/crates/zakuro-core/src/rollback/regions.rs
+@@ -34,11 +34,18 @@ impl Regions {
+         self.0
+             .iter()
+             .map(|(name, chain, len)| {
+-                let mut addr = chain[0];
++                let (mut addr, mut len) = (chain[0], *len);
+                 for step in &chain[1..] {
+-                    addr = system.memory.peek32(addr).wrapping_add(*step);
++                    let pointer = system.memory.peek32(addr);
++                    if pointer == 0 {
++                        // what the range hangs off is not there (the object manager between two fights): an empty
++                        // range at 0, the same on every console, and nothing read
++                        (addr, len) = (0, 0);
++                        break;
++                    }
++                    addr = pointer.wrapping_add(*step);
+                 }
+-                (name.as_str(), addr, *len)
++                (name.as_str(), addr, len)
+             })
+             .collect()
+     }
+-- 
+2.55.0.windows.2
+

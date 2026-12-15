@@ -1,0 +1,59 @@
+From f9983dce33a74c92f87ee584e1c8203f2257b9a7 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 06:17:01 -0500
+Subject: [PATCH 70/81] OPFG: the cross select keeps X and Y from the game on
+ Dragon Ball's tabs; roster= on hold and start
+
+The game has no member's page and no crew for the other game's rows: X opened an empty page there and B after it left the select. On Dragon Ball's tabs the two buttons are kept from the game and the hint line does not name them. The launcher's hold and start may carry roster=op|cross|mixed: it sets the cross switch for that select (w/o the key OPFG_CROSS stands).
+---
+ crates/zakuro/src/link.rs   | 14 ++++++++++++++
+ crates/zakuro/src/select.rs |  1 +
+ 2 files changed, 15 insertions(+)
+
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 6c5ca37..02b4378 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -902,6 +902,11 @@ impl GameLink {
+         if self.cross_kept {
+             input.buttons.remove(PadState::L | PadState::R);
+         }
++        // the game has no member's page and no crew for the other game's rows: X opens an empty page there, and B
++        // after it leaves the select. on Dragon Ball's tabs the two buttons are kept from the game
++        if self.cross_side {
++            input.buttons.remove(PadState::X | PadState::Y);
++        }
+         if input.buttons.contains(PadState::R) {
+             self.cross_right = true;
+         } else if input.buttons.contains(PadState::L) {
+@@ -1485,6 +1490,15 @@ impl GameLink {
+             let mut tokens = line.split_whitespace();
+             let verb = tokens.next().unwrap_or("");
+             let keys: Vec<(String, String)> = tokens.filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), decode(value))).collect();
++            // which members the select offers is the launcher's to say, a search or a lobby at a time: `roster=op` is
++            // the game's own, `cross` and `mixed` the select of four tabs (w/o the key the switch OPFG_CROSS stands).
++            // a select that is up keeps what it was opened w/
++            if matches!(verb, "hold" | "start") && !(self.at == At::Ready && self.select) {
++                if let Some((_, roster)) = keys.iter().find(|(key, _)| key == "roster") {
++                    self.cross = roster != "op";
++                    log::info!(target: "opfg::link", "the launcher's roster is {roster}: cross battles are {}", if self.cross { "on" } else { "off" });
++                }
++            }
+             match (verb, system.as_deref_mut()) {
+                 ("quit", system) => {
+                     if let Some(system) = system {
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 53bd5ec..6461717 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -981,6 +981,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+     }
+     let keys: &[&str] = match list {
+         List::Members(members) if members.confirm.is_some() || members.message.is_some() => &["A CHOOSE    B BACK"],
++        List::Members(members) if members.cross == Some(true) => &["A PICK    START DONE", "B BACK"],
+         List::Members(_) => &["A PICK    START DONE", "X INFO    Y CREW    B BACK"],
+         List::Crews(_) | List::Stages(_) => &["A CHOOSE    B BACK"],
+         List::Pause(_) => &["A CHOOSE    START RESUME", "L R  THE MOVES' PAGES"],
+-- 
+2.55.0.windows.2
+

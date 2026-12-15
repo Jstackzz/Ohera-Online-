@@ -1,0 +1,63 @@
+# One Piece: Great Pirate Colosseum 1.1.0: static labels in layout text boxes (.bflyt txt1 panes) inside
+# data_n3ds/**/*_LZ.bin (LZ11 + SARC) and *.arc (SARC). Key: <layout file>:<pane>|<English>; \n is a line break.
+# Applied in every container that holds that layout, only where the box holds Japanese. Our English only.
+# Left out on purpose: boxes whose text is a sample the game replaces at run time (names, numbers, "○○"
+# templates, help text) and the Grand Online terms of service (graon_kiyaku_top, legal text of a closed service).
+# Ideographic spaces (U+3000) keep the column headings aligned as in the Japanese.
+
+battle_charselect_top.bflyt:text_1p|1P Character Select
+battle_charselect_top.bflyt:text_2p|2P Character Select
+battle_charselect_top.bflyt:text_cpu|CPU Character Select
+battle_charselect_under.bflyt:TextBox_00|Crew Name　　　　GP
+pirates_under.bflyt:TextBox_00|Crew Name　　　　GP
+button_L.bflyt:TextBox_00|Create Room
+charselect_under.bflyt:TextBox_00|Character　　　　　　GP
+charstatus_under.bflyt:TextBox_00|Character　　　　　　GP
+garrey_char_under.bflyt:TextBox_00|Character　　　　　　GP
+charselect_under.bflyt:TextBox_01|Character Name
+charstatus_top.bflyt:char_assist|Assist Character
+charstatus_top.bflyt:char_battle|Battle Character
+charstatus_top.bflyt:exp_text_00|Growth Points Needed
+charstatus_under.bflyt:exp_text_00|Growth Points Needed
+charstatus_top.bflyt:have_exp_text|Growth Points Owned\n
+charstatus_under.bflyt:TextBox_01|Level-Up Stat
+levelup_under.bflyt:TextBox_00|Level-Up Stat
+charstatus_under.bflyt:text_lvUP| will level up.\nAre you sure?
+charstatus_under.bflyt:text_skill| gains this trait.\nAre you sure?
+command_top.bflyt:texttop_01|Crew Aboard
+command_top.bflyt:texttop_02|Ship Trait
+command_top.bflyt:texttop_03|Items Used
+credit_L.bflyt:head_L|Cast
+credit_top.bflyt:TextBox_00|ONE PIECE Colosseum
+credit_top.bflyt:TextBox_18|BANDAI NAMCO Entertainment Inc.
+credit_under.bflyt:TextBox_01|Original Work\n\n\nEiichiro Oda\n(Weekly Shonen Jump, Shueisha)
+extra_DL_under.bflyt:TextBox_00|Re-download List
+garrey_char_top.bflyt:char_type|Battle Char
+levelup_top.bflyt:char_type|Battle Char
+garrey_char_top.bflyt:group_type|Crew\n
+levelup_top.bflyt:group_type|Crew\n
+garrey_sound_under.bflyt:TextBox_00|BGM Title
+garrey_sound_under.bflyt:TextBox_01|SE Title
+garrey_sound_under.bflyt:TextBox_02|VOICE Title
+itemselect_top.bflyt:item_have|Owned
+itemshop_top.bflyt:item_have|Owned
+treasurehouse_top.bflyt:item_have|Owned
+tresure_top.bflyt:item_have|Owned
+itemselect_top.bflyt:item_name|Item Name
+itemshop_top.bflyt:item_name|Item Name
+treasurehouse_top.bflyt:item_name|Item Name
+tresure_top.bflyt:item_name|Item Name
+itemselect_under.bflyt:TextBox_00|Item Name　　　　Owned
+treasurehouse_under.bflyt:TextBox_00|Item Name　　　　Owned
+tresure_under.bflyt:TextBox_00|Item Name　　　　Owned
+itemshop_under.bflyt:TextBox_00|Item Name　　　　Owned
+itemshop_top.bflyt:point_have|Points
+profile.bflyt:Bcode_text|B. Code
+ranking_under.bflyt:TextBox_00|Player Name
+roomsetting_under.bflyt:TextBox_00|Results
+roomsetting_under.bflyt:cos_time|Room/Time
+scenarioselect_under.bflyt:TextBox_00|Scenario List
+stageselect_under.bflyt:TextBox_00|Stage Name
+status_popularity.bflyt:text_00|Fame
+status_popularity.bflyt:text_01|Growth Pts
+tutorial_text.bflyt:TextBox_00|End

@@ -1,0 +1,42 @@
+From 294ae6825c5014dd5ceba3a03aa24f7606779ba9 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 05:54:01 -0500
+Subject: [PATCH 49/81] OPFG: the game's saving message is no box
+
+One Piece's message box is 'shown' for ten frames w/ the label MSG_AutoSave at the boot and at each save, w/o a
+button: the app drew a box w/ Yes and No for those frames. A box has one button or two.
+---
+ crates/zakuro/src/select.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 315e440..4484221 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -148,7 +148,9 @@ pub struct Asked {
+ 
+ /// the game's message box, when one is up
+ pub fn asked(read: &mut impl FnMut(u32) -> u32) -> Option<Asked> {
+-    if read(BOX_SHOWN) != 1 {
++    // (a message w/o a button is no box: the one that the game is saving, `MSG_AutoSave`, is "shown" for ten
++    // frames at the boot and at each save, and goes by itself)
++    if read(BOX_SHOWN) != 1 || !matches!(read(BOX_BUTTONS), 1 | 2) {
+         return None;
+     }
+     let bytes: Vec<u8> = (0..16).flat_map(|at| read(BOX_LABEL + at * 4).to_le_bytes()).take_while(|&byte| byte != 0).collect();
+@@ -801,8 +803,11 @@ mod tests {
+         memory.word(BOX_UP, 1);
+         assert_eq!(asked(&mut memory.read()), None);
+         memory.word(BOX_SHOWN, 1);
+-        memory.put(BOX_LABEL, b"PAUSE_TITLE_BACK");
++        memory.put(BOX_LABEL, b"MSG_AutoSave");
+         memory.word(BOX_ASKS, 1);
++        assert_eq!(asked(&mut memory.read()), None, "the message that the game is saving has no button");
++        memory.word(BOX_BUTTONS, 2);
++        memory.put(BOX_LABEL, b"PAUSE_TITLE_BACK");
+         memory.word(BOX_NO, 1);
+         let no = asked(&mut memory.read()).unwrap();
+         assert_eq!((no.label.as_str(), no.yes), ("PAUSE_TITLE_BACK", Some(false)));
+-- 
+2.55.0.windows.2
+

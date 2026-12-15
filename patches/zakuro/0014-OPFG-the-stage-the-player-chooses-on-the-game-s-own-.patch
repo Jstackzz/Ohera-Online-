@@ -1,0 +1,198 @@
+From 68695017080be379ac3561f76954d7cbcabbccc3 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 22:07:44 -0500
+Subject: [PATCH 14/81] OPFG: the stage the player chooses on the game's own
+ stage select goes into the session
+
+On the stage select only the cursor moves (up and down); A is kept from the
+game and says the stage is chosen: the pick is whole then (picked=1). The
+stage's id is read from the screen object's cursor. A start that waits for the
+pick waits for this too; when the time runs out the stage under the cursor is
+taken. The host's stage is the match's (the core's greeting carries it).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/src/link.rs | 102 ++++++++++++++++++++++++++++++--------
+ 1 file changed, 82 insertions(+), 20 deletions(-)
+
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index e7226bc..a8588b4 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -36,6 +36,12 @@ const PRACTICE_AT: u64 = 4200;
+ const NO_ANSWER: Duration = Duration::from_secs(20);
+ /// how long a start waits for the player's pick, w/o `pick=` in it
+ const PICK: u64 = 30;
++/// the game's pointer to the stage select's screen object, and in it the cursor of its list: the row on the screen in
++/// the first byte, how far the list is scrolled in the second. their sum is the stage's id, 0 to 14: it is what the game
++/// writes into the object's byte 0x251 when A is pressed there, and that byte is what its exit takes (seen w/ the
++/// cursor on rows 0, 2, 7 and 14; docs\engine\TEAMS.md in the OPFG repository has the exit)
++const STAGE_SCREEN: u32 = 0x0052_6A58;
++const STAGE_CURSOR: u32 = 0x240;
+ 
+ /// the game's save file, and its first block
+ const SAVE: &str = "OP_SAVEDATA.DAT";
+@@ -188,6 +194,14 @@ pub struct GameLink {
+     /// the hold is on the character select, and the player has picked there (the game stands on the stage select)
+     select: bool,
+     picked: bool,
++    /// the stage under the cursor when the player confirmed it there w/ A: the pick is whole. the host's goes into the
++    /// greeting and is the match's
++    staged: Option<u16>,
++    /// A went down on the stage select, after it was seen up there
++    confirm: bool,
++    armed: bool,
++    /// the stage under the cursor as last read, for the log
++    cursor: Option<u16>,
+     /// a start waits for the pick till then
+     pick_until: Option<Instant>,
+     /// a second game of a one PC test started while the first one makes the states: it waits for them
+@@ -227,6 +241,10 @@ impl GameLink {
+             picks: 0,
+             select: false,
+             picked: false,
++            staged: None,
++            confirm: false,
++            armed: false,
++            cursor: None,
+             pick_until: None,
+             waiting: None,
+             second_boot: false,
+@@ -414,8 +432,9 @@ impl GameLink {
+         }
+     }
+ 
+-    /// the player's buttons for this frame, as the game gets them: a test's presses in their place, and none at all once
+-    /// the player has picked, so that the game stays on the stage select till the match starts
++    /// the player's buttons for this frame, as the game gets them: a test's presses in their place. on the stage select
++    /// (the team is picked) only the cursor moves, and A is kept from the game: it says the stage is chosen, the match
++    /// starts from this screen. after that nothing gets through till the match starts
+     pub fn input(&mut self, input: &mut InputState) {
+         if let Some((frame, presses)) = &mut self.keys {
+             *input = held(presses, *frame);
+@@ -423,9 +442,29 @@ impl GameLink {
+             if presses.iter().all(|(start, ..)| start + 6 < *frame) {
+                 self.keys = None;
+             }
+-        } else if self.picked && matches!(self.at, At::Ready | At::Picking) {
+-            *input = InputState::default();
+         }
++        if self.picked && matches!(self.at, At::Ready | At::Picking) {
++            if self.staged.is_some() || self.confirm {
++                *input = InputState::default();
++                return;
++            }
++            // the A that ended the character select may still be down
++            let a = input.buttons.contains(PadState::A);
++            self.confirm = self.armed && a;
++            self.armed |= !a;
++            // the list goes up and down
++            let moves = input.buttons & (PadState::UP | PadState::DOWN);
++            *input = InputState { buttons: moves, circle_x: input.circle_x, circle_y: input.circle_y, ..InputState::default() };
++        }
++    }
++
++    /// the stage under the cursor of the game's stage select, when that screen is up
++    fn stage_cursor(system: &mut System) -> Option<u16> {
++        let screen = system.memory.peek32(STAGE_SCREEN);
++        (screen != 0).then(|| {
++            let cursor = system.memory.peek32(screen + STAGE_CURSOR);
++            (cursor & 0xFF) as u16 + (cursor >> 8 & 0xFF) as u16
++        })
+     }
+ 
+     /// at the hold point: the main menu, or the character select
+@@ -436,6 +475,10 @@ impl GameLink {
+         self.pick_until = None;
+         self.select = select;
+         self.picked = false;
++        self.staged = None;
++        self.confirm = false;
++        self.armed = false;
++        self.cursor = None;
+         self.picks = system.session_pick().map_or(0, |(count, _)| count);
+         self.say(if select { "ready at=select" } else { "ready" });
+     }
+@@ -529,8 +572,8 @@ impl GameLink {
+                         Err(error) => self.say(&format!("error {}", plain(&error))),
+                     }
+                 }
+-                // already on the character select and still picking: the pick under way stays
+-                ("hold", Some(_)) if self.at == At::Ready && self.select && !self.picked => {}
++                // already on the character select or the stage select and still picking: the pick under way stays
++                ("hold", Some(_)) if self.at == At::Ready && self.select && self.staged.is_none() => {}
+                 ("hold", Some(system)) => {
+                     system.session_end();
+                     match self.load(system, "select") {
+@@ -548,19 +591,36 @@ impl GameLink {
+         let Some(system) = system else { return };
+         match self.at {
+             At::Session => self.watch(system),
+-            // the player came to the stage select: picked
+-            At::Ready if self.select && !self.picked && self.pick(system).is_some() => {
+-                self.picked = true;
+-                self.say("ready at=select picked=1");
+-            }
+-            At::Picking => {
+-                let picked = self.pick(system).is_some();
+-                if picked || self.pick_until.is_some_and(|until| Instant::now() >= until) {
+-                    if !picked {
+-                        log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone");
++            At::Ready | At::Picking if self.select => {
++                // the player came to the stage select: the team is picked, the stage is next
++                if !self.picked && self.pick(system).is_some() {
++                    self.picked = true;
++                    log::info!(target: "opfg::link", "the team is picked, the player is on the stage select");
++                }
++                if self.picked && self.staged.is_none() {
++                    let cursor = Self::stage_cursor(system);
++                    if cursor != self.cursor {
++                        self.cursor = cursor;
++                        log::info!(target: "opfg::link", "the stage under the cursor: {cursor:?}");
+                     }
+-                    self.picked = picked;
+-                    self.begin(system);
++                    if self.confirm {
++                        self.staged = Some(cursor.unwrap_or(0));
++                        log::info!(target: "opfg::link", "the player chose stage {}", cursor.unwrap_or(0));
++                    }
++                }
++                let late = self.pick_until.is_some_and(|until| Instant::now() >= until);
++                match self.at {
++                    At::Ready if self.staged.is_some() => self.say("ready at=select picked=1"),
++                    At::Picking if self.staged.is_some() || late => {
++                        if !self.picked {
++                            log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone");
++                        } else if self.staged.is_none() {
++                            // the team is picked and the time is up: the stage the cursor stands on
++                            self.staged = self.cursor;
++                        }
++                        self.begin(system);
++                    }
++                    _ => {}
+                 }
+             }
+             _ => {}
+@@ -594,7 +654,7 @@ impl GameLink {
+                 let wait = get("pick").and_then(|seconds| seconds.parse().ok()).unwrap_or(PICK);
+                 self.match_id = id;
+                 self.start = keys.clone();
+-                if self.select && !named && self.pick(system).is_none() {
++                if self.select && !named && self.staged.is_none() {
+                     self.at = At::Picking;
+                     self.pick_until = Some(Instant::now() + Duration::from_secs(wait));
+                     self.say(&format!("starting match={} picking=1", self.match_id));
+@@ -630,7 +690,9 @@ impl GameLink {
+                 peer: get("remote")?.parse().ok()?,
+                 delay: number("delay").unwrap_or(2),
+                 seed: number("seed").unwrap_or(0),
+-                stage: number("stage").unwrap_or(0) as u16,
++                // the stage: a test's key, else the one the player chose on the game's own stage select (the host's is
++                // the match's, the core carries it in the greeting), else the first
++                stage: number("stage").map(|stage| stage as u16).or(self.staged).unwrap_or(0),
+                 rounds: number("rounds").unwrap_or(1) as u8,
+                 time: number("time").unwrap_or(0) as u8,
+                 team,
+-- 
+2.55.0.windows.2
+

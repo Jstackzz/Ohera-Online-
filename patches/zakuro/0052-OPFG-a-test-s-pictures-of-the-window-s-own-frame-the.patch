@@ -1,0 +1,477 @@
+From 103378d7f4f0c20f1db7cbee709c20403610b636 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 17:06:36 -0500
+Subject: [PATCH 52/81] OPFG: a test's pictures of the window's own frame; the
+ top screen alone from the first frame
+
+OPFG_SHOT_DIR (off unless a test sets it): the Vulkan presenter reads the frame
+back before it is presented, the screens as the window arranges them with our
+lists, panels and HUD over them, and the app writes it as a PNG at the frames
+OPFG_SHOT_AT names or when a test writes take.txt. A capture of the window is
+white where no display composes it; this is not.
+
+The first such picture showed both screens side by side from the boot to the
+first character select: the presenter was made while the game was not known
+yet, and the arrangement that follows the game was held against what the game
+showed later, not against what the presenter had been told. It is kept now.
+---
+ crates/zakuro-gpu/src/backend/mod.rs    |   9 ++
+ crates/zakuro-gpu/src/backend/vulkan.rs | 131 +++++++++++++++++++++++-
+ crates/zakuro/src/lib.rs                |  20 +++-
+ crates/zakuro/src/present.rs            |  15 +++
+ crates/zakuro/src/shots.rs              | 102 ++++++++++++++++++
+ 5 files changed, 274 insertions(+), 3 deletions(-)
+ create mode 100644 crates/zakuro/src/shots.rs
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index f36bf1c..74d7778 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -367,6 +367,15 @@ pub trait Presenter {
+     /// the window changed size
+     fn resize(&mut self, width: u32, height: u32);
+ 
++    /// OPFG: asks for the next frame as the window gets it, the screens w/ the overlay over them, read back b4 it
++    /// is presented (a test's picture where no display composes the window). a presenter that cannot does nothing
++    fn grab(&mut self) {}
++
++    /// OPFG: the frame `grab` asked for, once it was drawn: its width, its height and its pixels as RGBA, top row first
++    fn grabbed(&mut self) -> Option<(u32, u32, Vec<u8>)> {
++        None
++    }
++
+     /// how the screens are arranged from the next frame on
+     fn set_layout(&mut self, arrangement: ScreenLayout);
+ 
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 2fac461..e8e1ff0 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -130,6 +130,13 @@ pub struct VulkanPresenter {
+     stereo: Stereo,
+     /// set when the swapchain no longer matches the window
+     stale: bool,
++    /// OPFG: the swapchain's images (`grab` copies out of them)
++    images: Vec<vk::Image>,
++    /// OPFG: a frame was asked for (`grab`); the swapchain is built for it, w/ images that can be copied from; and
++    /// the frame, once read back
++    grab: bool,
++    grab_built: bool,
++    grabbed: Option<(u32, u32, Vec<u8>)>,
+ }
+ 
+ impl VulkanPresenter {
+@@ -408,6 +415,10 @@ impl VulkanPresenter {
+             integer: false,
+             stereo: Stereo::default(),
+             stale: false,
++            images: Vec::new(),
++            grab: false,
++            grab_built: false,
++            grabbed: None,
+         };
+ 
+         presenter.build_swapchain()?;
+@@ -477,6 +488,17 @@ impl VulkanPresenter {
+             log::info!("presenting in {} mode, of {}", name(present_mode), all.join(", "));
+         }
+ 
++        // OPFG: a frame is read back only from images made for it, and those only once a test asked for one
++        let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
++        if self.grab {
++            if capabilities.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
++                usage |= vk::ImageUsageFlags::TRANSFER_SRC;
++            } else {
++                log::warn!("the window's frames cannot be read back here: no picture");
++                self.grab = false;
++            }
++        }
++        self.grab_built = self.grab;
+         let old = self.swapchain;
+         let info = vk::SwapchainCreateInfoKHR::default()
+             .surface(self.surface)
+@@ -485,7 +507,7 @@ impl VulkanPresenter {
+             .image_color_space(self.surface_format.color_space)
+             .image_extent(extent)
+             .image_array_layers(1)
+-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
++            .image_usage(usage)
+             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+             .pre_transform(capabilities.current_transform)
+             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+@@ -507,6 +529,7 @@ impl VulkanPresenter {
+         let images = unsafe { self.swapchain_device.get_swapchain_images(swapchain) }
+             .map_err(vk_fail("getting swapchain images"))?;
+ 
++        self.images = images.clone();
+         for image in images {
+             let view = unsafe {
+                 self.device.create_image_view(
+@@ -547,6 +570,29 @@ impl VulkanPresenter {
+         Ok(())
+     }
+ 
++    /// OPFG: a buffer the size of a frame that this program can read, for one `grab`
++    fn grab_buffer(&self) -> Result<(vk::Buffer, vk::DeviceMemory), PresentError> {
++        let size = self.extent.width as u64 * self.extent.height as u64 * 4;
++        let device = &self.device;
++        unsafe {
++            let buffer = device
++                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST).sharing_mode(vk::SharingMode::EXCLUSIVE), None)
++                .map_err(vk_fail("creating a buffer for a picture"))?;
++            let needs = device.get_buffer_memory_requirements(buffer);
++            let memory = find_memory_type(&self.memory_properties, needs.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
++                .ok_or_else(|| fail("no host-visible memory for a picture"))
++                .and_then(|kind| device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind), None).map_err(vk_fail("allocating a picture's memory")))
++                .and_then(|memory| device.bind_buffer_memory(buffer, memory, 0).map(|()| memory).map_err(vk_fail("binding a picture's memory")));
++            match memory {
++                Ok(memory) => Ok((buffer, memory)),
++                Err(error) => {
++                    device.destroy_buffer(buffer, None);
++                    Err(error)
++                }
++            }
++        }
++    }
++
+     fn destroy_swapchain_resources(&mut self) {
+         unsafe {
+             for framebuffer in self.framebuffers.drain(..) {
+@@ -662,6 +708,7 @@ impl VulkanPresenter {
+         overlay: &Overlay,
+         sources: [Source; 3],
+         right: bool,
++        grab: Option<(vk::Image, vk::Buffer)>,
+     ) -> Result<(), PresentError> {
+         let device = &self.device;
+         unsafe {
+@@ -795,6 +842,43 @@ impl VulkanPresenter {
+ 
+             painter.draw(device, command_buffer, self.frame, overlay, self.extent);
+             device.cmd_end_render_pass(command_buffer);
++            if let Some((image, buffer)) = grab {
++                // OPFG: the finished frame into a buffer, and the image back to what the presenting wants
++                let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
++                let barrier = |from, to, src, dst| {
++                    vk::ImageMemoryBarrier::default()
++                        .old_layout(from)
++                        .new_layout(to)
++                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                        .image(image)
++                        .subresource_range(range)
++                        .src_access_mask(src)
++                        .dst_access_mask(dst)
++                };
++                device.cmd_pipeline_barrier(
++                    command_buffer,
++                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
++                    vk::PipelineStageFlags::TRANSFER,
++                    vk::DependencyFlags::empty(),
++                    &[],
++                    &[],
++                    &[barrier(vk::ImageLayout::PRESENT_SRC_KHR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::TRANSFER_READ)],
++                );
++                let region = vk::BufferImageCopy::default()
++                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
++                    .image_extent(vk::Extent3D { width: self.extent.width, height: self.extent.height, depth: 1 });
++                device.cmd_copy_image_to_buffer(command_buffer, image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buffer, &[region]);
++                device.cmd_pipeline_barrier(
++                    command_buffer,
++                    vk::PipelineStageFlags::TRANSFER,
++                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
++                    vk::DependencyFlags::empty(),
++                    &[],
++                    &[],
++                    &[barrier(vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::empty())],
++                );
++            }
+             device.end_command_buffer(command_buffer).expect("end command buffer");
+         }
+         Ok(())
+@@ -813,6 +897,10 @@ impl Presenter for VulkanPresenter {
+         right: ScreenImage<'_>,
+         overlay: &Overlay,
+     ) -> Result<(), PresentError> {
++        if self.grab && !self.grab_built {
++            // OPFG: the first picture: the swapchain again, w/ images a frame can be copied from
++            self.stale = true;
++        }
+         if self.stale {
+             // the swapchain no longer matches the window
+             // rebuilding it is what lets a minimized window come back, while minimized the surface has no size,
+@@ -887,9 +975,20 @@ impl Presenter for VulkanPresenter {
+         // the painter gets taken out while it records, since it and the presenter are both borrowed
+         let mut painter = self.overlay.take().expect("the overlay painter lives as long as the presenter");
+         painter.begin_frame(&self.device, frame);
+-        let recorded = self.record(command_buffer, self.framebuffers[image_index as usize], &mut painter, overlay, sources, has_right);
++        // OPFG: a buffer for the frame a test asked for
++        let grab = if self.grab && self.grab_built { self.grab_buffer().ok() } else { None };
++        let copied = grab.map(|(buffer, _)| (self.images[image_index as usize], buffer));
++        let recorded = self.record(command_buffer, self.framebuffers[image_index as usize], &mut painter, overlay, sources, has_right, copied);
+         painter.free(frame, overlay);
+         self.overlay = Some(painter);
++        if recorded.is_err() {
++            if let Some((buffer, memory)) = grab {
++                unsafe {
++                    self.device.destroy_buffer(buffer, None);
++                    self.device.free_memory(memory, None);
++                }
++            }
++        }
+         recorded?;
+ 
+         for screen in &mut self.screens {
+@@ -912,6 +1011,26 @@ impl Presenter for VulkanPresenter {
+                 .queue_submit(self.queue, &[submit], fence)
+                 .map_err(vk_fail("submitting"))?;
+         }
++        if let Some((buffer, memory)) = grab {
++            // OPFG: the frame is drawn and copied when the fence says so; then it goes on to the window as ever
++            let (width, height) = (self.extent.width, self.extent.height);
++            let size = width as usize * height as usize * 4;
++            unsafe {
++                let waited = self.device.wait_for_fences(&[fence], true, u64::MAX);
++                if let (Ok(()), Ok(mapping)) = (waited, self.device.map_memory(memory, 0, size as u64, vk::MemoryMapFlags::empty())) {
++                    let mut pixels = std::slice::from_raw_parts(mapping as *const u8, size).to_vec();
++                    self.device.unmap_memory(memory);
++                    if matches!(self.surface_format.format, vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB) {
++                        pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
++                    }
++                    pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 0xFF);
++                    self.grabbed = Some((width, height, pixels));
++                    self.grab = false;
++                }
++                self.device.destroy_buffer(buffer, None);
++                self.device.free_memory(memory, None);
++            }
++        }
+ 
+         let swapchains = [self.swapchain];
+         let indices = [image_index];
+@@ -942,6 +1061,14 @@ impl Presenter for VulkanPresenter {
+         self.stale = true;
+     }
+ 
++    fn grab(&mut self) {
++        self.grab = true;
++    }
++
++    fn grabbed(&mut self) -> Option<(u32, u32, Vec<u8>)> {
++        self.grabbed.take()
++    }
++
+     fn set_layout(&mut self, arrangement: ScreenLayout) {
+         self.arrangement = arrangement;
+     }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index eb9d7ac..e5ce652 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -25,6 +25,7 @@ pub mod names;
+ mod scene;
+ pub mod select;
+ mod settings;
++mod shots;
+ mod zig;
+ 
+ use std::path::{Path, PathBuf};
+@@ -209,6 +210,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         dlp_own: None,
+         wireless_reboot: None,
+         alone: None,
++        shots: shots::Shots::from_env(),
+         alone_leaves: false,
+         maximized_before_full_screen: false,
+         resize_after_full_screen: false,
+@@ -471,6 +473,8 @@ struct App {
+     link: Option<link::GameLink>,
+     /// OPFG: the online client this game started itself, opened w/o the launcher (alone.rs)
+     alone: Option<alone::Alone>,
++    /// OPFG: a test's pictures of the window's own frame (shots.rs)
++    shots: Option<shots::Shots>,
+     /// OPFG: B closed the online menu of such a game: the player's own game comes back
+     alone_leaves: bool,
+     game: Option<Running>,
+@@ -670,7 +674,12 @@ impl ApplicationHandler for App {
+         match backend {
+             Ok((window, mut backend)) => {
+                 log::info!("presenting with the {} backend", backend.name());
+-                backend.set_layout(self.screen_layout());
++                // OPFG: what the presenter was told is kept: the arrangement that follows the game is held against it,
++                // not against what the game shows by then (a presenter made while the game was not known yet had both
++                // screens, and was never told of the top screen alone: seen in the first picture of the window's frame)
++                let arrangement = self.screen_layout();
++                self.arranged = Some(arrangement);
++                backend.set_layout(arrangement);
+                 backend.set_orientation(self.orientation.screen_orientation());
+                 backend.set_top_width(shown_width(self.active.top_shape, self.wide_shown));
+                 backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+@@ -1551,6 +1560,7 @@ impl App {
+             self.top_shape = self.active.top_shape;
+             let arrangement = self.screen_layout();
+             if let Some(backend) = &mut self.backend {
++                self.arranged = Some(arrangement);
+                 backend.set_layout(arrangement);
+                 backend.set_orientation(self.orientation.screen_orientation());
+             }
+@@ -2565,7 +2575,12 @@ impl App {
+             None => (blank(Screen::Top), blank(Screen::Bottom), None),
+         };
+         let right = right.unwrap_or_else(|| blank(Screen::Top));
++        let frames = self.game.as_ref().map(|game| game.system.frames);
+         let Some(backend) = &mut self.backend else { return };
++        // OPFG: a test's picture of this frame
++        if self.shots.as_mut().is_some_and(|shots| shots.due(frames)) {
++            backend.grab();
++        }
+         let (((top, top_width, top_height), top_gpu), ((bottom, bottom_width, bottom_height), bottom_gpu)) = (top, bottom);
+         let ((right, right_width, right_height), right_gpu) = right;
+         let result = backend.present(
+@@ -2574,6 +2589,9 @@ impl App {
+             ScreenImage { width: right_width, height: right_height, pixels: &right, gpu: right_gpu },
+             &overlay,
+         );
++        if let (Some(shots), Some((width, height, pixels))) = (&mut self.shots, backend.grabbed()) {
++            shots.write(width, height, &pixels);
++        }
+         match result {
+             Ok(()) | Err(PresentError::OutOfDate) => {}
+             Err(error) => {
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 9f021d9..92d43a8 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -130,6 +130,21 @@ impl Backend {
+         }
+     }
+ 
++    /// OPFG: the next frame is read back as the window gets it (shots.rs); only the Vulkan presenter does it
++    pub fn grab(&mut self) {
++        match self {
++            Backend::Vulkan(presenter) => presenter.grab(),
++            Backend::OpenGl { .. } | Backend::None => {}
++        }
++    }
++
++    pub fn grabbed(&mut self) -> Option<(u32, u32, Vec<u8>)> {
++        match self {
++            Backend::Vulkan(presenter) => presenter.grabbed(),
++            Backend::OpenGl { .. } | Backend::None => None,
++        }
++    }
++
+     pub fn present(
+         &mut self,
+         top: ScreenImage<'_>,
+diff --git a/crates/zakuro/src/shots.rs b/crates/zakuro/src/shots.rs
+new file mode 100644
+index 0000000..c263ed0
+--- /dev/null
++++ b/crates/zakuro/src/shots.rs
+@@ -0,0 +1,102 @@
++//! OPFG: pictures of the window's own frame, for a test on a PC w/ no display on: a capture of the window is white
++//! there (nothing composes it), so the presenter reads the frame back b4 it is presented (`Presenter::grab`): the
++//! screens as the window arranges them, w/ our lists, panels and HUD over them. off unless a test asks:
++//!
++//!   OPFG_SHOT_DIR=<folder>      where the pictures go
++//!   OPFG_SHOT_AT=300,1200       a picture at these frames of the game, `<frame, six digits>.png`
++//!   <folder>\take.txt           written by a test while the game runs: a name; the next frame is `<name>.png`,
++//!                               and the file is deleted when it was read
++//!
++//! a picture is written under another name first, so one that is there is whole
++
++use std::collections::VecDeque;
++use std::path::PathBuf;
++use std::time::{Duration, Instant};
++
++/// the test's file is looked for that often
++const EVERY: Duration = Duration::from_millis(50);
++
++pub struct Shots {
++    dir: PathBuf,
++    /// the frames still to come, the next one first
++    at: VecDeque<u64>,
++    /// the names of the pictures asked for and not written yet
++    wanted: VecDeque<String>,
++    looked: Instant,
++}
++
++impl Shots {
++    pub fn from_env() -> Option<Shots> {
++        let dir = PathBuf::from(std::env::var_os("OPFG_SHOT_DIR").filter(|dir| !dir.is_empty())?);
++        let mut at: Vec<u64> = std::env::var("OPFG_SHOT_AT").unwrap_or_default().split(',').filter_map(|frame| frame.trim().parse().ok()).collect();
++        at.sort_unstable();
++        if let Err(error) = std::fs::create_dir_all(&dir) {
++            log::warn!(target: "opfg::shots", "no pictures, {}: {error}", dir.display());
++            return None;
++        }
++        log::info!(target: "opfg::shots", "pictures of the window's frame go to {}", dir.display());
++        Some(Shots { dir, at: at.into(), wanted: VecDeque::new(), looked: Instant::now() })
++    }
++
++    /// whether the frame about to be presented is one to take; `frame`: the game's, when one runs
++    pub fn due(&mut self, frame: Option<u64>) -> bool {
++        while let (Some(frame), Some(&at)) = (frame, self.at.front()) {
++            if at > frame {
++                break;
++            }
++            self.at.pop_front();
++            self.wanted.push_back(format!("{at:06}"));
++        }
++        if self.looked.elapsed() >= EVERY {
++            self.looked = Instant::now();
++            let take = self.dir.join("take.txt");
++            if let Ok(name) = std::fs::read_to_string(&take) {
++                let _ = std::fs::remove_file(&take);
++                let name = plain(&name);
++                if !name.is_empty() {
++                    self.wanted.push_back(name);
++                }
++            }
++        }
++        !self.wanted.is_empty()
++    }
++
++    /// the frame the presenter read back: the oldest picture asked for
++    pub fn write(&mut self, width: u32, height: u32, rgba: &[u8]) {
++        let Some(name) = self.wanted.pop_front() else { return };
++        let (part, whole) = (self.dir.join(format!("{name}.part")), self.dir.join(format!("{name}.png")));
++        let written = image::save_buffer_with_format(&part, rgba, width, height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)
++            .map_err(|error| error.to_string())
++            .and_then(|()| std::fs::rename(&part, &whole).map_err(|error| error.to_string()));
++        match written {
++            Ok(()) => log::info!(target: "opfg::shots", "{name}.png: the window's frame, {width} x {height}"),
++            Err(error) => log::warn!(target: "opfg::shots", "{name}.png was not written: {error}"),
++        }
++    }
++}
++
++/// a file's name w/ nothing in it that leaves the folder
++fn plain(name: &str) -> String {
++    name.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(64).collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_picture_is_due_at_its_frame_and_named_by_it() {
++        let dir = std::env::temp_dir().join(format!("opfg-shots-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let mut shots = Shots { dir: dir.clone(), at: VecDeque::from([10, 20]), wanted: VecDeque::new(), looked: Instant::now() };
++        assert!(!shots.due(None) && !shots.due(Some(9)));
++        // a frame that was never presented is taken w/ the next one
++        assert!(shots.due(Some(12)));
++        shots.write(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]);
++        assert!(!shots.due(Some(13)));
++        let picture = image::open(dir.join("000010.png")).unwrap().to_rgba8();
++        assert_eq!((picture.width(), picture.height(), picture.get_pixel(1, 0).0), (2, 1, [0, 255, 0, 255]));
++        assert_eq!(plain(" ..\\main menu-1_a\n"), "mainmenu-1_a");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++}
+-- 
+2.55.0.windows.2
+

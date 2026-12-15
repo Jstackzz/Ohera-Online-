@@ -1,0 +1,44 @@
+From 9a97ab9ab9a3595f9442e1d42f7df10c1488bd2f Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 03:21:48 -0500
+Subject: [PATCH 66/81] OPFG: the fighters' list stays off after the last
+ team's select has closed
+
+after the closing the select's step falls back below 6 for two frames b4 the object goes, and the list flashed up
+beside the black picture just b4 the stage select. w/ the select's team byte at 1 (the last team: the second
+one's, or a launcher's game's only team once it is confirmed) the list is drawn only in the steps a player acts
+in: picking, the question, a message box
+---
+ crates/zakuro/src/select.rs | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 10ef2c5..d8278a6 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -21,8 +21,11 @@ const STEP: u32 = 0x248;
+ const STEP_PICKING: u32 = 1;
+ const STEP_CONFIRM: u32 = 5;
+ /// the select closes after the Yes, from this step on (the message box's 7 apart): the picture goes to black, and
+-/// the list has nothing more to say
++/// the list has nothing more to say. the team the select is for is a byte of the object: 1 is the last one (the
++/// second team's, or the only team's of a launcher's game once it is confirmed). after its closing the step falls
++/// back below 6 for two frames b4 the object goes
+ const STEP_CLOSING: u32 = 6;
++const TEAM: u32 = 0x25A;
+ /// the cursor: 0x11 for the first row on the screen, one more a row; 0xFF w/ an empty list (seen)
+ const CURSOR: u32 = 0x249;
+ const CURSOR_FIRST: u32 = 0x11;
+@@ -576,7 +579,8 @@ impl Members {
+         }
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let step = byte(charsel + STEP);
+-        if step >= STEP_CLOSING && step != STEP_BOX {
++        let live = step == STEP_PICKING || step == STEP_CONFIRM || step == STEP_BOX;
++        if !live && (step >= STEP_CLOSING || byte(charsel + TEAM) == 1) {
+             return None;
+         }
+         let (count, first) = (byte(plates + ROWS) as usize, byte(plates + SCROLL) as usize);
+-- 
+2.55.0.windows.2
+

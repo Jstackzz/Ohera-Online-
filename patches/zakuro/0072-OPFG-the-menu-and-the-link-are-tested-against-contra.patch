@@ -1,0 +1,331 @@
+From 00c62a70fdc0796c16a06bdac2b55fb6c77f9191 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 04:00:30 -0500
+Subject: [PATCH 72/81] OPFG: the menu and the link are tested against
+ contract/link.json
+
+The one description of ui.json, ask.txt, cmd.txt and status.txt in the OPFG
+repository: the menu is drawn on its sample states and played by its presses, and
+a key the code reads that the file has not fails a test. A join refused for the
+mods, the game files, the roster or an old launcher says so.
+---
+ crates/zakuro/src/contract.rs | 229 ++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs      |   2 +
+ crates/zakuro/src/link.rs     |  19 +--
+ crates/zakuro/src/online.rs   |   6 +
+ 4 files changed, 249 insertions(+), 7 deletions(-)
+ create mode 100644 crates/zakuro/src/contract.rs
+
+diff --git a/crates/zakuro/src/contract.rs b/crates/zakuro/src/contract.rs
+new file mode 100644
+index 0000000..5f6c70d
+--- /dev/null
++++ b/crates/zakuro/src/contract.rs
+@@ -0,0 +1,229 @@
++//! the game's side of the launcher's link against its one description, `contract\link.json` of the OPFG repository
++//! this checkout stands in (external\zakuro): what the menu does w/ the launcher's states there, and every key the
++//! code reads or writes looked up in it. the launcher's side is checked against the same file by contract\check.py,
++//! so a key renamed on one side alone fails that side's test
++
++use std::collections::BTreeSet;
++
++use serde_json::Value;
++
++use crate::online::{Act, Asked, Client, Menu, Pad, Select, View};
++
++fn link() -> Value {
++    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../contract/link.json");
++    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
++    serde_json::from_str(&text).expect("the contract is json")
++}
++
++/// `over` laid over `base`: objects key by key, anything else whole
++fn merged(base: &Value, over: &Value) -> Value {
++    let (Some(old), Some(new)) = (base.as_object(), over.as_object()) else { return over.clone() };
++    let mut out = old.clone();
++    for (key, value) in new {
++        let value = old.get(key).map_or_else(|| value.clone(), |old| merged(old, value));
++        out.insert(key.clone(), value);
++    }
++    Value::Object(out)
++}
++
++/// one of the launcher's states, whole
++fn state(link: &Value, name: &str) -> Value {
++    let sample = &link["states"][name];
++    assert!(sample.is_object(), "the contract has no state {name:?}");
++    match sample["from"].as_str() {
++        Some(from) => merged(&state(link, from), &sample["with"]),
++        None => sample.clone(),
++    }
++}
++
++/// an online menu that is up, its buttons let go
++fn up() -> Menu {
++    let mut menu = Menu::default();
++    menu.open();
++    assert_eq!(menu.press(Pad::default(), None, Client::Live), None);
++    menu
++}
++
++fn tap(menu: &mut Menu, button: &str, ui: &Value) -> Option<String> {
++    let pad = match button {
++        "UP" => Pad { up: true, ..Pad::default() },
++        "DOWN" => Pad { down: true, ..Pad::default() },
++        "LEFT" => Pad { left: true, ..Pad::default() },
++        "RIGHT" => Pad { right: true, ..Pad::default() },
++        "A" => Pad { a: true, ..Pad::default() },
++        "B" => Pad { b: true, ..Pad::default() },
++        _ => panic!("no button {button:?}"),
++    };
++    let act = menu.press(pad, Some(ui), Client::Live);
++    assert_eq!(menu.press(Pad::default(), Some(ui), Client::Live), None);
++    match act {
++        Some(Act::Queue(kind, roster)) => Some(crate::link::queue_ask(kind, roster.as_deref())),
++        Some(Act::Ready) => Some(crate::link::READY_ASK.to_owned()),
++        Some(Act::Ask(line)) => Some(line),
++        _ => None,
++    }
++}
++
++/// the words a key may be, of a `one_of`
++fn words<'a>(kind: &'a Value) -> Vec<&'a str> {
++    kind["one_of"].as_array().expect("a one_of").iter().filter_map(Value::as_str).collect()
++}
++
++#[test]
++fn the_menu_plays_the_contract() {
++    let link = link();
++    for play in link["play"].as_array().expect("the plays") {
++        let what = play["what"].as_str().unwrap();
++        let (mut menu, mut ui) = (up(), Value::Null);
++        for (at, step) in play["steps"].as_array().unwrap().iter().enumerate() {
++            if let Some(name) = step["state"].as_str() {
++                ui = state(&link, name);
++                menu.tick(Some(&ui));
++            }
++            let mut asked = None;
++            for button in step["press"].as_str().unwrap_or("").split_whitespace() {
++                asked = tap(&mut menu, button, &ui);
++            }
++            if let Some(line) = step["asks"].as_str() {
++                assert_eq!(asked.as_deref(), Some(line), "{what}, step {at}");
++            }
++            let view = menu.view(Some(&ui), Client::Live);
++            let row = view.rows.get(view.cursor).cloned().unwrap_or_default();
++            if let Some(shows) = step["shows"].as_str() {
++                assert_eq!(row.name, shows, "{what}, step {at}");
++            }
++            if let Some(grey) = step["grey"].as_bool() {
++                assert_eq!(row.grey, grey, "{what}, step {at}");
++            }
++            if let Some(foot) = step["foot"].as_str() {
++                assert_eq!((asked, view.foot.as_str()), (None, foot), "{what}, step {at}");
++            }
++        }
++    }
++}
++
++#[test]
++fn every_state_of_the_contract_is_drawn() {
++    let link = link();
++    let views: Vec<(&str, View, Select)> = link["states"]
++        .as_object()
++        .unwrap()
++        .keys()
++        .map(|name| {
++            let ui = state(&link, name);
++            let mut menu = up();
++            menu.tick(Some(&ui));
++            (name.as_str(), menu.view(Some(&ui), Client::Live), Select::of(Some(&ui), Client::Live, None, None, &menu))
++        })
++        .collect();
++    let of = |name: &str| views.iter().find(|(state, ..)| *state == name).unwrap_or_else(|| panic!("no state {name:?}"));
++    assert_eq!(of("op").1.account, ["LUFFY", "BEGINNER   475", "3 WINS   1 LOSSES"]);
++    assert_eq!(of("signed out").1.account[0], "NOT SIGNED IN");
++    assert_eq!(of("searching").2.line, "SEARCHING CASUAL   0:07");
++    assert!(of("found").2.found.iter().any(|line| line.contains("ZORO")), "{:?}", of("found").2);
++    assert!(!of("picking").2.line.is_empty());
++    let room = &of("room").1;
++    assert_eq!((room.title.as_str(), room.members.len(), room.rows.len()), ("ZORO'S LOBBY", 2, 2));
++    assert_eq!(of("watching").1.panel[0], "YOU ARE WATCHING");
++    assert!(of("choosing").2.message.contains("REMATCH?"), "{:?}", of("choosing").2);
++}
++
++/// each reason a join can be refused for has a sentence of its own; w/ `other` the launcher's message is it
++#[test]
++fn every_refusal_of_a_join_has_its_sentence() {
++    let link = link();
++    let mut said = BTreeSet::new();
++    for why in words(&link["ui"]["lobbies"]["join"]["why"]).into_iter().filter(|why| !why.is_empty()) {
++        let mut ui = state(&link, "list");
++        let mut menu = up();
++        menu.tick(Some(&ui));
++        for button in ["DOWN", "DOWN", "A", "DOWN", "A"] {
++            tap(&mut menu, button, &ui);
++        }
++        ui["lobbies"]["join"] = serde_json::json!({"code": "7KX2Q", "state": "refused", "why": why, "n": 1, "at": 2});
++        ui["message"] = serde_json::json!({"id": 9, "kind": "error", "text": "The server's own words."});
++        menu.tick(Some(&ui));
++        let foot = menu.view(Some(&ui), Client::Live).foot;
++        assert_eq!(foot == "THE SERVER'S OWN WORDS.", why == "other", "{why}: {foot}");
++        assert!(!foot.contains("COULD NOT BE JOINED") && said.insert(foot.clone()), "{why}: {foot}");
++    }
++}
++
++#[test]
++fn the_after_match_menu_reads_the_contract_s_ask() {
++    let keys = |line: &str| line.split_whitespace().skip(1).filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), value.to_owned())).collect::<Vec<_>>();
++    let asked = Asked::parse(&keys("ask id=s1/1 secs=60 select=1 opponent=Zoro ranked=0 me=Luffy wins=1-0 need=0 match=2 default=leave")).unwrap();
++    assert_eq!((asked.opponent.as_str(), asked.mine, asked.secs, asked.next), ("ZORO", 1, 60, Some(2)));
++}
++
++/// the source w/o its tests and its comments
++fn code(source: &str) -> String {
++    let whole = source.split("#[cfg(test)]\nmod tests").next().unwrap();
++    whole.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
++}
++
++/// the words between `open` and the next `"`
++fn named<'a>(source: &'a str, open: &str) -> Vec<&'a str> {
++    let word = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
++    source.split(open).skip(1).filter_map(|rest| rest.split('"').next()).filter(|text| word(text)).collect()
++}
++
++/// every key of the objects in a description
++fn keys<'a>(kind: &'a Value, all: &mut BTreeSet<&'a str>) {
++    for (key, inner) in kind.as_object().into_iter().flatten() {
++        if key != "one_of" {
++            all.insert(key);
++            keys(inner, all);
++        }
++    }
++}
++
++#[test]
++fn the_code_reads_no_key_the_contract_has_not() {
++    let link = link();
++    let (online, game) = (code(&include_str!("online.rs").replace("\r\n", "\n")), code(&include_str!("link.rs").replace("\r\n", "\n")));
++    let mut ui = BTreeSet::new();
++    keys(&link["ui"], &mut ui);
++    // ui.json: `value["key"]`, and the menu's own `text(value, "key")`, `number(...)`, `state(ui, "part")`, `chosen(ui, "key")`
++    let mut read: BTreeSet<&str> = named(&online, "[\"").into_iter().chain(named(&game, "[\"")).collect();
++    for call in ["text(", "number(", "state(", "chosen("] {
++        for rest in online.split(call).skip(1) {
++            let head = rest.split([')', ';']).next().unwrap_or("");
++            read.extend(named(head, ", \""));
++        }
++    }
++    assert!(read.len() > 50 && read.contains("roster") && read.contains("values"), "the search for keys found {read:?}");
++    let strange: Vec<_> = read.iter().filter(|key| !ui.contains(*key) && **key != "private").collect();
++    assert!(strange.is_empty(), "read from ui.json, not in contract/link.json: {strange:?}");
++    // cmd.txt: its verbs, and the keys of its lines
++    let mut cmd = BTreeSet::new();
++    for verb in link["cmd"].as_object().unwrap().keys() {
++        assert!(game.contains(&format!("\"{verb}\"")), "the command {verb} is not in link.rs");
++        keys(&link["cmd"][verb], &mut cmd);
++    }
++    let asked = online.split("impl Asked").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("the after-match ask");
++    let taken: BTreeSet<&str> = [&game[..], asked].iter().flat_map(|source| named(source, "get(\"").into_iter().chain(named(source, "number(\"")).chain(named(source, "key == \""))).collect();
++    assert!(taken.len() > 20 && taken.contains("roster"), "the search for a line's keys found {taken:?}");
++    let strange: Vec<_> = taken.iter().filter(|key| !cmd.contains(*key)).collect();
++    assert!(strange.is_empty(), "read from cmd.txt, not in contract/link.json: {strange:?}");
++    // ask.txt: the first word of every line the game writes itself
++    for verb in named(&game, "ask(\"").iter().chain(&named(&online, "Act::Ask(\"")) {
++        assert!(link["ask"][*verb].is_object(), "the ask {verb} is not in contract/link.json");
++    }
++}
++
++/// the hold point's status line has the contract's words and keys
++#[test]
++fn the_status_lines_are_the_contract_s() {
++    let (link, game) = (link(), code(&include_str!("link.rs").replace("\r\n", "\n")));
++    for rest in game.split("self.say(").skip(1) {
++        let line = rest.trim_start_matches("&format!(").trim_start_matches('"').split(['"', ' ', '{']).next().unwrap_or("");
++        if !line.is_empty() && rest.trim_start_matches("&format!(").starts_with('"') {
++            assert!(link["status"][line].is_object(), "the status {line:?} is not in contract/link.json");
++        }
++    }
++    for key in ["at", "picked", "choice", "roster", "state", "mods", "cross"] {
++        assert!(link["status"]["ready"][key].is_object(), "ready's {key} is not in contract/link.json");
++        assert!(game.contains(&format!("{key}=")), "link.rs writes no {key}=");
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e24ca8d..77872fe 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -6,6 +6,8 @@ mod audio;
+ mod camera;
+ mod cards;
+ mod cli;
++#[cfg(test)]
++mod contract;
+ mod gamepad;
+ mod gui;
+ pub mod faces;
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 524cec6..02bfec4 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -1247,13 +1247,10 @@ impl GameLink {
+     /// a search from the online menu: the ask goes out, and the game goes to its character select, where the
+     /// player picks while the search runs (decision 18 of the OPFG repository)
+     pub fn queue(&mut self, system: &mut System, kind: &str, roster: Option<&str>) {
+-        match roster {
+-            Some(roster) => {
+-                self.set_roster(roster);
+-                self.ask(&format!("queue kind={kind} mode=battle roster={roster}"));
+-            }
+-            None => self.ask(&format!("queue kind={kind} mode=battle")),
++        if let Some(roster) = roster {
++            self.set_roster(roster);
+         }
++        self.ask(&queue_ask(kind, roster));
+         self.to_select(system);
+     }
+ 
+@@ -1277,7 +1274,7 @@ impl GameLink {
+         if let Some(roster) = self.ui().and_then(|ui| ui["lobby"]["roster"].as_str().map(str::to_owned)) {
+             self.set_roster(&roster);
+         }
+-        self.ask("lobby_act what=ready");
++        self.ask(READY_ASK);
+         self.to_select(system);
+         self.readied = Some(Instant::now());
+     }
+@@ -2059,6 +2056,14 @@ fn guest_costs(system: &System) -> [u8; 130] {
+ #[cfg(test)]
+ const GUEST: u16 = 200;
+ 
++/// Ready in a lobby's room, for `ask.txt`
++pub const READY_ASK: &str = "lobby_act what=ready";
++
++/// a search for `ask.txt`; its roster is named when the launcher offers rosters
++pub fn queue_ask(kind: &str, roster: Option<&str>) -> String {
++    format!("queue kind={kind} mode=battle{}", roster.map_or(String::new(), |roster| format!(" roster={roster}")))
++}
++
+ /// a line the launcher's file takes: plain ASCII, no line ends
+ fn plain(text: &str) -> String {
+     text.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' }).collect::<String>().trim().to_owned()
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 6391f3a..182d406 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -363,6 +363,12 @@ impl Menu {
+                         "full" => self.note("THAT LOBBY IS FULL"),
+                         "gone" => self.note("THAT LOBBY IS GONE"),
+                         "build" => self.note("THAT LOBBY PLAYS ANOTHER VERSION OF THE GAME"),
++                        "mods" => self.note("THAT LOBBY PLAYS WITH OTHER MODS"),
++                        "state" => self.note("THAT LOBBY'S GAME FILES ARE NOT YOURS"),
++                        "roster" => self.note("THAT LOBBY NEEDS DRAGON BALL'S FIGHTERS"),
++                        "update" => self.note("THAT LOBBY NEEDS A NEWER OPFG ONLINE"),
++                        // the launcher says why in the message that came w/ the answer
++                        _ if self.message.as_ref().is_some_and(|(_, left)| *left == MESSAGE) && ui.is_some_and(|ui| ui["message"]["kind"] == "error") => {}
+                         _ => self.note("THE LOBBY COULD NOT BE JOINED"),
+                     }
+                     self.sound = Some(Sound::Refused);
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,770 @@
+From 7b40099cca1889cf62aa6a656bc251270f73470c Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 15:59:09 -0500
+Subject: [PATCH 33/81] OPFG: one character select, the pick's clock, the
+ preparation behind a cover
+
+One select. The launcher's pick is on VS Battle's character select,
+which goes round a second time for the CPU's team. Its step 4 decides
+that from the byte "which team is being picked" of the select's object
+(*0x005269C8 + 0x25A). The app writes 1 there in the first frame of the
+closing that follows the Yes (step byte +0x248 = 6), so the game takes
+its own way to the stage select. Only while a launcher's game stands on
+the select of a hold and has no pick yet; the states' own making still
+walks through both selects.
+
+The pick's clock. `start ... pick=<secs>` (60 w/o the key, was 30). The
+seconds left are drawn in the select's line (PICK YOUR TEAM, PICK THE
+STAGE). When they run out: on the stage select the stage under the
+cursor; right after the Yes the stage select is waited for (6 s at
+most), so a confirmed team is never dropped; on the character select
+what stands in the slots is the team (five ids at +0x250, fighters
+below 523 first), and only with empty slots the first fighter alone.
+The side that is ready first shows `<NAME> IS PICKING` with the
+launcher's clock (`pick` in ui.json) or CONNECTING TO <NAME>; its
+connect timeout does not count while the launcher says the other still
+picks (20 s after they are known to have picked, 90 s when the launcher
+does not say).
+
+The preparation. While a script of the link runs the game (the boots
+that make the states, the walk into training) and while a game waits
+for another's states, the window shows a dark cover with one line
+(GETTING ONLINE PLAY READY, GETTING PRACTICE READY); the game's picture
+is not presented and the sound of those frames is thrown away.
+
+The kept states. OPFG_NETPLAY_DIR puts them outside the data folder.
+The key also has the game file's size and time; the kept save is summed
+(save-<key>.sum) and checked before the states are taken. The 3D slider
+is 0 for a launcher's game (it lies in memory the greeting hashes).
+
+The example online_picture draws the cover (cover=), the select's line
+with the clock (picking=<secs> [stage=1]) and the waiting side
+(connecting=<name>).
+---
+ crates/zakuro/examples/online_picture.rs |   8 +-
+ crates/zakuro/src/lib.rs                 |  68 +++++--
+ crates/zakuro/src/link.rs                | 232 +++++++++++++++++++++--
+ crates/zakuro/src/online.rs              |  73 +++++--
+ 4 files changed, 334 insertions(+), 47 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index f360956..6ca5d0b 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -1,7 +1,8 @@
+ //! OPFG: our online menu drawn over a picture of the game, by the app's own code (`online.rs`), w/o a window
+ //!
+ //!     online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>]
+-//!                    [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>]
++//!                    [client=alone|silent] [select=1] [picking=<seconds left> [stage=1]] [connecting=<name>]
++//!                    [cover=<line>] [font=<LayoutFont.bffnt>]
+ //!                    [after="<the ask line's keys>" [chosen=rematch|select|leave] [left=<seconds>]]
+ //!                    [game=<game.cxi>]
+ //!
+@@ -47,7 +48,9 @@ fn main() {
+         let title = zakuro_fs::Title::load(game).unwrap_or_else(|error| panic!("{game}: {error}"));
+         letters = Some(zakuro::font::Font::load(&title).unwrap_or_else(|| panic!("{game}: no {} in it", zakuro::font::FILE)));
+     }
+-    let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, named("picking") == Some("1"), &menu));
++    let picking = named("picking").map(|_| (number("picking") as u32, named("stage") == Some("1")));
++    let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, picking, named("connecting"), &menu));
++    let cover = named("cover");
+ 
+     let after = named("after").map(|line| {
+         let keys: Vec<(String, String)> = line.split_whitespace().filter_map(|piece| piece.split_once('=')).map(|(key, value)| (key.to_string(), value.to_string())).collect();
+@@ -77,6 +80,7 @@ fn main() {
+                 font.texture(ui.ctx());
+             }
+             match (&after, &select) {
++                _ if cover.is_some() => zakuro::online::paint_cover(&painter, screen, screen, cover.unwrap_or(""), (number("frame") / 20 % 4) as usize, letters.as_ref()),
+                 (Some((view, shown)), _) => zakuro::online::paint_after(&painter, screen, view, *shown, letters.as_ref()),
+                 (None, Some(select)) => zakuro::online::paint_select(&painter, screen, select, letters.as_ref()),
+                 (None, None) => zakuro::online::paint(&painter, screen, &view, 1.0, letters.as_ref()),
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 88b22b5..25c2b57 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -153,6 +153,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         online_last: online::Pad::default(),
+         letters: None,
+         letters_asked: false,
++        cover_frames: 0,
+         test_input: std::env::var("OPFG_TEST_INPUT").ok().map(|script| link::presses(&script)),
+         options,
+         active: settings.clone(),
+@@ -513,6 +514,8 @@ struct App {
+     /// OPFG: the game's own menu font for it, read from the game's files when the menu first comes up
+     letters: Option<font::Font>,
+     letters_asked: bool,
++    /// OPFG: frames the link's cover has been up, for its dots
++    cover_frames: u32,
+     /// OPFG: a test's buttons by the game's frame for a game started w/o the launcher (OPFG_TEST_INPUT, a script as
+     /// the harness reads ZAKURO_INPUT): what the play build does by itself can be tried in its window
+     test_input: Option<Vec<link::Press>>,
+@@ -853,7 +856,7 @@ impl App {
+         let mut game = Running::new(system, path.to_owned(), name);
+         game.replay = replay;
+         if let (Some(link), Some(dir)) = (&mut self.link, &self.data_dir) {
+-            link.attach(&mut game.system, dir, &std::env::current_exe().unwrap_or_default());
++            link.attach(&mut game.system, dir, &std::env::current_exe().unwrap_or_default(), path);
+         }
+         if let Some(record) = record {
+             match zakuro_core::replay::Recorder::create(&record, clock) {
+@@ -1078,8 +1081,8 @@ impl App {
+                 let on = game.system.set_interpolation(self.active.frame_interpolation);
+                 log::info!("frame interpolation {}", if on { "on" } else { "off" });
+             }
+-            // games read the 3D slider every frame
+-            let slider = self.active.slider_3d();
++            // games read the 3D slider every frame. OPFG: the launcher's game has none (`GameLink::configure`)
++            let slider = if self.link.is_some() { 0.0 } else { self.active.slider_3d() };
+             if game.system.config.slider_3d != slider {
+                 game.system.set_slider_3d(slider);
+             }
+@@ -1262,14 +1265,21 @@ impl App {
+             link.online(up);
+         }
+         self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
+-        // the menu's letters, once: the game's own where its font is in its files
+-        if (up || self.link.as_ref().is_some_and(|link| link.online_select() || link.after().is_some())) && !self.letters_asked {
+-            self.letters_asked = true;
+-            self.letters = self.game.as_ref().and_then(|game| font::Font::load(game.system.title.as_ref()?));
+-            match &self.letters {
+-                Some(font) => log::info!(target: "opfg::online", "the online menu's letters are the game's own: {} of {} characters", font::FILE, font.characters()),
+-                None => log::info!(target: "opfg::online", "the game has no {}: the online menu is in the window's letters", font::FILE),
+-            }
++        if up || self.link.as_ref().is_some_and(|link| link.online_select() || link.connecting().is_some() || link.after().is_some()) {
++            self.ask_letters();
++        }
++    }
++
++    /// OPFG: the letters of our screens, once: the game's own where its font is in its files
++    fn ask_letters(&mut self) {
++        if self.letters_asked || self.game.is_none() {
++            return;
++        }
++        self.letters_asked = true;
++        self.letters = self.game.as_ref().and_then(|game| font::Font::load(game.system.title.as_ref()?));
++        match &self.letters {
++            Some(font) => log::info!(target: "opfg::online", "the online menu's letters are the game's own: {} of {} characters", font::FILE, font.characters()),
++            None => log::info!(target: "opfg::online", "the game has no {}: the online menu is in the window's letters", font::FILE),
+         }
+     }
+ 
+@@ -1729,8 +1739,13 @@ impl App {
+ 
+     /// OPFG: the launcher's link once a frame: its command, and what the session came to
+     /// true while a script of the link runs the game (making its states, walking into training): those frames go as
+-    /// fast as they can, w/o the player's buttons and w/o sound, and the frame of this step is theirs
++    /// fast as they can, w/o the player's buttons and w/o sound, and the frame of this step is theirs. nothing of
++    /// them is seen either: `present` shows the link's cover in the game's place
+     fn link_step(&mut self) -> bool {
++        if self.link.as_ref().is_some_and(|link| link.covered().is_some()) {
++            self.ask_letters();
++            self.cover_frames = self.cover_frames.wrapping_add(1);
++        }
+         let Some(link) = &mut self.link else { return false };
+         let mut system = self.game.as_mut().map(|game| &mut game.system);
+         let mut scripted = false;
+@@ -1742,6 +1757,8 @@ impl App {
+                 system.take_audio();
+             }
+         }
++        // a game that waits for another one's states stands still till they are there
++        scripted |= link.waits();
+         link.tick(system);
+         if link.quit {
+             self.stop = true;
+@@ -2129,10 +2146,10 @@ impl App {
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (self.online_menu.view(ui, client), top, shown))
+         });
+         // OPFG: the search's line and the box of a match found, over the character select of a search
+-        let online_select = self.link.as_ref().filter(|link| link.online_select() && self.game.is_some()).zip(self.window.as_ref()).and_then(|(link, window)| {
++        let online_select = self.link.as_ref().filter(|link| (link.online_select() || link.connecting().is_some()) && self.game.is_some()).zip(self.window.as_ref()).and_then(|(link, window)| {
+             let size = window.inner_size();
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+-            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::Select::of(link.ui(), link.client(), link.picking(), &self.online_menu), top))
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::Select::of(link.ui(), link.client(), link.picking(), link.connecting(), &self.online_menu), top))
+         });
+         // OPFG: the after-match menu, over the top screen
+         let after = self.link.as_ref().filter(|_| self.game.is_some()).and_then(|link| link.after()).zip(self.window.as_ref()).and_then(|((asked, chosen, left), window)| {
+@@ -2141,6 +2158,16 @@ impl App {
+             let shown = (self.after_menu.frames() as f32 / online::COMES_IN as f32).min(1.0);
+             top.filter(|_| self.orientation == Orientation::North && self.after_menu.id() == asked.id).map(|top| (self.after_menu.view(&asked, chosen.as_deref(), left), top, shown))
+         });
++        // OPFG: the cover over a game that a script of the link prepares: one line, in the middle of the top screen
++        let cover = self.link.as_ref().filter(|_| self.game.is_some()).and_then(|link| link.covered()).zip(self.window.as_ref()).map(|(line, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            (line, top.filter(|_| self.orientation == Orientation::North), (self.cover_frames / 20 % 4) as usize)
++        });
++        let (hud, online, online_select, after) = match cover {
++            Some(_) => (None, None, None, None),
++            None => (hud, online, online_select, after),
++        };
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
+@@ -2215,6 +2242,16 @@ impl App {
+                         }
+                         online::paint_after(&painter, top, view, *shown, letters.as_ref());
+                     }
++                    if let Some((line, top, dots)) = &cover {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let whole = ui.ctx().viewport_rect();
++                        let top = top.as_ref().map_or(whole, |top| egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points)));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        online::paint_cover(&painter, whole, top, line, *dots, letters.as_ref());
++                    }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+@@ -2249,7 +2286,10 @@ impl App {
+         let blank = |screen: Screen| ((std::sync::Arc::new(Vec::new()), screen.width(), screen.height()), None);
+         // the right eye's picture only while the 3D shows
+         let stereo = self.active.stereo != settings::Stereo3d::Off;
++        // OPFG: a game the link's script prepares isn't shown: the cover is all there is
++        let covered = self.link.as_ref().is_some_and(|link| link.covered().is_some());
+         let (top, bottom, right) = match &mut self.game {
++            Some(_) if covered => (blank(Screen::Top), blank(Screen::Bottom), None),
+             Some(game) => (
+                 shown(&mut game.system, Screen::Top),
+                 shown(&mut game.system, Screen::Bottom),
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 2ee3b6e..edd0627 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -38,10 +38,29 @@ const START_AT: u64 = 3400;
+ /// from the main menu into a training fight
+ const PRACTICE: &str = "2050:@255x165,2120:A,2400:A,2520:START,2640:A,2940:DOWN,3000:A,3120:START,3240:A,3600:A,3780:A,4000:A";
+ const PRACTICE_AT: u64 = 4200;
+-/// a start nobody answers
++/// a start nobody answers, counted from when the other player is known to have picked (the launcher's `pick` in
++/// `ui.json`); w/o that knowledge the other may still be picking: the pick's time and the loading are waited out
+ const NO_ANSWER: Duration = Duration::from_secs(20);
++const NO_ANSWER_UNKNOWN: Duration = Duration::from_secs(90);
+ /// how long a start waits for the player's pick, w/o `pick=` in it
+-const PICK: u64 = 30;
++const PICK: u64 = 60;
++/// a team confirmed as the pick's time ran out: the game's way to its stage select is waited for, that long at most
++const CONFIRMED: Duration = Duration::from_secs(6);
++/// the game's pointer to the character select's screen object (docs\engine\MENUS.md and TEAMS.md of the OPFG
++/// repository, and the engine-map note of 2026-12-04 on the select's steps). in it: the step of its update (1 the
++/// picking, 5 "Go with these members?", 6 the closing after the Yes, which commits the team, 4 the decision what
++/// comes next), the pick as five s16 ids (0xFFFF none; below 523 a fighter, else an assist; fighters first), and
++/// the byte that says which team is being picked. VS Battle picks team 0, then goes round for team 1, the CPU's:
++/// w/ that byte 1 when step 4 comes, the game takes its own "both teams done" way to the stage select
++const CHARSEL: u32 = 0x0052_69C8;
++const CHARSEL_STEP: u32 = 0x248;
++const CHARSEL_PICK: u32 = 0x250;
++const CHARSEL_TEAM: u32 = 0x25A;
++const STEP_CLOSING: u8 = 6;
++const FIRST_ASSIST: u16 = 523;
++/// the first team of the game's fight setup: the words the library's pick carries beside the ids (what the select
++/// of versus never writes: a value per fighter at +0x1C, a value per assist at +0x38)
++const SETUP_TEAM: u32 = 0x0068_25E4;
+ /// the launcher's `ui.json` is read that often, and the launcher is silent when its `t` hasn't changed for that long
+ const UI_EVERY: Duration = Duration::from_millis(200);
+ const SILENT: Duration = Duration::from_secs(5);
+@@ -241,6 +260,12 @@ pub struct GameLink {
+     cursor: Option<u16>,
+     /// a start waits for the pick till then
+     pick_until: Option<Instant>,
++    /// the player said Yes to the team on the character select: the stage select comes by itself (no second select)
++    confirmed: Option<Instant>,
++    /// what stood in the select's slots when the pick's time ran out b4 the Yes: the team of the match
++    built: Option<Team>,
++    /// the other player's name of the start taken last, for the line of a wait
++    opponent: String,
+     /// a second game of a one PC test started while the first one makes the states: it waits for them
+     waiting: Option<Instant>,
+     /// the first boot is done and its save is the netplay save now: the next boot makes the states
+@@ -330,6 +355,9 @@ impl GameLink {
+             armed: false,
+             cursor: None,
+             pick_until: None,
++            confirmed: None,
++            built: None,
++            opponent: String::new(),
+             waiting: None,
+             second_boot: false,
+             keys: None,
+@@ -376,15 +404,22 @@ impl GameLink {
+         config.clock = Some(CLOCK);
+         config.username = "Player".into();
+         config.console_id = CONSOLE_ID;
++        // the 3D slider is in the console's shared page, so in every state and in the hash the two sides compare
++        // b4 a match: w/ the player's own setting two players w/ different ones could not meet, and states kept
++        // under one setting were stale under another (the rollback session's note of 2026-12-04)
++        config.slider_3d = 0.0;
+     }
+ 
+     /// the game is loaded and no frame ran: its save folder is the link's, and it goes to the hold point,
+     /// right away w/ the states of this build at hand. w/o them it makes them: a scripted first boot for the save,
+     /// then a boot on the netplay save made of it, to the stage select
+-    pub fn attach(&mut self, system: &mut System, data_dir: &Path, program: &Path) {
++    /// the states are kept from start to start (under <data>\netplay, or in OPFG_NETPLAY_DIR for a game whose data
++    /// folder is made anew every time): only the first start of a build makes them
++    pub fn attach(&mut self, system: &mut System, data_dir: &Path, program: &Path, game: &Path) {
+         let id = system.title.as_ref().map_or(0, |title| title.program_id());
+-        self.dir = data_dir.join("netplay").join(format!("{id:016X}"));
+-        self.key = key(system, data_dir, program, id);
++        let kept = std::env::var_os("OPFG_NETPLAY_DIR").filter(|dir| !dir.is_empty()).map_or_else(|| data_dir.join("netplay"), PathBuf::from);
++        self.dir = kept.join(format!("{id:016X}"));
++        self.key = key(system, data_dir, program, game, id);
+         let user = self.dir.join(if self.instance > 1 { format!("user-{}", self.instance) } else { "user".into() });
+         system.services.fs.user_dir = user.clone();
+         if self.second_boot {
+@@ -417,7 +452,7 @@ impl GameLink {
+             if name.contains(&self.key) {
+                 continue;
+             }
+-            if name.ends_with(".state") {
++            if name.ends_with(".state") || name.ends_with(".sum") {
+                 let _ = std::fs::remove_file(old.path());
+             } else if name.starts_with("save-") {
+                 let _ = std::fs::remove_dir_all(old.path());
+@@ -429,7 +464,21 @@ impl GameLink {
+ 
+     /// the states of this build and the save they were made on are all there
+     fn made(&self) -> bool {
+-        [self.state("hold"), self.state("online"), self.state("select"), self.state("start")].iter().all(|file| file.is_file()) && self.kept_save().is_dir()
++        if ![self.state("hold"), self.state("online"), self.state("select"), self.state("start")].iter().all(|file| file.is_file()) || !self.kept_save().is_dir() {
++            return false;
++        }
++        // the kept save is copied over the game's own at every start: it has to be what it was when it was kept
++        let sum = std::fs::read_to_string(self.kept_sum()).unwrap_or_default();
++        let same = sum.trim() == sum_dir(&self.kept_save());
++        if !same {
++            log::warn!(target: "opfg::link", "the kept netplay save in {} is not what was kept: the states are made again", self.kept_save().display());
++        }
++        same
++    }
++
++    /// what the kept save's files summed to when it was kept
++    fn kept_sum(&self) -> PathBuf {
++        self.dir.join(format!("save-{}.sum", self.key))
+     }
+ 
+     fn state(&self, name: &str) -> PathBuf {
+@@ -484,6 +533,23 @@ impl GameLink {
+         self.script.is_some()
+     }
+ 
++    /// the game is being prepared and nothing of that is the player's to see or hear (its states are made by a
++    /// script, it boots again for that, it waits for another game's states, a script walks it into training): the
++    /// one line the app shows in the picture's place
++    pub fn covered(&self) -> Option<&'static str> {
++        match &self.script {
++            Some(script) if script.then == Then::Practice => Some("GETTING PRACTICE READY"),
++            Some(_) => Some("GETTING ONLINE PLAY READY"),
++            None if self.waiting.is_some() || self.second_boot || self.reboot => Some("GETTING ONLINE PLAY READY"),
++            None => None,
++        }
++    }
++
++    /// the game waits for another game's states: it stands still till they are there
++    pub fn waits(&self) -> bool {
++        self.waiting.is_some()
++    }
++
+     /// one frame of the script
+     pub fn script_frame(&mut self, system: &mut System) {
+         let Some(script) = &self.script else { return };
+@@ -530,6 +596,7 @@ impl GameLink {
+                     if let Err(error) = copy_dir(&system.services.fs.user_dir, &part).and_then(|()| std::fs::rename(&part, &kept)) {
+                         log::error!(target: "opfg::link", "could not keep the save in {}, {error}", kept.display());
+                     }
++                    let _ = std::fs::write(self.kept_sum(), sum_dir(&kept));
+                     match self.load(system, "hold") {
+                         Ok(()) => self.ready(system, false),
+                         Err(error) => {
+@@ -599,6 +666,8 @@ impl GameLink {
+         self.again_after = None;
+         self.connecting = None;
+         self.pick_until = None;
++        self.confirmed = None;
++        self.built = None;
+         self.select = select;
+         self.picked = false;
+         self.staged = None;
+@@ -711,9 +780,63 @@ impl GameLink {
+         }
+     }
+ 
+-    /// a match is starting and waits for the player's pick there
+-    pub fn picking(&self) -> bool {
+-        self.at == At::Picking
++    /// a match is starting and waits for the player's pick there: the seconds left for it, and whether the team
++    /// is picked already (the player is on the stage select, or on the way there)
++    pub fn picking(&self) -> Option<(u32, bool)> {
++        let left = self.pick_until.filter(|_| self.at == At::Picking)?.saturating_duration_since(Instant::now());
++        Some((left.as_secs_f32().ceil() as u32, self.picked || self.confirmed.is_some()))
++    }
++
++    /// this player's side of a match is ready and the session waits for the other side's answer: the game stands
++    /// still on the start of the match, and the app says who is waited for. the other player's name
++    pub fn connecting(&self) -> Option<&str> {
++        (self.menus && self.at == At::Session && self.connecting.is_some()).then_some(self.opponent.as_str())
++    }
++
++    /// the launcher's `pick` in `ui.json` (docs\LAUNCHER.md 4.5 of the OPFG repository): whether the other player
++    /// is still picking, as far as the launcher says. None: it doesn't say (a launcher from b4 that object)
++    fn other_picks(&self) -> Option<bool> {
++        let pick = self.ui().map(|ui| &ui["pick"]).filter(|pick| pick.is_object())?;
++        Some(pick["state"].as_str() == Some("waiting") && pick["them_picked"].as_bool() != Some(true))
++    }
++
++    /// on VS Battle's character select: the Yes to "Go with these members?" is the whole pick. the game would go
++    /// round for the CPU's team now; w/ the select's team byte at 1 b4 its closing is over it goes on to the
++    /// stage select by its own code. the closing takes 120 frames and more, the byte is written in its first
++    fn one_select(&mut self, system: &mut System) {
++        let charsel = system.memory.peek32(CHARSEL);
++        if charsel == 0 || self.confirmed.is_some() {
++            return;
++        }
++        let mut byte = [0u8; 1];
++        system.memory.read_bytes(charsel + CHARSEL_STEP, &mut byte);
++        let step = byte[0];
++        system.memory.read_bytes(charsel + CHARSEL_TEAM, &mut byte);
++        if step == STEP_CLOSING && byte[0] == 0 {
++            system.memory.write_bytes(charsel + CHARSEL_TEAM, &[1]);
++            self.confirmed = Some(Instant::now());
++            log::info!(target: "opfg::link", "the team is confirmed: the stage select is next, no second select");
++        }
++    }
++
++    /// the team that stands in the character select's slots, when one does: the pick as the select keeps it while
++    /// it is being made, laid out as its commit would lay it into the fight setup
++    fn slots(system: &mut System) -> Option<Team> {
++        let charsel = system.memory.peek32(CHARSEL);
++        if charsel == 0 {
++            return None;
++        }
++        let mut bytes = [0u8; 10];
++        system.memory.read_bytes(charsel + CHARSEL_PICK, &mut bytes);
++        let ids: Vec<u16> = bytes.chunks_exact(2).map(|id| u16::from_le_bytes([id[0], id[1]])).collect();
++        let mut team = team_of(&ids)?;
++        for (index, colour) in team.colours.iter_mut().enumerate() {
++            *colour = system.memory.peek32(SETUP_TEAM + 0x1C + 4 * index as u32) as u8;
++        }
++        for (index, value) in team.assist_values.iter_mut().enumerate() {
++            *value = system.memory.peek32(SETUP_TEAM + 0x38 + 4 * index as u32) as u8;
++        }
++        Some(team)
+     }
+ 
+     /// the player's choice for the launcher, one line of `ask.txt` w/o its count. one ask at a time: it waits till
+@@ -1016,6 +1139,9 @@ impl GameLink {
+         match self.at {
+             At::Session => self.watch(system),
+             At::Ready | At::Picking if self.select => {
++                if !self.picked && !self.behind {
++                    self.one_select(system);
++                }
+                 // the player came to the stage select: the team is picked, the stage is next
+                 if !self.picked && self.pick(system).is_some() {
+                     self.picked = true;
+@@ -1035,12 +1161,21 @@ impl GameLink {
+                 let late = self.pick_until.is_some_and(|until| Instant::now() >= until);
+                 match self.at {
+                     At::Ready if self.staged.is_some() => self.say_ready(),
++                    // the time is up right after the Yes: the team is the player's, the stage select is on its way
++                    At::Picking if late && !self.picked && self.confirmed.is_some_and(|since| since.elapsed() < CONFIRMED) => {}
+                     At::Picking if self.staged.is_some() || late => {
+-                        if !self.picked {
+-                            log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone");
+-                        } else if self.staged.is_none() {
++                        if self.picked && self.staged.is_none() {
+                             // the team is picked and the time is up: the stage the cursor stands on
+                             self.staged = self.cursor;
++                            log::info!(target: "opfg::link", "the pick's time is up on the stage select: the stage under the cursor, {:?}", self.cursor);
++                        } else if !self.picked {
++                            // the time is up on the character select: what the player put into the slots is the
++                            // team, the stage the first. only w/ nothing there it is the first fighter alone
++                            self.built = if self.behind { None } else { Self::slots(system) };
++                            match &self.built {
++                                Some(team) => log::info!(target: "opfg::link", "the pick's time is up: the team in the slots, fighters {:?}, assists {:?}", team.fighters, team.assists),
++                                None => log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone"),
++                            }
+                         }
+                         self.begin(system);
+                     }
+@@ -1086,6 +1221,9 @@ impl GameLink {
+                 };
+                 self.keep = keep && !named && self.last.is_some();
+                 self.match_id = id;
++                // the other player's name, for the line of a wait
++                let me = get("side").map_or(1, |side| if side == "2" { 2 } else { 1 });
++                self.opponent = get(if me == 1 { "p2_name" } else { "p1_name" }).unwrap_or("").to_owned();
+                 self.start = keys.clone();
+                 if self.keep {
+                     log::info!(target: "opfg::link", "the last team again");
+@@ -1119,7 +1257,7 @@ impl GameLink {
+         // select since the hold point, else the first fighter alone
+         let named = get(if side == 0 { "p1" } else { "p2" }).filter(|team| *team != "-").and_then(Team::parse);
+         let kept = self.last.filter(|_| self.keep);
+-        let team = match (named, kept, self.pick(system)) {
++        let team = match (named, kept, self.pick(system).or(self.built.take())) {
+             (Some(team), ..) => team,
+             (None, Some((team, _)), _) => team,
+             (None, None, Some(team)) => team,
+@@ -1152,6 +1290,7 @@ impl GameLink {
+             })
+         })();
+         self.pick_until = None;
++        self.confirmed = None;
+         self.side = side;
+         self.last = Some((team, stage));
+         self.keep = false;
+@@ -1217,7 +1356,12 @@ impl GameLink {
+         }
+         match state {
+             SessionState::None => {}
+-            SessionState::Connecting if self.connecting.is_some_and(|since| since.elapsed() > NO_ANSWER) => {
++            // the other player may still be picking: that isn't a start nobody answers
++            SessionState::Connecting if self.other_picks() == Some(true) => {
++                self.connecting = Some(Instant::now());
++                self.say(&format!("starting match={id}"));
++            }
++            SessionState::Connecting if self.connecting.is_some_and(|since| since.elapsed() > if self.other_picks().is_some() { NO_ANSWER } else { NO_ANSWER_UNKNOWN }) => {
+                 system.session_end();
+                 self.connecting = None;
+                 self.say("error no connection");
+@@ -1249,6 +1393,21 @@ impl GameLink {
+     }
+ }
+ 
++/// a team of the character select's pick (five ids, 0xFFFF none): the fighters, then the assists, each in the
++/// pick's order, as the select's commit lays them into the fight setup. None w/o a fighter
++fn team_of(ids: &[u16]) -> Option<Team> {
++    let ids = || ids.iter().copied().filter(|&id| id != 0xFFFF && id != 0);
++    let mut team = Team::parse("500")?;
++    team.fighters = [0xFFFF; 3];
++    for (slot, id) in team.fighters.iter_mut().zip(ids().filter(|&id| id < FIRST_ASSIST)) {
++        *slot = id;
++    }
++    for (slot, id) in team.assists.iter_mut().zip(ids().filter(|&id| id >= FIRST_ASSIST)) {
++        *slot = id;
++    }
++    (team.fighters[0] != 0xFFFF).then_some(team)
++}
++
+ /// a line the launcher's file takes: plain ASCII, no line ends
+ fn plain(text: &str) -> String {
+     text.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' }).collect::<String>().trim().to_owned()
+@@ -1270,7 +1429,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+ 
+ /// what the kept states depend on, in 16 digits: the recompiled library's build, this program, and the mods laid over
+ /// the game (another language's files are another start of a match)
+-fn key(system: &System, data_dir: &Path, program: &Path, id: u64) -> String {
++fn key(system: &System, data_dir: &Path, program: &Path, game: &Path, id: u64) -> String {
+     let mut hash = 0xCBF2_9CE4_8422_2325u64;
+     let mut add = |bytes: &[u8]| {
+         for byte in bytes {
+@@ -1283,10 +1442,13 @@ fn key(system: &System, data_dir: &Path, program: &Path, id: u64) -> String {
+     if let Some(link) = system.game_link() {
+         add(&link.build);
+     }
+-    if let Ok(meta) = std::fs::metadata(program) {
+-        add(&meta.len().to_le_bytes());
+-        let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+-        add(&modified.map_or(0, |time| time.as_secs()).to_le_bytes());
++    // this program, and the game's own file (the build id is the code's, the file has the data too)
++    for file in [program, game] {
++        if let Ok(meta) = std::fs::metadata(file) {
++            add(&meta.len().to_le_bytes());
++            let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
++            add(&modified.map_or(0, |time| time.as_secs()).to_le_bytes());
++        }
+     }
+     let mods = zakuro_core::mods::dir(data_dir, id);
+     let mut files = Vec::new();
+@@ -1300,6 +1462,24 @@ fn key(system: &System, data_dir: &Path, program: &Path, id: u64) -> String {
+     format!("{hash:016x}")
+ }
+ 
++/// every file of a folder, its place in it and its bytes, in 16 digits
++fn sum_dir(dir: &Path) -> String {
++    let mut files = Vec::new();
++    list(dir, &mut files);
++    files.sort();
++    let mut hash = 0xCBF2_9CE4_8422_2325u64;
++    let mut add = |bytes: &[u8]| {
++        for byte in bytes {
++            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3);
++        }
++    };
++    for file in files {
++        add(file.strip_prefix(dir).unwrap_or(&file).to_string_lossy().as_bytes());
++        add(&std::fs::read(&file).unwrap_or_default());
++    }
++    format!("{hash:016x}")
++}
++
+ fn list(dir: &Path, files: &mut Vec<PathBuf>) {
+     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+         match entry.file_type() {
+@@ -1332,6 +1512,18 @@ mod tests {
+         assert_eq!(held(&script, 17).buttons, PadState::DOWN);
+     }
+ 
++    #[test]
++    fn the_slots_are_a_team() {
++        // Robin, Law and Teach, as the owner built them; a fighter and three assists; nothing
++        let team = team_of(&[507, 512, 520, 0xFFFF, 0xFFFF]).unwrap();
++        assert_eq!((team.fighters, team.assists), ([507, 512, 520], [0xFFFF; 4]));
++        let team = team_of(&[503, 530, 524, 541, 0xFFFF]).unwrap();
++        assert_eq!((team.fighters, team.assists), ([503, 0xFFFF, 0xFFFF], [530, 524, 541, 0xFFFF]));
++        assert_eq!(team.check(), Ok(()));
++        assert!(team_of(&[0xFFFF; 5]).is_none());
++        assert!(team_of(&[]).is_none());
++    }
++
+     #[test]
+     fn status_text_is_plain() {
+         assert_eq!(plain("the other side\nstarts from another state \u{e9}"), "the other side starts from another state");
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index ba150fb..45a0df9 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -492,6 +492,8 @@ pub struct View {
+ pub struct Select {
+     pub line: String,
+     pub dots: usize,
++    /// the time left for a pick, at the line's right end; w/ it there are no dots
++    pub clock: String,
+     /// the launcher's message, under the line
+     pub message: String,
+     /// the box: its head, then lines, the last one what the buttons do. empty: no box
+@@ -499,20 +501,39 @@ pub struct Select {
+ }
+ 
+ impl Select {
+-    /// `picking`: a match is starting and waits for this player's pick
+-    pub fn of(ui: Option<&Value>, client: Client, picking: bool, menu: &Menu) -> Select {
++    /// `picking`: a match is starting and waits for this player's pick: the seconds left for it, and whether the
++    /// team is picked (the stage is next). `connecting`: this player's side of the match is ready and the other
++    /// side's answer is waited for, the other player's name; the launcher's `pick` says whether they still pick
++    pub fn of(ui: Option<&Value>, client: Client, picking: Option<(u32, bool)>, connecting: Option<&str>, menu: &Menu) -> Select {
+         let dots = (menu.frame / 20 % 4) as usize;
+         let mut message = menu.message().unwrap_or("").to_owned();
++        let clock = |secs: i64| format!("{}:{:02}", secs.max(0) / 60, secs.max(0) % 60);
++        // the pick's clock is the game's own: it runs w/ or w/o the launcher
++        if let Some((left, team)) = picking {
++            let line = if team { "PICK THE STAGE" } else { "PICK YOUR TEAM" };
++            return Select { line: line.to_owned(), clock: clock(i64::from(left)), message, ..Select::default() };
++        }
+         let Some(ui) = ui.filter(|_| client == Client::Live) else {
+             return Select { line: "THE LAUNCHER IS NOT ANSWERING".to_owned(), ..Select::default() };
+         };
++        if let Some(name) = connecting {
++            let pick = &ui["pick"];
++            let named = text(pick, "opponent");
++            let name = if named.is_empty() { name.to_uppercase() } else { named };
++            let name = if name.is_empty() { "THE OTHER PLAYER".to_owned() } else { name };
++            return match pick["state"].as_str() {
++                Some("waiting") if pick["them_picked"].as_bool() != Some(true) => {
++                    Select { line: cut(&format!("{name} IS PICKING"), 32), clock: clock(number(pick, "secs")), message, ..Select::default() }
++                }
++                _ => Select { line: cut(&format!("CONNECTING TO {name}"), 32), dots, message, ..Select::default() },
++            };
++        }
+         let queue = &ui["queue"];
+         let kind = text(queue, "kind");
+         let secs = number(queue, "secs");
+         let opponent = text(queue, "opponent");
+         let mut found = Vec::new();
+         let line = match queue["state"].as_str().unwrap_or("idle") {
+-            _ if picking => "THE MATCH STARTS: PICK NOW".to_owned(),
+             "searching" => format!("SEARCHING {kind}   {}:{:02}", secs / 60, secs % 60),
+             "found" => {
+                 let rank = text(queue, "opponent_rank");
+@@ -533,8 +554,8 @@ impl Select {
+             }
+         };
+         // the dots are for a wait
+-        let dots = if picking || line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
+-        Select { line: cut(&line, 32), dots, message, found }
++        let dots = if line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
++        Select { line: cut(&line, 32), dots, clock: String::new(), message, found }
+     }
+ }
+ 
+@@ -982,8 +1003,15 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Opt
+ pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Option<&Font>) {
+     let canvas = Canvas::new(painter, top, 1.0, letters);
+     canvas.framed(190.0, 3.0, 208.0, 19.0, RED_DARK, 0.97);
+-    canvas.text_in(197.0, 12.5, Align2::LEFT_CENTER, &select.line, 10.5, GOLD, if select.dots > 0 { 164.0 } else { 196.0 });
+-    if select.dots > 0 {
++    let room = match (select.clock.is_empty(), select.dots > 0) {
++        (false, _) => 190.0 - canvas.width(&select.clock, 10.5),
++        (true, true) => 164.0,
++        (true, false) => 196.0,
++    };
++    canvas.text_in(197.0, 12.5, Align2::LEFT_CENTER, &select.line, 10.5, GOLD, room);
++    if !select.clock.is_empty() {
++        canvas.text(392.0, 12.5, Align2::RIGHT_CENTER, &select.clock, 10.5, WHITE);
++    } else if select.dots > 0 {
+         canvas.dots(366.0, 9.5, select.dots);
+     }
+     if !select.message.is_empty() {
+@@ -1003,6 +1031,16 @@ pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Opti
+     }
+ }
+ 
++/// draws the cover of a game that is being prepared (`GameLink::covered`): the whole window dark, and in the
++/// middle of the top screen a plate in the menu's look w/ the one line and the dots of a wait
++pub fn paint_cover(painter: &Painter, whole: Rect, top: Rect, line: &str, dots: usize, letters: Option<&Font>) {
++    painter.rect_filled(whole, 0.0, Color32::from_rgb(0x10, 0x02, 0x02));
++    let canvas = Canvas::new(painter, top, 1.0, letters);
++    canvas.framed(70.0, 100.0, 260.0, 40.0, RED_DARK, 1.0);
++    canvas.text_in(200.0, 115.0, Align2::CENTER_CENTER, line, 13.0, GOLD, 244.0);
++    canvas.dots(187.0, 127.0, dots);
++}
++
+ /// draws the after-match menu on the top screen: the game's own result screen stays behind it, dimmed. the kind
+ /// of series on a plate w/ the clock beside it, the score and what the next match is, the three rows, then what
+ /// the other player took. `shown` is 0 to 1 while it comes up
+@@ -1233,18 +1271,31 @@ mod tests {
+     #[test]
+     fn the_select_says_how_the_search_stands() {
+         let menu = Menu::at("top", 0, 20);
+-        let line = |queue: &str| Select::of(Some(&ui("signed_in", queue)), Client::Live, false, &menu);
++        let line = |queue: &str| Select::of(Some(&ui("signed_in", queue)), Client::Live, None, None, &menu);
+         assert_eq!(line("searching").line, "SEARCHING CASUAL   1:14");
+         assert!(line("searching").found.is_empty());
+         assert_eq!(line("found").found, ["MATCH FOUND", "ZORO", "PING 23 MS   9 S TO ACCEPT", "A  ACCEPT     B  DECLINE"]);
+         assert_eq!(line("accepted").line, "WAITING FOR ZORO");
+         assert_eq!(line("connecting").line, "CONNECTING TO ZORO");
+-        assert_eq!(Select::of(Some(&ui("signed_in", "starting")), Client::Live, true, &menu).line, "THE MATCH STARTS: PICK NOW");
++        // the pick's clock, w/ the launcher and w/o: the team first, then the stage
++        let pick = Select::of(Some(&ui("signed_in", "starting")), Client::Live, Some((42, false)), None, &menu);
++        assert_eq!((pick.line.as_str(), pick.clock.as_str(), pick.dots), ("PICK YOUR TEAM", "0:42", 0));
++        let pick = Select::of(None, Client::Silent, Some((60, true)), None, &menu);
++        assert_eq!((pick.line.as_str(), pick.clock.as_str()), ("PICK THE STAGE", "1:00"));
++        // this side is ready: who is waited for, w/ the launcher's clock while they pick
++        let mut waiting = ui("signed_in", "starting");
++        let wait = Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), &menu);
++        assert_eq!((wait.line.as_str(), wait.clock.as_str(), wait.dots), ("CONNECTING TO ZORO", "", 1));
++        waiting["pick"] = json!({"state": "waiting", "secs": 37, "opponent": "Zoro", "me_picked": true, "them_picked": false, "text": ""});
++        let wait = Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), &menu);
++        assert_eq!((wait.line.as_str(), wait.clock.as_str(), wait.dots), ("ZORO IS PICKING", "0:37", 0));
++        waiting["pick"]["them_picked"] = json!(true);
++        assert_eq!(Select::of(Some(&waiting), Client::Live, None, Some("Zoro"), &menu).line, "CONNECTING TO ZORO");
+         let mut series = ui("signed_in", "idle");
+         series["series"] = json!({"state": "choosing", "text": "You 1, Zoro 0. Rematch? (12 s)"});
+-        let between = Select::of(Some(&series), Client::Live, false, &menu);
++        let between = Select::of(Some(&series), Client::Live, None, None, &menu);
+         assert_eq!((between.line.as_str(), between.dots, between.message.as_str()), ("ONLINE", 0, "YOU 1, ZORO 0. REMATCH? (12 S)"));
+-        assert_eq!(Select::of(None, Client::Silent, false, &menu).line, "THE LAUNCHER IS NOT ANSWERING");
++        assert_eq!(Select::of(None, Client::Silent, None, None, &menu).line, "THE LAUNCHER IS NOT ANSWERING");
+     }
+ 
+     #[test]
+-- 
+2.55.0.windows.2
+

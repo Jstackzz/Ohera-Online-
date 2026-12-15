@@ -1,0 +1,957 @@
+From e73ee6bf6f64e12596c55fea52194a7b8136489b Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 23:43:15 -0500
+Subject: [PATCH 29/81] OPFG: the online menu's letters are the game's own,
+ read from its layout font
+
+font.rs reads data_n3ds/layout/LayoutFont.bffnt of the player's game when the menu
+first comes up (FFNT: one A4 sheet, CWDH, CMAP, KRNG) and the menu's lines are laid
+out as a text pane of the game places them; a line w/ a letter the font has not, and
+every line w/o the file, stays in the window's letters. words that come from the
+launcher are cut to what their box holds, by the width drawn. the example font_table
+prints the reader's numbers for a string, online_picture takes font=.
+
+Format and the reference reader: docs\formats\FONT.md and tools\formats\fontref.py of
+the OPFG repository (formats session).
+---
+ crates/zakuro/examples/font_table.rs     |  45 +++
+ crates/zakuro/examples/online_picture.rs |  47 ++-
+ crates/zakuro/src/font.rs                | 439 +++++++++++++++++++++++
+ crates/zakuro/src/lib.rs                 |  26 +-
+ crates/zakuro/src/online.rs              | 102 ++++--
+ 5 files changed, 617 insertions(+), 42 deletions(-)
+ create mode 100644 crates/zakuro/examples/font_table.rs
+ create mode 100644 crates/zakuro/src/font.rs
+
+diff --git a/crates/zakuro/examples/font_table.rs b/crates/zakuro/examples/font_table.rs
+new file mode 100644
+index 0000000..d0c0287
+--- /dev/null
++++ b/crates/zakuro/examples/font_table.rs
+@@ -0,0 +1,45 @@
++//! OPFG: the game's menu font as the app reads it (font.rs), for checking that reader against the reference one
++//! of the OPFG repository: the lines are those of `python -I tools\formats\fontref.py <font> "<text>"` there, but for ’:
++//! the menu draws that one closer, `adv` here is the file's own number
++//!
++//!     font_table <LayoutFont.bffnt> "<text>" [<size x> <character space>]
++
++fn main() {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    if args.len() < 2 {
++        eprintln!("font_table <LayoutFont.bffnt> \"<text>\" [<size x> <character space>]");
++        std::process::exit(2);
++    }
++    let data = std::fs::read(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0]));
++    let font = zakuro::font::Font::parse(&data).unwrap_or_else(|| panic!("{}: not the game's menu font", args[0]));
++    let number = |index: usize, or: f32| args.get(index).map_or(or, |value| value.parse().unwrap_or_else(|_| panic!("{value}: not a number")));
++    let scale = number(2, font.width as f32) / font.width as f32;
++    let space = number(3, 0.0);
++    println!("FINF height {} width {} line feed {}; TGLP cell {}x{} baseline {} sheet {}x{}, {} cols x {} rows; CMAP {} characters", font.height, font.width, font.line_feed, font.cell.0, font.cell.1, font.baseline, font.sheet.0, font.sheet.1, font.columns, font.rows, font.characters());
++    let letters: Vec<char> = args[1].chars().collect();
++    let (placed, width) = font.place(&args[1], scale, space);
++    println!("char  code   glyph  cell(c,r)  at(x,y)     left  width  adv  kern  pen     drawn   sum");
++    for (index, (letter, at)) in letters.iter().zip(&placed).enumerate() {
++        let (x, y) = font.at(at.glyph);
++        let (left, glyph_width, advance) = font.widths(at.glyph);
++        let kerning = letters.get(index + 1).map_or(0, |&next| font.kerning(*letter, next));
++        println!(
++            "{:<4}  {:04x}  {:5}  {:3},{:<3}   {:4},{:<4}  {:4}  {:5}  {:3}  {:4}  {:6.2}  {:6.2}  {}",
++            format!("'{letter}'"),
++            *letter as u32,
++            at.glyph,
++            x / (font.cell.0 + 1),
++            y / (font.cell.1 + 1),
++            x,
++            y,
++            left,
++            glyph_width,
++            advance,
++            kerning,
++            at.pen,
++            at.x,
++            font.sum(at.glyph)
++        );
++    }
++    println!("line width {width:.2}");
++}
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index d5f76ab..8385bc0 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -1,14 +1,15 @@
+ //! OPFG: our online menu drawn over a picture of the game, by the app's own code (`online.rs`), w/o a window
+ //!
+ //!     online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>]
+-//!                    [client=alone|silent] [select=1] [picking=1]
++//!                    [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>]
+ //!
+ //! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale): the
+ //! main menu for the menu itself, the character select w/ select=1 (what is drawn over that screen while a search
+ //! runs). ui= is the launcher's `ui.json`; w/o it, or w/ client=, the screen is the one for nobody at the other
+-//! end. egui runs here as in the window, its triangles are filled in software: what is written is the top screen
+-//! as the window shows it, but for the font's fallbacks (the window adds the system's fonts for Japanese, which
+-//! this text has none of)
++//! end. font= is the game's menu font out of the player's own game (romfs data_n3ds/layout): w/ it the letters
++//! are the game's, as in the window; w/o it the window's stand-ins. egui runs here as in the window, its
++//! triangles are filled in software: what is written is the top screen as the window shows it, but for the
++//! font's fallbacks (the window adds the system's fonts for Japanese, which this text has none of)
+ 
+ use egui::epaint::Primitive;
+ use zakuro::online::{Client, Menu, Select};
+@@ -16,7 +17,7 @@ use zakuro::online::{Client, Menu, Select};
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     if args.len() < 2 {
+-        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1]");
++        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>]");
+         std::process::exit(2);
+     }
+     let named = |name: &str| args[2..].iter().find_map(|piece| piece.strip_prefix(name)?.strip_prefix('='));
+@@ -34,6 +35,10 @@ fn main() {
+     // the launcher's message is taken as the app takes it
+     menu.tick(ui.as_ref());
+     let view = menu.view(ui.as_ref(), client);
++    let mut letters = named("font").map(|file| {
++        let data = std::fs::read(file).unwrap_or_else(|error| panic!("{file}: {error}"));
++        zakuro::font::Font::parse(&data).unwrap_or_else(|| panic!("{file}: not the game's menu font"))
++    });
+     let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, named("picking") == Some("1"), &menu));
+ 
+     let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
+@@ -43,7 +48,7 @@ fn main() {
+     // egui for one frame, a point of its being a pixel of the console's screen
+     let ctx = egui::Context::default();
+     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 240.0));
+-    let mut atlas: Option<(usize, usize, Vec<egui::Color32>)> = None;
++    let mut textures: std::collections::HashMap<egui::TextureId, (usize, usize, Vec<egui::Color32>)> = std::collections::HashMap::new();
+     let mut meshes = Vec::new();
+     // twice: the first frame makes the font's glyphs, the second one is drawn w/ all of them in the texture
+     for _ in 0..2 {
+@@ -51,32 +56,37 @@ fn main() {
+         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+         let mut output = ctx.run_ui(input, |ui| {
+             let painter = ui.ctx().layer_painter(egui::LayerId::background());
++            if let Some(font) = &mut letters {
++                font.texture(ui.ctx());
++            }
+             match &select {
+-                Some(select) => zakuro::online::paint_select(&painter, screen, select),
+-                None => zakuro::online::paint(&painter, screen, &view, 1.0),
++                Some(select) => zakuro::online::paint_select(&painter, screen, select, letters.as_ref()),
++                None => zakuro::online::paint(&painter, screen, &view, 1.0, letters.as_ref()),
+             }
+         });
+-        for (_, deltas) in std::mem::take(&mut output.textures_delta.set) {
++        for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
+             for delta in deltas {
+                 let egui::ImageData::Color(image) = &delta.image;
+-                match (delta.pos, &mut atlas) {
++                match (delta.pos, textures.get_mut(&id)) {
+                     (Some([x, y]), Some((width, _, pixels))) => {
+                         for row in 0..image.height() {
+                             let to = (y + row) * *width + x;
+                             pixels[to..to + image.width()].copy_from_slice(&image.pixels[row * image.width()..(row + 1) * image.width()]);
+                         }
+                     }
+-                    _ => atlas = Some((image.width(), image.height(), image.pixels.clone())),
++                    _ => drop(textures.insert(id, (image.width(), image.height(), image.pixels.clone()))),
+                 }
+             }
+         }
+         meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+     }
+-    let (width, height, texels) = atlas.expect("egui's font texture");
+-    let texel = |u: f32, v: f32| {
+-        let x = ((u * width as f32) as usize).min(width - 1);
+-        let y = ((v * height as f32) as usize).min(height - 1);
+-        texels[y * width + x].to_array()
++    // a texture's colour between its four pixels around, as the window's GPU takes it
++    let texel = |(width, height, texels): &(usize, usize, Vec<egui::Color32>), u: f32, v: f32| {
++        let (x, y) = (u * *width as f32 - 0.5, v * *height as f32 - 0.5);
++        let (x0, y0) = (x.floor(), y.floor());
++        let at = |x: f32, y: f32| texels[(y.clamp(0.0, *height as f32 - 1.0) as usize) * width + x.clamp(0.0, *width as f32 - 1.0) as usize].to_array();
++        let corners = [(at(x0, y0), (1.0 - (x - x0)) * (1.0 - (y - y0))), (at(x0 + 1.0, y0), (x - x0) * (1.0 - (y - y0))), (at(x0, y0 + 1.0), (1.0 - (x - x0)) * (y - y0)), (at(x0 + 1.0, y0 + 1.0), (x - x0) * (y - y0))];
++        [0, 1, 2, 3].map(|channel| corners.iter().map(|(color, weight)| color[channel] as f32 * weight).sum::<f32>())
+     };
+ 
+     // every triangle, back to front: the texture's colour times the vertices', premultiplied, over the picture
+@@ -84,6 +94,7 @@ fn main() {
+     for clipped in meshes {
+         let Primitive::Mesh(mesh) = clipped.primitive else { continue };
+         let clip = clipped.clip_rect;
++        let texture = textures.get(&mesh.texture_id).expect("a texture the frame has made");
+         for triangle in mesh.indices.chunks_exact(3) {
+             let v = [0, 1, 2].map(|i| mesh.vertices[triangle[i] as usize]);
+             let p = v.map(|vertex| [vertex.pos.x * scale, vertex.pos.y * scale]);
+@@ -103,8 +114,8 @@ fn main() {
+                         continue;
+                     }
+                     let mix = |of: [f32; 3]| of[0] * w[0] + of[1] * w[1] + of[2] * w[2];
+-                    let tex = texel(mix(v.map(|vertex| vertex.uv.x)), mix(v.map(|vertex| vertex.uv.y)));
+-                    let color = [0, 1, 2, 3].map(|channel| mix(v.map(|vertex| vertex.color.to_array()[channel] as f32)) * tex[channel] as f32 / 255.0);
++                    let tex = texel(texture, mix(v.map(|vertex| vertex.uv.x)), mix(v.map(|vertex| vertex.uv.y)));
++                    let color = [0, 1, 2, 3].map(|channel| mix(v.map(|vertex| vertex.color.to_array()[channel] as f32)) * tex[channel] / 255.0);
+                     let pixel = top.get_pixel_mut(x, y);
+                     for channel in 0..3 {
+                         pixel.0[channel] = (color[channel] + pixel.0[channel] as f32 * (1.0 - color[3] / 255.0)).round().min(255.0) as u8;
+diff --git a/crates/zakuro/src/font.rs b/crates/zakuro/src/font.rs
+new file mode 100644
+index 0000000..38650c4
+--- /dev/null
++++ b/crates/zakuro/src/font.rs
+@@ -0,0 +1,439 @@
++//! OPFG: the letters of our online menu (online.rs) are the game's own, read from the player's game when the
++//! menu first comes up: none of the font is in this program. the file is the font of the game's layouts (the
++//! INFO line, the lists' names), a little-endian FFNT w/ one sheet of coverage only. docs\formats\FONT.md in the
++//! OPFG repository has the format and how it was checked, tools\formats\fontref.py there is the reader this one
++//! is checked against (examples\font_table.rs prints the same table)
++
++use std::collections::HashMap;
++
++/// the font of the menus' text in the game's RomFS (One Piece: Great Pirate Colosseum; the update has none)
++pub const FILE: &str = "data_n3ds/layout/LayoutFont.bffnt";
++
++/// the only kind of sheet the file has: 4 bits a pixel, how solid
++const A4: u16 = 11;
++
++/// a glyph's left edge from the pen, its width in the cell, and how far the pen moves, in the font's pixels
++pub type Widths = (i8, u8, i8);
++
++/// one letter of a line laid out: where its left edge is from the line's start, how wide, and its part of the
++/// sheet (left, top, right, bottom, each 0 to 1)
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Placed {
++    pub glyph: u16,
++    pub pen: f32,
++    pub x: f32,
++    pub width: f32,
++    pub uv: [f32; 4],
++}
++
++pub struct Font {
++    /// the size a text pane's size is measured against: at 16 x 19 the letters are as in the sheet
++    pub width: u8,
++    pub height: u8,
++    pub line_feed: u16,
++    /// rows from a cell's top to the line the letters stand on
++    pub baseline: u16,
++    pub cell: (usize, usize),
++    pub columns: usize,
++    pub rows: usize,
++    pub sheet: (usize, usize),
++    /// the first sheet, a byte a pixel, the top row first
++    coverage: Vec<u8>,
++    glyphs: HashMap<u16, u16>,
++    widths: HashMap<u16, Widths>,
++    default: Widths,
++    /// the glyph of a character the font has not
++    other: u16,
++    kerning: HashMap<(u16, u16), i16>,
++    /// the middle of a capital letter, in rows from the cell's top
++    middle: f32,
++    texture: Option<egui::TextureHandle>,
++}
++
++fn u16_at(data: &[u8], at: usize) -> Option<u16> {
++    Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
++}
++
++fn u32_at(data: &[u8], at: usize) -> Option<usize> {
++    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize)
++}
++
++impl Font {
++    /// None for what is not such a file
++    pub fn parse(data: &[u8]) -> Option<Font> {
++        if data.get(..6)? != b"FFNT\xff\xfe" {
++            return None;
++        }
++        let mut font = Font {
++            width: 0,
++            height: 0,
++            line_feed: 0,
++            baseline: 0,
++            cell: (0, 0),
++            columns: 0,
++            rows: 0,
++            sheet: (0, 0),
++            coverage: Vec::new(),
++            glyphs: HashMap::new(),
++            widths: HashMap::new(),
++            default: (0, 0, 0),
++            other: 0,
++            kerning: HashMap::new(),
++            middle: 0.0,
++            texture: None,
++        };
++        let mut at = u16_at(data, 6)? as usize;
++        for _ in 0..u16_at(data, 0x10)? {
++            let size = u32_at(data, at + 4)?;
++            let section = data.get(at..at.checked_add(size)?)?;
++            match &section[..4] {
++                b"FINF" => {
++                    let fields = section.get(8..18)?;
++                    (font.height, font.width) = (fields[1], fields[2]);
++                    font.line_feed = u16::from_le_bytes([fields[4], fields[5]]);
++                    font.other = u16::from_le_bytes([fields[6], fields[7]]);
++                    font.default = (fields[8] as i8, fields[9], *section.get(18)? as i8);
++                }
++                b"TGLP" => {
++                    font.cell = (*section.get(8)? as usize, *section.get(9)? as usize);
++                    font.baseline = u16_at(section, 16)?;
++                    if u16_at(section, 18)? != A4 {
++                        return None;
++                    }
++                    (font.columns, font.rows) = (u16_at(section, 20)? as usize, u16_at(section, 22)? as usize);
++                    font.sheet = (u16_at(section, 24)? as usize, u16_at(section, 26)? as usize);
++                    font.coverage = sheet(data.get(u32_at(section, 28)?..)?, font.sheet.0, font.sheet.1)?;
++                }
++                b"CWDH" => {
++                    let (first, last) = (u16_at(section, 8)?, u16_at(section, 10)?);
++                    for glyph in first..=last {
++                        let widths = section.get(0x10 + 3 * (glyph - first) as usize..)?.get(..3)?;
++                        font.widths.insert(glyph, (widths[0] as i8, widths[1], widths[2] as i8));
++                    }
++                }
++                b"CMAP" => {
++                    let (first, last, method) = (u16_at(section, 8)?, u16_at(section, 10)?, u16_at(section, 12)?);
++                    match method {
++                        // one run: the glyphs follow each other as the characters do
++                        0 => {
++                            let glyph = u16_at(section, 0x14)?;
++                            font.glyphs.extend((first..=last).map(|code| (code, glyph + (code - first))));
++                        }
++                        // a glyph a character, FFFF for none
++                        1 => {
++                            for code in first..=last {
++                                match u16_at(section, 0x14 + 2 * (code - first) as usize)? {
++                                    0xFFFF => {}
++                                    glyph => drop(font.glyphs.insert(code, glyph)),
++                                }
++                            }
++                        }
++                        // pairs of character and glyph
++                        2 => {
++                            for pair in 0..u16_at(section, 0x14)? as usize {
++                                font.glyphs.insert(u16_at(section, 0x16 + 4 * pair)?, u16_at(section, 0x18 + 4 * pair)?);
++                            }
++                        }
++                        _ => {}
++                    }
++                }
++                b"KRNG" => {
++                    // offsets count 16 bits each from the section's data
++                    let table = section.get(8..)?;
++                    for first in 0..u16_at(table, 0)? as usize {
++                        let (first, seconds) = (u16_at(table, 2 + 4 * first)?, u16_at(table, 4 + 4 * first)? as usize * 2);
++                        for second in 0..u16_at(table, seconds)? as usize {
++                            let value = u16_at(table, seconds + 4 + 4 * second)? as i16;
++                            font.kerning.insert((first, u16_at(table, seconds + 2 + 4 * second)?), value);
++                        }
++                    }
++                }
++                _ => {}
++            }
++            at += size;
++        }
++        if font.coverage.is_empty() || font.width == 0 || font.height == 0 || font.columns == 0 || font.rows == 0 {
++            return None;
++        }
++        // a capital's middle: between the first row of an H that has ink and the line it stands on
++        let rows = font.rows_of(font.glyph('H'));
++        let top = rows.iter().position(|&ink| ink).unwrap_or(0);
++        font.middle = (top as f32 + font.baseline as f32) / 2.0;
++        Some(font)
++    }
++
++    /// the font out of the player's game, None where the game has none
++    pub fn load(title: &zakuro_fs::Title) -> Option<Font> {
++        let entry = title.romfs.as_ref()?.lookup(FILE).ok()?;
++        Font::parse(title.read_romfs(&entry, 0, entry.data_size as usize)?)
++    }
++
++    pub fn characters(&self) -> usize {
++        self.glyphs.len()
++    }
++
++    /// every letter of the line is one of the font's (what is not is drawn w/ the window's own letters)
++    pub fn has(&self, line: &str) -> bool {
++        line.chars().all(|letter| u16::try_from(letter as u32).is_ok_and(|code| self.glyphs.contains_key(&code)))
++    }
++
++    pub fn glyph(&self, letter: char) -> u16 {
++        u16::try_from(letter as u32).ok().and_then(|code| self.glyphs.get(&code)).copied().unwrap_or(self.other)
++    }
++
++    pub fn widths(&self, glyph: u16) -> Widths {
++        self.widths.get(&glyph).copied().unwrap_or(self.default)
++    }
++
++    /// where the glyph's cell is in the sheet: the cells lie a pixel apart, from the sheet's corner
++    pub fn at(&self, glyph: u16) -> (usize, usize) {
++        let glyph = glyph as usize % (self.columns * self.rows);
++        (glyph % self.columns * (self.cell.0 + 1), glyph / self.columns * (self.cell.1 + 1))
++    }
++
++    fn pixel(&self, x: usize, y: usize) -> u8 {
++        self.coverage.get(y * self.sheet.0 + x).copied().unwrap_or(0)
++    }
++
++    /// the sum of how solid the glyph's pixels are, for checking this reader against the other
++    pub fn sum(&self, glyph: u16) -> u32 {
++        let (left, top) = self.at(glyph);
++        let (_, width, _) = self.widths(glyph);
++        (0..self.cell.1).flat_map(|y| (0..width as usize).map(move |x| (x, y))).map(|(x, y)| self.pixel(left + x, top + y) as u32).sum()
++    }
++
++    /// which rows of the glyph's cell have ink
++    fn rows_of(&self, glyph: u16) -> Vec<bool> {
++        let (left, top) = self.at(glyph);
++        let (_, width, _) = self.widths(glyph);
++        (0..self.cell.1).map(|y| (0..width as usize).any(|x| self.pixel(left + x, top + y) >= 0x80)).collect()
++    }
++
++    pub fn kerning(&self, first: char, second: char) -> i16 {
++        match (u16::try_from(first as u32), u16::try_from(second as u32)) {
++            (Ok(first), Ok(second)) => self.kerning.get(&(first, second)).copied().unwrap_or(0),
++            _ => 0,
++        }
++    }
++
++    /// how far the pen moves after a letter. the game's ’ moves it as far as a Japanese letter does, which tears
++    /// a word apart: ours moves it as a comma does
++    fn advance(&self, letter: char, glyph: u16) -> i8 {
++        match letter {
++            '’' => self.widths(self.glyph(',')).2,
++            _ => self.widths(glyph).2,
++        }
++    }
++
++    /// a line as a text pane of the game's layouts places it, `scale` being the pane's size over the font's own
++    /// (1 at 16 x 19) and `space` what the pane adds between two letters: each letter is drawn at the pen plus
++    /// its left edge, and moves the pen by its advance and the pair's kerning. the letters and the line's width
++    pub fn place(&self, line: &str, scale: f32, space: f32) -> (Vec<Placed>, f32) {
++        let letters: Vec<char> = line.chars().collect();
++        let mut placed = Vec::with_capacity(letters.len());
++        let mut pen = 0.0;
++        for (index, &letter) in letters.iter().enumerate() {
++            let glyph = self.glyph(letter);
++            let (left, width, _) = self.widths(glyph);
++            let (x, y) = self.at(glyph);
++            let uv = [
++                x as f32 / self.sheet.0 as f32,
++                y as f32 / self.sheet.1 as f32,
++                (x + width as usize) as f32 / self.sheet.0 as f32,
++                (y + self.cell.1) as f32 / self.sheet.1 as f32,
++            ];
++            placed.push(Placed { glyph, pen, x: pen + left as f32 * scale, width: width as f32 * scale, uv });
++            let kerning = letters.get(index + 1).map_or(0, |&next| self.kerning(letter, next));
++            pen += (self.advance(letter, glyph) as f32 + kerning as f32) * scale + space;
++        }
++        (placed, if letters.is_empty() { 0.0 } else { pen - space })
++    }
++
++    /// how far under a line's top the middle of its capitals is
++    pub fn middle(&self, scale: f32) -> f32 {
++        self.middle * scale
++    }
++
++    /// the sheet as the window's painter takes it: white, as solid as the letters are
++    pub fn texture(&mut self, ctx: &egui::Context) -> egui::TextureId {
++        if let Some(texture) = &self.texture {
++            return texture.id();
++        }
++        let pixels = self.coverage.iter().map(|&solid| egui::Color32::from_white_alpha(solid)).collect();
++        let image = egui::ColorImage::new([self.sheet.0, self.sheet.1], pixels);
++        let texture = ctx.load_texture("opfg menu font", image, egui::TextureOptions::LINEAR);
++        let id = texture.id();
++        self.texture = Some(texture);
++        id
++    }
++
++    /// the texture once `texture` made it
++    pub fn made(&self) -> Option<egui::TextureId> {
++        self.texture.as_ref().map(|texture| texture.id())
++    }
++}
++
++/// a sheet's pixels in rows: they are stored in tiles of 8 x 8 from the left to the right and the top to the
++/// bottom, a tile's 64 in the order of a Z (x is bits 0, 2 and 4 of the index, y bits 1, 3 and 5), two pixels a
++/// byte, the low half first; a half's 0 to 15 is 0 to 255
++fn sheet(data: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
++    if width == 0 || height == 0 || width % 8 != 0 || height % 8 != 0 {
++        return None;
++    }
++    let data = data.get(..width * height / 2)?;
++    let mut pixels = vec![0; width * height];
++    let mut index = 0;
++    for tile_y in (0..height).step_by(8) {
++        for tile_x in (0..width).step_by(8) {
++            for i in 0..64 {
++                let x = (i & 1) | (i >> 1 & 2) | (i >> 2 & 4);
++                let y = (i >> 1 & 1) | (i >> 2 & 2) | (i >> 3 & 4);
++                let byte = data[index / 2];
++                pixels[(tile_y + y) * width + tile_x + x] = (if index & 1 == 1 { byte >> 4 } else { byte & 15 }) * 17;
++                index += 1;
++            }
++        }
++    }
++    Some(pixels)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn section(magic: &[u8; 4], body: &[u8]) -> Vec<u8> {
++        let mut section = magic.to_vec();
++        section.extend((body.len() as u32 + 8).to_le_bytes());
++        section.extend(body);
++        section
++    }
++
++    fn words(words: &[u16]) -> Vec<u8> {
++        words.iter().flat_map(|word| word.to_le_bytes()).collect()
++    }
++
++    /// a made-up font of the file's shape: cells of 3 x 4 in a sheet of 16 x 8 (4 columns, 1 row; the cells lie
++    /// 4 x 5 apart), the glyphs 0 to 3 for a space, H, A and V. H is solid in its rows 1 to 3, A has one pixel of
++    /// 5 at its corner, V one of 15 a column on
++    fn made_up() -> Vec<u8> {
++        let mut pixels = [0u8; 16 * 8];
++        for y in 1..4 {
++            for x in 0..3 {
++                pixels[y * 16 + 4 + x] = 15;
++            }
++        }
++        pixels[8] = 5;
++        pixels[13] = 15;
++        // into tiles, the order of a Z, the low half first
++        let mut stored = vec![0u8; 16 * 8 / 2];
++        let mut index = 0;
++        for tile_x in [0, 8] {
++            for i in 0..64 {
++                let x = (i & 1) | (i >> 1 & 2) | (i >> 2 & 4);
++                let y = (i >> 1 & 1) | (i >> 2 & 2) | (i >> 3 & 4);
++                stored[index / 2] |= pixels[y * 16 + tile_x + x] << (index % 2 * 4);
++                index += 1;
++            }
++        }
++
++        let mut finf = vec![1, 4, 3, 3];
++        finf.extend(words(&[5, 0]));
++        // the default widths, the encoding, then three pointers nobody follows
++        finf.extend([0, 3, 3, 1]);
++        finf.extend([0; 12]);
++        let mut tglp = vec![3, 4, 1, 3];
++        tglp.extend((stored.len() as u32).to_le_bytes());
++        tglp.extend(words(&[3, A4, 4, 1, 16, 8]));
++        // where the sheet is, filled in below
++        tglp.extend([0; 4]);
++        let mut cwdh = words(&[1, 3]);
++        cwdh.extend([0; 4]);
++        cwdh.extend([0u8, 3, 4, 0xFF, 3, 3, 0, 2, 3]);
++        cwdh.push(0);
++        let mut direct = words(&[0x20, 0x20, 0, 0]);
++        direct.extend([0; 4]);
++        direct.extend(words(&[0, 0]));
++        let mut table = words(&[0x41, 0x43, 1, 0]);
++        table.extend([0; 4]);
++        table.extend(words(&[2, 0xFFFF, 0xFFFF, 0]));
++        let mut scan = words(&[0, 0xFFFF, 2, 0]);
++        scan.extend([0; 4]);
++        scan.extend(words(&[2, 0x48, 1, 0x56, 3]));
++        // one first letter, A, w/ one second, V, a pixel closer
++        let krng = words(&[1, 0x41, 3, 1, 0x56, 0xFFFF]);
++
++        let mut sections = [section(b"FINF", &finf), section(b"TGLP", &tglp), section(b"CWDH", &cwdh)].concat();
++        sections.extend([section(b"CMAP", &direct), section(b"CMAP", &table), section(b"CMAP", &scan), section(b"KRNG", &krng)].concat());
++        // the sheet's place is counted from the file's start: it is put behind the sections
++        let data_at = (0x14 + sections.len() as u32).to_le_bytes();
++        let tglp_at = 8 + finf.len();
++        sections[tglp_at + 28..tglp_at + 32].copy_from_slice(&data_at);
++        let mut file = b"FFNT\xff\xfe".to_vec();
++        file.extend(words(&[0x14, 0, 0x0400]));
++        file.extend((0x14 + sections.len() as u32 + stored.len() as u32).to_le_bytes());
++        file.extend(words(&[7, 0]));
++        file.extend(sections);
++        file.extend(stored);
++        file
++    }
++
++    #[test]
++    fn the_file_s_numbers_are_read() {
++        let font = Font::parse(&made_up()).unwrap();
++        assert_eq!((font.width, font.height, font.line_feed, font.baseline), (3, 4, 5, 3));
++        assert_eq!((font.cell, font.columns, font.rows, font.sheet), ((3, 4), 4, 1, (16, 8)));
++        assert_eq!(font.characters(), 4);
++        // each of the three ways a character finds its glyph
++        assert_eq!([' ', 'H', 'A', 'V'].map(|letter| font.glyph(letter)), [0, 1, 2, 3]);
++        assert_eq!(font.glyph('B'), 0, "the table has none for it: the font's glyph for the unknown");
++        assert_eq!(font.glyph('é'), 0);
++        assert_eq!(font.glyph('🏴'), 0, "past what 16 bits hold");
++        assert!(font.has("HAV A") && !font.has("HAVE") && !font.has("é"));
++        assert_eq!([0, 1, 2, 3].map(|glyph| font.widths(glyph)), [(0, 3, 3), (0, 3, 4), (-1, 3, 3), (0, 2, 3)]);
++        assert_eq!((font.kerning('A', 'V'), font.kerning('V', 'A')), (-1, 0));
++    }
++
++    #[test]
++    fn the_sheet_s_pixels_come_out_where_they_are() {
++        let font = Font::parse(&made_up()).unwrap();
++        assert_eq!([0, 1, 2, 3].map(|glyph| font.at(glyph)), [(0, 0), (4, 0), (8, 0), (12, 0)]);
++        // H: 9 pixels of 255; A: one of 5 * 17; V: one of 255 in the second of its two columns
++        assert_eq!([0, 1, 2, 3].map(|glyph| font.sum(glyph)), [0, 9 * 255, 85, 255]);
++        assert_eq!(font.rows_of(1), [false, true, true, true]);
++        // an H's ink starts at row 1 and it stands on row 3
++        assert_eq!(font.middle(1.0), 2.0);
++        assert_eq!(font.middle(0.5), 1.0);
++    }
++
++    #[test]
++    fn a_line_is_placed_as_a_pane_places_it() {
++        let font = Font::parse(&made_up()).unwrap();
++        let (placed, width) = font.place("HAV", 1.0, 0.0);
++        // H at 0 moves the pen by 4; A is drawn a pixel left of the pen and moves it by 3 less 1 of kerning
++        assert_eq!(placed.iter().map(|letter| (letter.pen, letter.x, letter.width)).collect::<Vec<_>>(), [(0.0, 0.0, 3.0), (4.0, 3.0, 3.0), (6.0, 6.0, 2.0)]);
++        assert_eq!(width, 9.0);
++        assert_eq!(placed[1].uv, [0.5, 0.0, 11.0 / 16.0, 0.5]);
++        // at twice the size w/ a pixel taken between the letters
++        let (placed, width) = font.place("HAV", 2.0, -1.0);
++        assert_eq!(placed.iter().map(|letter| (letter.pen, letter.x, letter.width)).collect::<Vec<_>>(), [(0.0, 0.0, 6.0), (7.0, 5.0, 6.0), (10.0, 10.0, 4.0)]);
++        assert_eq!(width, 16.0);
++        assert_eq!(font.place("", 1.0, -1.0), (Vec::new(), 0.0));
++    }
++
++    #[test]
++    fn what_is_no_such_font_is_none() {
++        let good = made_up();
++        assert!(Font::parse(&[]).is_none());
++        assert!(Font::parse(&good[..good.len() - 1]).is_none(), "the sheet cut short");
++        let mut other = good.clone();
++        other[0] = b'C';
++        assert!(Font::parse(&other).is_none(), "another kind");
++        let mut big = good.clone();
++        big[4..6].copy_from_slice(&[0xFE, 0xFF]);
++        assert!(Font::parse(&big).is_none(), "the other byte order");
++        let mut format = good;
++        let at = format.windows(4).position(|window| window == b"TGLP").unwrap() + 18;
++        format[at] = 8;
++        assert!(Font::parse(&format).is_none(), "a sheet of another kind");
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 6a79e21..27f91cf 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -8,6 +8,7 @@ mod cli;
+ mod gamepad;
+ mod gui;
+ pub mod faces;
++pub mod font;
+ pub mod hud;
+ pub mod online;
+ mod input;
+@@ -135,6 +136,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         online_held: false,
+         online_menu: online::Menu::default(),
+         online_last: online::Pad::default(),
++        letters: None,
++        letters_asked: false,
+         test_input: std::env::var("OPFG_TEST_INPUT").ok().map(|script| link::presses(&script)),
+         options,
+         active: settings.clone(),
+@@ -490,6 +493,9 @@ struct App {
+     /// OPFG: the online menu's own state, and the pad as it was a frame ago on the select of a search
+     online_menu: online::Menu,
+     online_last: online::Pad,
++    /// OPFG: the game's own menu font for it, read from the game's files when the menu first comes up
++    letters: Option<font::Font>,
++    letters_asked: bool,
+     /// OPFG: a test's buttons by the game's frame for a game started w/o the launcher (OPFG_TEST_INPUT, a script as
+     /// the harness reads ZAKURO_INPUT): what the play build does by itself can be tried in its window
+     test_input: Option<Vec<link::Press>>,
+@@ -1239,6 +1245,15 @@ impl App {
+             link.online(up);
+         }
+         self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
++        // the menu's letters, once: the game's own where its font is in its files
++        if (up || self.link.as_ref().is_some_and(|link| link.online_select())) && !self.letters_asked {
++            self.letters_asked = true;
++            self.letters = self.game.as_ref().and_then(|game| font::Font::load(game.system.title.as_ref()?));
++            match &self.letters {
++                Some(font) => log::info!(target: "opfg::online", "the online menu's letters are the game's own: {} of {} characters", font::FILE, font.characters()),
++                None => log::info!(target: "opfg::online", "the game has no {}: the online menu is in the window's letters", font::FILE),
++            }
++        }
+     }
+ 
+     fn close_online(&mut self, why: &str) {
+@@ -2092,6 +2107,7 @@ impl App {
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let faces = &mut self.faces;
++        let letters = &mut self.letters;
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+@@ -2122,13 +2138,19 @@ impl App {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                         let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
+-                        online::paint(&painter, top, view, *shown);
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        online::paint(&painter, top, view, *shown, letters.as_ref());
+                     }
+                     if let Some((select, top)) = &online_select {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                         let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
+-                        online::paint_select(&painter, top, select);
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        online::paint_select(&painter, top, select, letters.as_ref());
+                     }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index a563a6a..3b1df8f 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -12,8 +12,10 @@
+ //! one. a search runs while the player picks on the game's own character select: `Select` is what is drawn
+ //! over that screen (the search's state in its top line, a box when a match is found)
+ 
+-use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
++use egui::{Align, Align2, Color32, FontId, Painter, Rect, pos2, vec2};
+ use serde_json::Value;
++
++use crate::font::Font;
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
+ /// the word that holds the main menu's cursor in its first byte and, in its second, how often Grand Online was
+@@ -335,7 +337,7 @@ impl Menu {
+             "idle" | "" => Vec::new(),
+             _ => {
+                 let mut lines = vec![head(state).to_owned()];
+-                lines.extend(wrap(&text(queue, "text"), 30));
++                lines.extend(wrap(&text(queue, "text"), 28));
+                 lines.push(detail(queue, state));
+                 lines
+             }
+@@ -488,7 +490,7 @@ impl Select {
+         };
+         // the dots are for a wait
+         let dots = if line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
+-        Select { line: cut(&line, 28), dots, message, found }
++        Select { line: cut(&line, 32), dots, message, found }
+     }
+ }
+ 
+@@ -500,9 +502,16 @@ const WHITE: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xE8);
+ const GREY: Color32 = Color32::from_rgb(0xA8, 0x8C, 0x84);
+ const INK: Color32 = Color32::from_rgb(0x2A, 0x06, 0x04);
+ 
++/// the size of a line that shows the game's letters as its sheet has them
++const LETTERS: f32 = 16.0;
++/// what is taken between two letters, in the font's pixels: the game's lists take one of theirs
++const SPACE: f32 = -1.0;
++
+ /// egui's painter, laid out on the console's 400 x 240 in the middle of a top screen shown wider
+ struct Canvas<'a> {
+     painter: &'a Painter,
++    /// the game's own letters, once its font is read and the painter has its sheet
++    letters: Option<(&'a Font, egui::TextureId)>,
+     left: f32,
+     top: f32,
+     unit: f32,
+@@ -510,9 +519,10 @@ struct Canvas<'a> {
+ }
+ 
+ impl<'a> Canvas<'a> {
+-    fn new(painter: &'a Painter, top: Rect, shown: f32) -> Canvas<'a> {
++    fn new(painter: &'a Painter, top: Rect, shown: f32, letters: Option<&'a Font>) -> Canvas<'a> {
+         let unit = top.height() / 240.0;
+-        Canvas { painter, left: top.center().x - 200.0 * unit, top: top.min.y, unit, shown }
++        let letters = letters.and_then(|font| Some((font, font.made()?)));
++        Canvas { painter, letters, left: top.center().x - 200.0 * unit, top: top.min.y, unit, shown }
+     }
+ 
+     fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+@@ -533,9 +543,31 @@ impl<'a> Canvas<'a> {
+         self.fill(x, y, w, h, 1.5, fill, solid);
+     }
+ 
+-    /// a dark edge under every light line, as the game's menu text has; dark text on gold has none
++    /// a line w/ its middle at y. in the game's letters as its own text panes have them: no edge, the pane's
++    /// size the font's own times size / 16 (13 is the 12.8 x 15.2 of the game's lists). a line w/ a letter the
++    /// font has not, and every line where the game's font is not read, is in the window's letters, a dark edge
++    /// under the light ones
+     fn text(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32) {
+         let at = |x: f32, y: f32| pos2(self.left + x * self.unit, self.top + y * self.unit);
++        if let Some((font, texture)) = self.letters.filter(|(font, _)| font.has(line)) {
++            let scale = size / LETTERS;
++            let (letters, width) = font.place(line, scale, SPACE * scale);
++            let left = match align.x() {
++                Align::Min => x,
++                Align::Center => x - width / 2.0,
++                Align::Max => x - width,
++            };
++            let top = y - font.middle(scale);
++            let mut mesh = egui::Mesh::with_texture(texture);
++            let color = self.faded(color, 1.0);
++            for letter in letters {
++                let rect = Rect::from_min_max(at(left + letter.x, top), at(left + letter.x + letter.width, top + font.cell.1 as f32 * scale));
++                let [u0, v0, u1, v1] = letter.uv;
++                mesh.add_rect_with_uv(rect, Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)), color);
++            }
++            self.painter.add(egui::Shape::mesh(mesh));
++            return;
++        }
+         let font = FontId::proportional(size * self.unit);
+         if color != INK {
+             self.painter.text(at(x + 0.6, y + 0.6), align, line, font.clone(), self.faded(INK, 0.9));
+@@ -543,6 +575,23 @@ impl<'a> Canvas<'a> {
+         self.painter.text(at(x, y), align, line, font, self.faded(color, 1.0));
+     }
+ 
++    /// how wide the line is drawn
++    fn width(&self, line: &str, size: f32) -> f32 {
++        match self.letters.filter(|(font, _)| font.has(line)) {
++            Some((font, _)) => font.place(line, size / LETTERS, SPACE * size / LETTERS).1,
++            None => self.painter.layout_no_wrap(line.to_owned(), FontId::proportional(size * self.unit), Color32::WHITE).size().x / self.unit,
++        }
++    }
++
++    /// a line of somebody else's words (the launcher's, a player's name): what fits into `room` of it
++    fn text_in(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32, room: f32) {
++        let mut line = line.to_owned();
++        while !line.is_empty() && self.width(&line, size) > room {
++            line.pop();
++        }
++        self.text(x, y, align, line.trim_end(), size, color);
++    }
++
+     fn dots(&self, x: f32, y: f32, lit: usize) {
+         for dot in 0..3 {
+             self.fill(x + dot as f32 * 10.0, y, 6.0, 6.0, 3.0, if dot < lit { GOLD } else { GOLD_DARK }, 1.0);
+@@ -553,15 +602,15 @@ impl<'a> Canvas<'a> {
+ /// draws the menu on the top screen, `top` being where that is (in egui's points), inside the main menu's gold
+ /// frame: the menu's picture shows through the dark ground, the frame and the INFO line stay as they are.
+ /// `shown` is 0 to 1 while it comes up
+-pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32) {
+-    let canvas = Canvas::new(painter, top, shown);
++pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Option<&Font>) {
++    let canvas = Canvas::new(painter, top, shown, letters);
+     canvas.fill(13.0, 9.0, 374.0, 201.0, 3.0, RED_DARK, 0.86);
+     let (x0, y0, x1, y1) = (22.0, 14.0, 378.0, 206.0);
+ 
+     // the title's plate, and the server's line at its right
+     canvas.framed(x0, y0, 150.0, 22.0, GOLD, 1.0);
+     canvas.text(x0 + 75.0, y0 + 11.0, Align2::CENTER_CENTER, &view.title, 14.0, INK);
+-    canvas.text(x1, y0 + 11.0, Align2::RIGHT_CENTER, &view.server, 8.5, WHITE);
++    canvas.text_in(x1, y0 + 11.0, Align2::RIGHT_CENTER, &view.server, 8.5, WHITE, x1 - x0 - 160.0);
+ 
+     // the list, the cursor's row gold
+     let rows_at = y0 + 34.0;
+@@ -579,9 +628,18 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32) {
+             (false, false) => WHITE,
+             (false, true) => GREY,
+         };
+-        canvas.text(x0 + 22.0, y + height / 2.0, Align2::LEFT_CENTER, &row.name, size, color);
++        let room = width - 32.0;
++        canvas.text_in(x0 + 22.0, y + height / 2.0, Align2::LEFT_CENTER, &row.name, size, color, if row.value.is_empty() { room } else { room * 0.5 });
+         if !row.value.is_empty() {
+-            let value = if on { format!("<  {}  >", row.value) } else { row.value.clone() };
++            // the marks of a row that can be changed stay, whatever the value's length
++            let marks = if on { canvas.width("<    >", size) } else { 0.0 };
++            let value: String = {
++                let mut value = row.value.clone();
++                while !value.is_empty() && canvas.width(&value, size) > room * 0.5 - marks {
++                    value.pop();
++                }
++                if on { format!("<  {}  >", value.trim_end()) } else { value }
++            };
+             canvas.text(x0 + width - 10.0, y + height / 2.0, Align2::RIGHT_CENTER, &value, size, if on { INK } else { GOLD });
+         }
+     }
+@@ -592,7 +650,7 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32) {
+         canvas.framed(box_at, rows_at, 172.0, 52.0, RED, 0.92);
+         for (index, line) in view.account.iter().take(3).enumerate() {
+             let (size, color) = if index == 0 { (13.0, GOLD) } else { (9.0, WHITE) };
+-            canvas.text(box_at + 10.0, rows_at + 13.0 + index as f32 * 14.0, Align2::LEFT_CENTER, line, size, color);
++            canvas.text_in(box_at + 10.0, rows_at + 13.0 + index as f32 * 14.0, Align2::LEFT_CENTER, line, size, color, 152.0);
+         }
+     }
+ 
+@@ -600,39 +658,39 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32) {
+     if !view.panel.is_empty() {
+         let y = rows_at + 62.0;
+         canvas.framed(box_at, y, 172.0, 68.0, RED, 0.92);
+-        canvas.text(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], 13.0, GOLD);
++        canvas.text_in(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], 13.0, GOLD, 120.0);
+         canvas.dots(box_at + 136.0, y + 10.0, view.dots);
+         for (index, line) in view.panel.iter().skip(1).take(3).enumerate() {
+-            canvas.text(box_at + 10.0, y + 30.0 + index as f32 * 12.0, Align2::LEFT_CENTER, line, 9.0, WHITE);
++            canvas.text_in(box_at + 10.0, y + 30.0 + index as f32 * 12.0, Align2::LEFT_CENTER, line, 9.0, WHITE, 152.0);
+         }
+     }
+ 
+     // a screen w/ nothing to choose: its lines in the middle
+     for (index, line) in view.middle.iter().enumerate() {
+         let (size, color) = if index == 0 { (15.0, GOLD) } else { (10.0, WHITE) };
+-        canvas.text(200.0, 104.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color);
++        canvas.text_in(200.0, 104.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color, x1 - x0);
+     }
+ 
+     // the foot: a message at the left, the buttons at the right, on a band that keeps the menu's own name plate
+     // from showing through the letters
+     canvas.fill(x0 - 4.0, y1 - 18.0, x1 - x0 + 8.0, 18.0, 2.0, RED_DARK, 0.8);
+-    canvas.text(x0, y1 - 9.0, Align2::LEFT_CENTER, &view.foot, 9.0, WHITE);
++    canvas.text_in(x0, y1 - 9.0, Align2::LEFT_CENTER, &view.foot, 9.0, WHITE, x1 - x0 - canvas.width(&view.keys, 9.0) - 10.0);
+     canvas.text(x1, y1 - 9.0, Align2::RIGHT_CENTER, &view.keys, 9.0, GOLD);
+ }
+ 
+ /// draws the search's line over the character select's top right corner (the game writes "1P Character Select"
+ /// or "CPU Character Select" there: online there is no CPU), the launcher's message under it, and the box of a
+ /// match found in the middle of the screen
+-pub fn paint_select(painter: &Painter, top: Rect, select: &Select) {
+-    let canvas = Canvas::new(painter, top, 1.0);
++pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Option<&Font>) {
++    let canvas = Canvas::new(painter, top, 1.0, letters);
+     canvas.framed(190.0, 3.0, 208.0, 19.0, RED_DARK, 0.97);
+-    canvas.text(197.0, 12.5, Align2::LEFT_CENTER, &select.line, 10.5, GOLD);
++    canvas.text_in(197.0, 12.5, Align2::LEFT_CENTER, &select.line, 10.5, GOLD, if select.dots > 0 { 164.0 } else { 196.0 });
+     if select.dots > 0 {
+         canvas.dots(366.0, 9.5, select.dots);
+     }
+     if !select.message.is_empty() {
+         canvas.framed(190.0, 25.0, 208.0, 14.0, RED_DARK, 0.92);
+-        canvas.text(197.0, 32.0, Align2::LEFT_CENTER, &cut(&select.message, 44), 8.0, WHITE);
++        canvas.text_in(197.0, 32.0, Align2::LEFT_CENTER, &select.message, 8.0, WHITE, 196.0);
+     }
+     if let Some((head, lines)) = select.found.split_first() {
+         canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.45);
+@@ -642,7 +700,7 @@ pub fn paint_select(painter: &Painter, top: Rect, select: &Select) {
+         for (index, line) in lines.iter().enumerate() {
+             let last = index + 1 == lines.len();
+             let (size, color) = if index == 0 { (15.0, WHITE) } else if last { (11.0, GOLD) } else { (11.0, WHITE) };
+-            canvas.text(200.0, 108.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color);
++            canvas.text_in(200.0, 108.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color, 244.0);
+         }
+     }
+ }
+@@ -699,7 +757,7 @@ mod tests {
+         menu.tick(Some(&ui));
+         let view = menu.view(Some(&ui), Client::Live);
+         assert_eq!(view.account, ["LUFFY", "PIRATE   1510", "12 WINS   7 LOSSES"]);
+-        assert_eq!(view.panel, ["SEARCHING", "SEARCHING FOR A CASUAL MATCH.", "1:14"]);
++        assert_eq!(view.panel, ["SEARCHING", "SEARCHING FOR A CASUAL", "MATCH.", "1:14"]);
+         assert_eq!((view.cursor, view.dots, view.keys.as_str()), (1, 2, "B  CANCEL"));
+         assert_eq!(view.server, "128 ONLINE   14 MATCHES");
+         assert_eq!(view.foot, "WELCOME BACK.");
+-- 
+2.55.0.windows.2
+

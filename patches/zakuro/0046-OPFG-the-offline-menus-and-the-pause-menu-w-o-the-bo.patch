@@ -1,0 +1,674 @@
+From 8c2eeb4180475f01990789a8f5fcf4ac1a5641bb Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 04:23:07 -0500
+Subject: [PATCH 46/81] OPFG: the offline menus and the pause menu w/o the
+ bottom screen
+
+w/ layout = follow a menu of the game is no longer shown on both screens. the game draws the layouts of its
+bottom screen on the top screen (the word at +0x8C of a layout object, written every frame for the loaded
+ones; never in an online session), the game's message box, which is no layout, is drawn by the app from the
+label the game keeps for it, the fight's pause menu is a list of ours beside the top screen (in the fight's
+scene a moved layout loses its texts), and the result of a fight is the top screen alone.
+---
+ crates/zakuro/src/lib.rs    |  81 ++++++++++++++-
+ crates/zakuro/src/names.rs  |   5 +
+ crates/zakuro/src/scene.rs  | 109 ++++++++++++++++++--
+ crates/zakuro/src/select.rs | 198 ++++++++++++++++++++++++++++++++----
+ 4 files changed, 365 insertions(+), 28 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 218a778..a4ab0a5 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -157,6 +157,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         letters: None,
+         letters_asked: false,
+         listed: None,
++        moved: 0,
++        menu_class: 0,
++        asked: None,
+         arranged: None,
+         names: None,
+         cover_frames: 0,
+@@ -530,6 +533,11 @@ struct App {
+     /// that follows the game shows the top screen w/ our own drawing of that list beside it (select.rs)
+     listed: Option<select::List>,
+     /// the arrangement the window has, once the game was looked at
++    /// OPFG: how many layouts of the game's bottom screen the game draws on the top screen for us (scene.rs), and
++    /// the game's message box over such a screen, which we draw
++    moved: usize,
++    menu_class: u32,
++    asked: Option<select::Asked>,
+     arranged: Option<zakuro_gpu::ScreenLayout>,
+     /// OPFG: the names for that list out of the game's own message table, read w/ the letters
+     names: Option<names::Names>,
+@@ -1171,13 +1179,25 @@ impl App {
+         match self.layout {
+             // (not in an online session: its result screen has nothing on the bottom screen for the player. and not
+             // for the frames between B on the online select and the online menu, when the game is on its VS menu)
+-            Screens::Follow if self.showing.both_screens() && !self.link.as_ref().is_some_and(|link| link.in_session() || link.at_select()) => zakuro_gpu::ScreenLayout::SideBySide,
++            // a menu, or the fight's pause menu: the game draws its bottom layout on the top screen for us
++            // (`Scene::bottom_on_top`), so the top screen is all there is to show. a game not known is used on both
++            Screens::Follow if self.showing.both_screens() && !self.in_session() => match self.scene.known() {
++                true => zakuro_gpu::ScreenLayout::TopOnly,
++                false => zakuro_gpu::ScreenLayout::SideBySide,
++            },
+             // the character select and the stage select: the top screen w/ their list beside it, drawn here
+-            Screens::Follow if self.showing.listed() => zakuro_gpu::ScreenLayout::TopBeside,
++            // (the pause menu: not in an online session, which has no list of ours for it)
++            Screens::Follow if self.showing.listed() && !(self.showing == (scene::Showing::Fight { paused: true }) && self.in_session()) => zakuro_gpu::ScreenLayout::TopBeside,
+             layout => layout.screens(),
+         }
+     }
+ 
++    /// OPFG: an online session is on, or the online pick: the game's memory is the session's then, and its menus
++    /// are not the player's to use
++    fn in_session(&self) -> bool {
++        self.link.as_ref().is_some_and(|link| link.in_session() || link.at_select())
++    }
++
+     /// OPFG: looks at what the game shows after a frame, and has the arrangement follow it. the window keeps its
+     /// size, the screens are fitted into it anew
+     fn follow_game(&mut self) {
+@@ -1185,6 +1205,34 @@ impl App {
+             Some(game) => self.scene.showing(&mut game.system),
+             None => scene::Showing::default(),
+         };
++        // a menu's bottom layout on the top screen, and the game's message box over it
++        let over = self.layout == Screens::Follow && showing.both_screens() && !self.in_session();
++        let paused = self.layout == Screens::Follow && showing == (scene::Showing::Fight { paused: true }) && !self.in_session();
++        let (moved, asked) = match &mut self.game {
++            Some(game) => {
++                let moved = self.scene.bottom_on_top(&mut game.system, over);
++                (moved, Some(()).filter(|_| (over || paused) && self.scene.known()).and_then(|_| select::asked(&mut |addr| game.system.memory.peek32(addr))))
++            }
++            None => (0, None),
++        };
++        if moved != self.moved {
++            self.moved = moved;
++            match moved {
++                0 => log::info!(target: "opfg::scene", "the game's bottom layouts are its own again"),
++                _ => log::info!(target: "opfg::scene", "the game draws {moved} of its bottom layouts on the top screen"),
++            }
++        }
++        if asked != self.asked {
++            match &asked {
++                Some(asked) => {
++                    self.ask_letters();
++                    let sentence = self.names.as_ref().and_then(|names| names.labelled(&asked.label)).is_some();
++                    log::info!(target: "opfg::scene", "the game's box on the top screen: {asked}{}", if sentence { "" } else { " (no sentence for it in the game's table)" });
++                }
++                None => log::info!(target: "opfg::scene", "the game's box is gone"),
++            }
++            self.asked = asked;
++        }
+         // our online screen: the library counts each choice of Grand Online in the main menu
+         let asked = match &mut self.game {
+             Some(game) if self.scene.known() => Some(online::asked(game.system.memory.peek32(online::ASKED))),
+@@ -1248,6 +1296,7 @@ impl App {
+         let listed = match (&mut self.game, showing) {
+             (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
+             (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => select::Stages::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Stages),
++            (Some(game), scene::Showing::Fight { paused: true }) if paused => select::Pause::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Pause),
+             _ => None,
+         };
+         if listed != self.listed {
+@@ -1272,6 +1321,14 @@ impl App {
+             self.showing = showing;
+             log::info!(target: "opfg::scene", "the game shows {showing:?}");
+         }
++        // a menu is told by its scene's class in the log
++        let class = if showing == scene::Showing::Menu { self.scene.class() } else { 0 };
++        if class != self.menu_class {
++            self.menu_class = class;
++            if class != 0 {
++                log::info!(target: "opfg::scene", "the menu's scene is of class {class:#010X}");
++            }
++        }
+         let arrangement = self.screen_layout();
+         self.arranged = Some(arrangement);
+         if self.layout == Screens::Follow && was != arrangement {
+@@ -2331,9 +2388,14 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (list, top))
+         });
+-        let (hud, online, online_select, after, listed) = match cover {
+-            Some(_) => (None, None, None, None, None),
+-            None => (hud, online, online_select, after, listed),
++        let asked = self.asked.clone().filter(|_| self.game.is_some() && matches!(self.screen_layout(), zakuro_gpu::ScreenLayout::TopOnly | zakuro_gpu::ScreenLayout::TopBeside)).zip(self.window.as_ref()).and_then(|(asked, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (asked, top))
++        });
++        let (hud, online, online_select, after, listed, asked) = match cover {
++            Some(_) => (None, None, None, None, None, None),
++            None => (hud, online, online_select, after, listed, asked),
+         };
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+@@ -2393,6 +2455,15 @@ impl App {
+                         let ctx = ui.ctx().clone();
+                         select::paint(&painter, ui.ctx().viewport_rect(), top, list.as_ref(), names.as_ref(), letters.as_ref(), &mut |id| faces.texture(&ctx, id, 0));
+                     }
++                    if let Some((asked, top)) = &asked {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        select::paint_asked(&painter, top, asked, names.as_ref(), letters.as_ref());
++                    }
+                     if let Some((view, top, shown)) = &online {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+diff --git a/crates/zakuro/src/names.rs b/crates/zakuro/src/names.rs
+index 5810edc..0d65673 100644
+--- a/crates/zakuro/src/names.rs
++++ b/crates/zakuro/src/names.rs
+@@ -95,6 +95,11 @@ impl Names {
+         self.strings.len()
+     }
+ 
++    /// the string of this id, which is its label's hash
++    pub fn string(&self, id: u32) -> Option<&str> {
++        self.strings.get(&id).map(String::as_str)
++    }
++
+     /// the string the game's code asks for by this label
+     pub fn labelled(&self, label: &str) -> Option<&str> {
+         self.strings.get(&hashed(label)).map(String::as_str)
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index e82db62..322ea07 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -37,6 +37,9 @@ const CHARACTER_SELECT: u32 = 0x0050_325C;
+ const STAGE_SELECT: u32 = 0x0050_3460;
+ /// the fight, from its loading to its end
+ const BATTLE: u32 = 0x0050_1A0C;
++/// the result of a fight (seen after a fight against the CPU: the poster w/ the reward on the top screen, one
++/// button "next" on the bottom one, which A presses; then the character select again)
++const RESULT: u32 = 0x0050_3424;
+ /// the game's pointer to the title screen's own object. its step at +0x244 is 3 once the title is up, and it takes
+ /// START or a touch (nothing else) while the bytes at +0x235 (going on) and +0x261 (the page after it) are 0
+ const TITLE: u32 = 0x0052_6AE0;
+@@ -46,6 +49,20 @@ const TITLE_PAGE: u32 = 0x261;
+ /// not 0 while the fight's pause menu is open (`battle_pause_request` opens it only when this is 0)
+ const PAUSED: u32 = 0x0069_4B10;
+ 
++/// the game's layout manager, `g_layout_mgr` (docs\engine\MENUS.md section 1 of the OPFG repository): the pointers to
++/// its layout objects are from the word at +0xC to the word at +0x10 (seen: 2 to 8 of them)
++const LAYOUTS: u32 = 0x0052_0E3C;
++const LAYOUTS_FIRST: u32 = 0xC;
++const LAYOUTS_END: u32 = 0x10;
++/// more of them than a screen ever has
++const LAYOUTS_MOST: u32 = 16;
++/// a layout object: the screen it is drawn on, 0 the top one and 1 the bottom one, and the bytes "loaded", "takes
++/// touches", "shown" (the word of a loaded one is 0x00xx0x01). the game draws every loaded and shown layout of a
++/// screen on that screen, so a bottom layout w/ a 0 here is drawn on the top screen, in its middle, over the top
++/// layout, and its buttons take the pad as b4 (seen in a run w/o a window: the VS menu, the pause menu)
++const LAYOUT_SCREEN: u32 = 0x8C;
++const LAYOUT_FLAGS: u32 = 0x90;
++
+ /// what the game shows
+ #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+ pub enum Showing {
+@@ -60,7 +77,8 @@ pub enum Showing {
+     /// asks for a touch. `waiting`: the title is up and waits for START or a touch
+     Opening { waiting: bool },
+     /// the VERSUS screen and the fight: played on the top screen. `paused`: the pause menu is open, and that is
+-    /// on the bottom screen (the top one shows the list of moves)
++    /// on the bottom screen (the top one shows the list of moves): this program draws its entries beside the top
++    /// screen, as the selects' lists
+     Fight { paused: bool },
+     /// the character select: the top screen has the three slots, the bottom one the list of fighters and assists,
+     /// which this program draws beside the top screen from the game's memory (select.rs). every button of the
+@@ -69,17 +87,19 @@ pub enum Showing {
+     /// the stage select: the top screen has the picture and the name of the stage under the cursor, the bottom
+     /// one the list of the fifteen, drawn by this program as the select's
+     Stage,
++    /// the result of a fight: all of it is on the top screen, the bottom one has a button for A
++    Result,
+ }
+ 
+ impl Showing {
+     /// the bottom screen has something the player needs
+     pub fn both_screens(self) -> bool {
+-        matches!(self, Showing::Menu | Showing::Fight { paused: true })
++        matches!(self, Showing::Menu)
+     }
+ 
+     /// a list of the bottom screen is drawn by this program beside the top screen
+     pub fn listed(self) -> bool {
+-        matches!(self, Showing::Select | Showing::Stage)
++        matches!(self, Showing::Select | Showing::Stage | Showing::Fight { paused: true })
+     }
+ }
+ 
+@@ -95,12 +115,21 @@ pub fn wide(showing: Showing, fight_on: bool) -> bool {
+ pub struct Scene {
+     /// the game running is one whose addresses are above, looked at once per game
+     known: Option<bool>,
++    /// the scene's task, 0 w/o one, and its class
++    task: u32,
++    class: u32,
++    /// the layout objects of the bottom screen that `bottom_on_top` has put on the top screen, and the scene they
++    /// are of. a scene makes its own objects, so those of a scene that is gone are forgotten and never written to
++    moved: Vec<u32>,
++    moved_in: u32,
+ }
+ 
+ impl Scene {
+     /// a new game runs: it gets looked at again
+     pub fn forget(&mut self) {
+         self.known = None;
++        self.task = 0;
++        self.moved.clear();
+     }
+ 
+     /// the game running was looked at and is the one whose addresses are above
+@@ -108,6 +137,11 @@ impl Scene {
+         self.known == Some(true)
+     }
+ 
++    /// the class of the scene `showing` saw, 0 w/o one: for the log, which names the menus by it
++    pub fn class(&self) -> u32 {
++        self.class
++    }
++
+     pub fn showing(&mut self, system: &mut System) -> Showing {
+         let known = *self.known.get_or_insert_with(|| {
+             let ours = system.title.as_ref().is_some_and(|title| title.program_id() == ONE_PIECE);
+@@ -117,10 +151,58 @@ impl Scene {
+             return Showing::Menu;
+         }
+         let mut read = |addr: u32| system.memory.peek32(addr);
+-        let Some(scene) = scene(&mut read) else { return Showing::Menu };
++        let found = scene(&mut read);
++        self.task = found.unwrap_or(0);
++        self.class = 0;
++        let Some(scene) = found else { return Showing::Menu };
+         let class = read(scene);
++        self.class = class;
+         showing(class, &mut read, scene)
+     }
++
++    /// has the game draw the layouts of its bottom screen on the top screen (`over`), or gives them back to the
++    /// bottom screen. called every frame, after `showing`: a menu opens its layouts some frames into its scene, and
++    /// the fight's pause menu comes and goes within one scene. gives how many layouts are on the top screen by it.
++    /// this writes into the game's memory (one word a layout), so it is not for a netplay session
++    pub fn bottom_on_top(&mut self, system: &mut System, over: bool) -> usize {
++        if !self.known() {
++            return 0;
++        }
++        if self.moved_in != self.task {
++            self.moved.clear();
++            self.moved_in = self.task;
++        }
++        for layout in layouts(&mut |addr| system.memory.peek32(addr)) {
++            let screen = system.memory.peek32(layout + LAYOUT_SCREEN);
++            let loaded = system.memory.peek32(layout + LAYOUT_FLAGS) & 0xFF00_FEFF == 1;
++            let ours = self.moved.contains(&layout);
++            if over && loaded && screen == 1 {
++                system.memory.write_bytes(layout + LAYOUT_SCREEN, &0u32.to_le_bytes());
++                if !ours {
++                    self.moved.push(layout);
++                }
++            } else if !over && ours && screen == 0 {
++                system.memory.write_bytes(layout + LAYOUT_SCREEN, &1u32.to_le_bytes());
++            }
++        }
++        if !over {
++            self.moved.clear();
++        }
++        self.moved.len()
++    }
++}
++
++/// the game's layout objects
++fn layouts(read: &mut impl FnMut(u32) -> u32) -> Vec<u32> {
++    let manager = read(LAYOUTS);
++    if manager == 0 {
++        return Vec::new();
++    }
++    let (first, end) = (read(manager + LAYOUTS_FIRST), read(manager + LAYOUTS_END));
++    if first == 0 || end < first || (end - first) / 4 > LAYOUTS_MOST {
++        return Vec::new();
++    }
++    (0..(end - first) / 4).map(|at| read(first + at * 4)).filter(|&layout| layout != 0).collect()
+ }
+ 
+ /// the player went back from VS Battle's character select: the game is at its VS menu or its main menu again.
+@@ -154,6 +236,12 @@ fn scene(read: &mut impl FnMut(u32) -> u32) -> Option<u32> {
+     found
+ }
+ 
++#[cfg(test)]
++fn layouts_of(words: &[(u32, u32)]) -> Vec<u32> {
++    let words: std::collections::HashMap<u32, u32> = words.iter().copied().collect();
++    layouts(&mut |addr| words.get(&addr).copied().unwrap_or(0))
++}
++
+ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing {
+     match class {
+         BOOT => {
+@@ -170,6 +258,7 @@ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing
+         BATTLE => Showing::Fight { paused: read(PAUSED) != 0 },
+         CHARACTER_SELECT => Showing::Select,
+         STAGE_SELECT => Showing::Stage,
++        RESULT => Showing::Result,
+         _ => Showing::Menu,
+     }
+ }
+@@ -224,6 +313,11 @@ mod tests {
+         let mut read = memory(&words);
+         assert_eq!(scene(&mut read), Some(0x0810_0200));
+         assert_eq!(scene(&mut memory(&[])), None, "no application object yet");
++        // the layout manager's list: pointers from the word at +0xC to the word at +0x10
++        let manager = [(LAYOUTS, 0x0810_0000), (0x0810_000C, 0x0811_65F0), (0x0810_0010, 0x0811_65FC), (0x0811_65F0, 0x08AA_0000), (0x0811_65F4, 0x08AA_1000)];
++        assert_eq!(layouts_of(&manager), vec![0x08AA_0000, 0x08AA_1000], "a null pointer in the list is left out");
++        assert_eq!(layouts_of(&[]), Vec::<u32>::new(), "no manager yet");
++        assert_eq!(layouts_of(&[(LAYOUTS, 0x0810_0000), (0x0810_000C, 0x0811_65F0), (0x0810_0010, 0x0911_65F0)]), Vec::<u32>::new(), "a list too long is not one");
+         assert_eq!(scene(&mut memory(&tasks(&[(0x0050_1BB4, 0x0100_1000)]))), None, "no scene in the list");
+     }
+ 
+@@ -234,8 +328,11 @@ mod tests {
+         assert!(!Showing::Fight { paused: false }.both_screens());
+         words.push((PAUSED, 1));
+         assert_eq!(shown(words), Showing::Fight { paused: true });
+-        assert!(Showing::Fight { paused: true }.both_screens(), "the pause menu is on the bottom screen");
++        assert!(Showing::Fight { paused: true }.listed() && !Showing::Fight { paused: true }.both_screens(), "the pause menu is a list of ours");
+         assert_eq!(shown(tasks(&[(VERSUS, SCENE)])), Showing::Fight { paused: false });
++        let result = shown(tasks(&[(RESULT, SCENE)]));
++        assert_eq!(result, Showing::Result);
++        assert!(!result.both_screens() && !result.listed(), "the result is on the top screen");
+     }
+ 
+     #[test]
+@@ -246,7 +343,7 @@ mod tests {
+         let stage = shown(tasks(&[(0x0050_1234, 0), (STAGE_SELECT, SCENE)]));
+         assert_eq!(stage, Showing::Stage);
+         assert!(stage.listed() && !stage.both_screens());
+-        assert!(!Showing::Menu.listed() && !Showing::MainMenu.listed() && !(Showing::Fight { paused: true }).listed());
++        assert!(!Showing::Menu.listed() && !Showing::MainMenu.listed() && (Showing::Fight { paused: true }).listed() && !(Showing::Fight { paused: false }).listed());
+         // the wide view is the fight's alone
+         assert!(!wide(Showing::Select, true) && !wide(Showing::Stage, true));
+     }
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index a65bbaa..082769f 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -47,6 +47,16 @@ const STEP_BOX: u32 = 7;
+ const BOX_UP: u32 = 0x0068_B108;
+ const BOX_ASKS: u32 = 0x0068_B104;
+ const BOX_NO: u32 = 0x0068_B180;
++/// where that box keeps the label of the sentence it shows, as text (seen: `CHARSELECT_RESULT_NOPLAYER` stands
++/// here, and nowhere else in the game's data, while that box is up)
++const BOX_LABEL: u32 = 0x0068_AF24;
++/// 1 from the frame a box opens to the frame it is answered, on any screen (seen: the select's OK box, the pause
++/// menu's "back to the main menu?"; `BOX_UP` is 1 for all of a pause, box or not), and how many buttons the box
++/// has, a word of its description after the label: 1 or 2 (seen w/ those two boxes; the word at 0x0068B170 is
++/// its sentence's lines, not this). a box of two that is not `BOX_ASKS` has OK and Cancel (seen: the pause
++/// menu's), one that is has Yes and No (seen: the select's)
++const BOX_SHOWN: u32 = 0x0068_B13C;
++const BOX_BUTTONS: u32 = 0x0068_AFB0;
+ /// the ids from here on are assists, those under it fighters
+ const ASSISTS_FROM: u32 = 523;
+ /// the labels of the select's messages in the game's code (names.rs has their strings). which one a box holds
+@@ -122,6 +132,43 @@ pub struct Message {
+     pub yes: Option<bool>,
+ }
+ 
++/// a message box of the game's on a screen that has no list of ours: the game draws it on its bottom screen, so
++/// where that screen is not shown the box is drawn here, on the top screen (`paint_asked`)
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Asked {
++    /// the label of its sentence, read from the game; empty when what stands there is no label
++    pub label: String,
++    /// it has two buttons, and the cursor is on the first; None: it has OK alone
++    pub yes: Option<bool>,
++    /// its two buttons are OK and Cancel, not Yes and No
++    pub cancel: bool,
++}
++
++/// the game's message box, when one is up
++pub fn asked(read: &mut impl FnMut(u32) -> u32) -> Option<Asked> {
++    if read(BOX_SHOWN) != 1 {
++        return None;
++    }
++    let bytes: Vec<u8> = (0..16).flat_map(|at| read(BOX_LABEL + at * 4).to_le_bytes()).take_while(|&byte| byte != 0).collect();
++    let label = match bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') {
++        true => String::from_utf8(bytes).unwrap_or_default(),
++        false => String::new(),
++    };
++    let two = read(BOX_ASKS) != 0 || read(BOX_BUTTONS) == 2;
++    Some(Asked { label, yes: two.then(|| read(BOX_NO) == 0), cancel: read(BOX_ASKS) == 0 })
++}
++
++impl std::fmt::Display for Asked {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let label = if self.label.is_empty() { "(no label)" } else { &self.label };
++        match (self.yes, self.cancel) {
++            (Some(yes), false) => write!(f, "{label} w/ {}", if yes { "Yes" } else { "No" }),
++            (Some(first), true) => write!(f, "{label} w/ {}", if first { "OK of OK and Cancel" } else { "Cancel" }),
++            (None, _) => write!(f, "{label} w/ OK"),
++        }
++    }
++}
++
+ /// the list of the player's crews, which the game shows in the members' place after Crew
+ #[derive(Clone, Debug, PartialEq, Eq, Default)]
+ pub struct Crews {
+@@ -146,6 +193,49 @@ pub enum List {
+     Members(Members),
+     Crews(Crews),
+     Stages(Stages),
++    Pause(Pause),
++}
++
++/// the game's pointer to the fight's pause menu, the menu's class and the word of it whose third byte is the
++/// cursor, +0x246 (docs\engine\CONTROLS.md of the OPFG repository; seen: 3 as it opens, then 0 and 1 w/ Down)
++const PAUSE_MENU: u32 = 0x0052_65D8;
++const PAUSE_CLASS: u32 = 0x0050_3064;
++const PAUSE_CURSOR: u32 = 0x244;
++/// the game's mode, `g_game_mode`: 3 VS Battle, 0xB training, 0x1A the crew's story (MENUS.md section 2)
++const MODE: u32 = 0x0068_23C4;
++const MODE_VS: u32 = 3;
++const MODE_STORY: u32 = 0x1A;
++/// the string ids of the pause menu's entries in VS Battle, top to bottom (seen in the game: back to the
++/// character select, to the title, to the main menu, and go on), and of "go on", the last entry of every mode
++const PAUSE_VS: [u32; 4] = [0x5C59_CD78, 0x35E9_A82F, 0x8996_766F, 0xB522_1874];
++const PAUSE_ON: u32 = 0xB522_1874;
++
++/// the fight's pause menu, which the game has on its bottom screen
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Pause {
++    /// the entry under the cursor, from 0
++    pub cursor: usize,
++    pub mode: u32,
++}
++
++impl Pause {
++    pub fn read(read: &mut impl FnMut(u32) -> u32) -> Option<Pause> {
++        let menu = read(PAUSE_MENU);
++        if menu == 0 || read(menu) != PAUSE_CLASS {
++            return None;
++        }
++        Some(Pause { cursor: (read(menu + PAUSE_CURSOR) >> 16 & 0xFF) as usize, mode: read(MODE) & 0xFF })
++    }
++
++    /// its entries' string ids, top to bottom; 0 for one whose words are not known here. VS Battle's four were
++    /// seen. the others are by CONTROLS.md's reading of the code (four entries, three in the story) and not seen
++    pub fn entries(&self) -> &'static [u32] {
++        match self.mode {
++            MODE_VS => &PAUSE_VS,
++            MODE_STORY => &[0, 0, PAUSE_ON],
++            _ => &[0, 0, 0, PAUSE_ON],
++        }
++    }
+ }
+ 
+ impl List {
+@@ -258,7 +348,7 @@ impl List {
+         match self {
+             List::Members(members) => members.rows.iter().map(|row| row.id).collect(),
+             List::Crews(crews) => crews.rows.iter().flatten().map(|&(id, _)| id).collect(),
+-            List::Stages(_) => Vec::new(),
++            List::Stages(_) | List::Pause(_) => Vec::new(),
+         }
+     }
+ }
+@@ -295,6 +385,7 @@ impl std::fmt::Display for List {
+                 }
+             }
+             List::Stages(stages) => write!(f, "stages, {} rows from {}, the cursor on stage {}", stages.count, stages.first, stages.first + stages.cursor),
++            List::Pause(pause) => write!(f, "the pause menu of mode {:#X}, {} rows, the cursor on row {}", pause.mode, pause.entries().len(), pause.cursor),
+         }
+     }
+ }
+@@ -343,6 +434,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         List::Members(members) => (members.count, members.first, members.cursor),
+         List::Crews(crews) => (crews.count, crews.first, crews.cursor),
+         List::Stages(stages) => (stages.count, stages.first, Some(stages.cursor)),
++        List::Pause(pause) => (pause.entries().len(), 0, Some(pause.cursor)),
+     };
+     match list {
+         List::Members(members) => {
+@@ -425,6 +517,18 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 fitted(&canvas, left + (right - left - 8.0) / 2.0, y + (ROW - 6.0) / 2.0 + 0.5, Align2::CENTER_CENTER, &name, 12.0, if on { INK } else { WHITE }, right - left - 24.0);
+             }
+         }
++        List::Pause(_) => {}
++    }
++    if let List::Pause(pause) = list {
++        canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
++        canvas.text(LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, "PAUSE", 11.0, INK);
++        for (place, &id) in pause.entries().iter().enumerate() {
++            let y = ROWS_TOP + place as f32 * ROW;
++            let on = place == pause.cursor;
++            canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
++            let name = names.and_then(|names| names.string(id)).map_or_else(|| if id == PAUSE_ON { "RESUME".to_owned() } else { format!("ENTRY {}", place + 1) }, str::to_owned);
++            fitted(&canvas, left + (right - left - 8.0) / 2.0, y + (ROW - 6.0) / 2.0 + 0.5, Align2::CENTER_CENTER, &name, 12.0, if on { INK } else { WHITE }, right - left - 24.0);
++        }
+     }
+     // how far down the list the rows on the screen are
+     if count > SHOWN {
+@@ -441,6 +545,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         List::Members(members) if members.confirm.is_some() || members.message.is_some() => &["A CHOOSE    B BACK"],
+         List::Members(_) => &["A PICK    START DONE", "X INFO    Y CREW    B BACK"],
+         List::Crews(_) | List::Stages(_) => &["A CHOOSE    B BACK"],
++        List::Pause(_) => &["A CHOOSE    START RESUME", "L R  THE MOVES' PAGES"],
+     };
+     for (line, keys) in keys.iter().enumerate() {
+         canvas.text(left, foot + 4.0 + line as f32 * 11.0, Align2::LEFT_CENTER, keys, 8.0, GREY);
+@@ -464,25 +569,42 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+     if let List::Members(Members { message: Some(message), .. }) = list {
+         canvas.fill(LEFT + 5.0, ROWS_TOP - 2.0, WIDTH - 10.0, SHOWN as f32 * ROW, 0.0, INK, 0.7);
+         let sentence = names.and_then(|names| names.labelled(message.label)).unwrap_or("");
+-        let lines: Vec<&str> = sentence.split("^n").flat_map(|line| line.split('\n')).map(|line| line.trim_start_matches(';').trim()).filter(|line| !line.is_empty()).collect();
+-        let choices: &[(&str, bool)] = match message.yes {
+-            Some(yes) => &[("YES", yes), ("NO", !yes)],
+-            None => &[("OK", true)],
+-        };
+-        let high = 22.0 + lines.len() as f32 * 16.0 + choices.len() as f32 * 30.0;
+-        let (x, y) = (LEFT + 16.0, ROWS_TOP + (SHOWN as f32 * ROW - high) / 2.0);
+-        canvas.framed(x, y, WIDTH - 32.0, high, RED_DARK, 1.0);
+-        for (at, line) in lines.iter().enumerate() {
+-            fitted(&canvas, LEFT + WIDTH / 2.0, y + 20.0 + at as f32 * 16.0, Align2::CENTER_CENTER, line, 12.0, GOLD, WIDTH - 48.0);
+-        }
+-        for (at, &(name, on)) in choices.iter().enumerate() {
+-            let top = y + 16.0 + lines.len() as f32 * 16.0 + at as f32 * 30.0;
+-            canvas.framed(LEFT + 50.0, top, WIDTH - 100.0, 24.0, if on { GOLD } else { RED }, 1.0);
+-            canvas.text(LEFT + WIDTH / 2.0, top + 12.5, Align2::CENTER_CENTER, name, 12.0, if on { INK } else { WHITE });
+-        }
++        boxed(&canvas, LEFT, ROWS_TOP + SHOWN as f32 * ROW / 2.0, sentence, message.yes, false);
++    }
++}
++
++/// a message box, `WIDTH` wide from `left` and around the height `middle`: its sentence, its choices as the game
++/// has them (Yes over No), its cursor
++fn boxed(canvas: &Canvas, left: f32, middle: f32, sentence: &str, yes: Option<bool>, cancel: bool) {
++    let lines: Vec<&str> = sentence.split("^n").flat_map(|line| line.split('\n')).map(|line| line.trim_start_matches(';').trim()).filter(|line| !line.is_empty()).collect();
++    let choices: &[(&str, bool)] = match (yes, cancel) {
++        (Some(yes), false) => &[("YES", yes), ("NO", !yes)],
++        (Some(first), true) => &[("OK", first), ("CANCEL", !first)],
++        (None, _) => &[("OK", true)],
++    };
++    let high = 22.0 + lines.len() as f32 * 16.0 + choices.len() as f32 * 30.0;
++    let (x, y) = (left + 16.0, middle - high / 2.0);
++    canvas.framed(x, y, WIDTH - 32.0, high, RED_DARK, 1.0);
++    for (at, line) in lines.iter().enumerate() {
++        fitted(canvas, left + WIDTH / 2.0, y + 20.0 + at as f32 * 16.0, Align2::CENTER_CENTER, line, 12.0, GOLD, WIDTH - 48.0);
++    }
++    for (at, &(name, on)) in choices.iter().enumerate() {
++        let top = y + 16.0 + lines.len() as f32 * 16.0 + at as f32 * 30.0;
++        canvas.framed(left + 50.0, top, WIDTH - 100.0, 24.0, if on { GOLD } else { RED }, 1.0);
++        canvas.text(left + WIDTH / 2.0, top + 12.5, Align2::CENTER_CENTER, name, 12.0, if on { INK } else { WHITE });
+     }
+ }
+ 
++/// a message box of the game's in the middle of the top screen, which is `top` in the window (in egui's points):
++/// for the screens whose bottom layout the game draws on the top screen (scene.rs), where the game's own box would
++/// stay on the bottom screen and not be seen
++pub fn paint_asked(painter: &Painter, top: Rect, asked: &Asked, names: Option<&Names>, letters: Option<&Font>) {
++    let canvas = Canvas::new(painter, top, 1.0, letters);
++    canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.6);
++    let sentence = names.and_then(|names| names.labelled(&asked.label)).unwrap_or("");
++    boxed(&canvas, (400.0 - WIDTH) / 2.0, 120.0, sentence, asked.yes, asked.cancel);
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -617,6 +739,48 @@ mod tests {
+         assert!(matches!(list, List::Members(_)) && list.takes_crew());
+     }
+ 
++    #[test]
++    fn the_game_s_box_on_a_screen_w_o_a_list_of_ours() {
++        let mut memory = Memory::default();
++        assert_eq!(asked(&mut memory.read()), None);
++        // a pause w/o a box has `BOX_UP` set
++        memory.word(BOX_UP, 1);
++        assert_eq!(asked(&mut memory.read()), None);
++        memory.word(BOX_SHOWN, 1);
++        memory.put(BOX_LABEL, b"PAUSE_TITLE_BACK");
++        memory.word(BOX_ASKS, 1);
++        memory.word(BOX_NO, 1);
++        let no = asked(&mut memory.read()).unwrap();
++        assert_eq!((no.label.as_str(), no.yes), ("PAUSE_TITLE_BACK", Some(false)));
++        assert_eq!(no.to_string(), "PAUSE_TITLE_BACK w/ No");
++        // as the pause menu's box was seen: two buttons, not Yes and No, the cursor on the second
++        memory.word(BOX_ASKS, 0);
++        memory.word(BOX_BUTTONS, 2);
++        assert_eq!(asked(&mut memory.read()).unwrap().to_string(), "PAUSE_TITLE_BACK w/ Cancel");
++        memory.word(BOX_NO, 0);
++        assert_eq!(asked(&mut memory.read()).unwrap().to_string(), "PAUSE_TITLE_BACK w/ OK of OK and Cancel");
++        memory.word(BOX_BUTTONS, 1);
++        assert_eq!(asked(&mut memory.read()).unwrap().to_string(), "PAUSE_TITLE_BACK w/ OK");
++        // what stands there is no label: the box is still told, w/o a sentence
++        memory.put(BOX_LABEL, &[0x81, 0x40, 0x12, 0]);
++        assert_eq!(asked(&mut memory.read()).unwrap().to_string(), "(no label) w/ OK");
++    }
++
++    #[test]
++    fn the_fight_s_pause_menu() {
++        let mut memory = Memory::default();
++        assert_eq!(Pause::read(&mut memory.read()), None);
++        memory.word(PAUSE_MENU, 0x080C_42AC);
++        memory.word(0x080C_42AC, PAUSE_CLASS);
++        memory.put(0x080C_42AC + PAUSE_CURSOR, &[1, 0, 3, 0]);
++        memory.word(MODE, 3);
++        let pause = Pause::read(&mut memory.read()).unwrap();
++        assert_eq!((pause.cursor, pause.entries().len()), (3, 4));
++        assert_eq!(List::Pause(pause).to_string(), "the pause menu of mode 0x3, 4 rows, the cursor on row 3");
++        memory.word(MODE, 0x1A);
++        assert_eq!(Pause::read(&mut memory.read()).unwrap().entries(), &[0, 0, PAUSE_ON]);
++    }
++
+     #[test]
+     fn no_select_no_list() {
+         assert_eq!(Members::read(&mut Memory::default().read()), None);
+-- 
+2.55.0.windows.2
+

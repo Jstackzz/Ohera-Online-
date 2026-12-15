@@ -1,0 +1,856 @@
+From 6644ccaaec2071e778921c0524a5b81c29952074 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 20:35:48 -0500
+Subject: [PATCH 09/81] OPFG: the game side of the launcher's link
+
+With OPFG_NET=1 the app is the launcher's game (docs\LAUNCHER.md section 4 of the OPFG repository): it
+says where it is in OPFG_STATUS, claims the commands in OPFG_CMD, logs to OPFG_LOG and leaves a crash:
+line there when it dies. It plays on a save of its own under <data>\netplay and makes the states it
+needs itself the first time, from a first boot with a fixed clock and scripted presses: the hold point
+at the main menu, the character select, and the start of a match at the stage select.
+
+start (battle) starts a session of the core with System::session_start, and the session's states become
+starting, in_match, result, desync, disconnected and error; rematch, park, hold, quit and an offline
+practice are followed too. Without OPFG_NET nothing changes.
+---
+ crates/zakuro/src/lib.rs    |  45 ++-
+ crates/zakuro/src/link.rs   | 613 ++++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/report.rs |  87 +++++
+ 3 files changed, 743 insertions(+), 2 deletions(-)
+ create mode 100644 crates/zakuro/src/link.rs
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b977cb8..b6604a9 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -8,6 +8,7 @@ mod gamepad;
+ mod gui;
+ mod input;
+ mod library;
++mod link;
+ mod menus;
+ mod microphone;
+ mod present;
+@@ -87,10 +88,18 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+     }
+ 
+     let data_dir = options.data.clone().map(PathBuf::from).or_else(default_data_dir);
++    // OPFG: started by the launcher, the game follows its commands and logs where it says
++    let link = link::GameLink::from_env();
+     if let Some(dir) = &data_dir {
+-        report::to_file(dir);
++        match std::env::var_os("OPFG_LOG").filter(|path| link.is_some() && !path.is_empty()) {
++            Some(path) => report::to_path(Path::new(&path)),
++            None => report::to_file(dir),
++        }
+         bring_saves(dir);
+     }
++    if link.is_some() {
++        report::crash_lines();
++    }
+ 
+     let mut app = App {
+         keyboard: {
+@@ -116,6 +125,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         overlay_corner: None,
+         library: Library::new(data_dir.clone()),
+         data_dir,
++        link,
+         game: None,
+         menus: {
+             let mut menus = Menus::default();
+@@ -408,6 +418,8 @@ struct App {
+     overlay: Option<Box<dyn GameOverlay>>,
+     overlay_corner: Option<String>,
+     data_dir: Option<PathBuf>,
++    /// OPFG: the launcher's link, when it started the game
++    link: Option<link::GameLink>,
+     game: Option<Running>,
+     library: Library,
+     menus: Menus,
+@@ -724,6 +736,9 @@ impl App {
+     fn start_game(&mut self, path: &Path) -> Result<(), String> {
+         let mut config = self.config(&self.active);
+         config.wireless_reboot = self.wireless_reboot.take();
++        if self.link.is_some() {
++            link::GameLink::configure(&mut config);
++        }
+         // the update, DLC and Download Play child found w/ the game in the library
+         if let Some(game) = self.library.games.iter().find(|game| game.path == path) {
+             config.update = game.update.as_ref().map(|update| update.path.clone());
+@@ -766,6 +781,9 @@ impl App {
+             .unwrap_or_default();
+         let mut game = Running::new(system, path.to_owned(), name);
+         game.replay = replay;
++        if let (Some(link), Some(dir)) = (&mut self.link, &self.data_dir) {
++            link.attach(&mut game.system, dir, &std::env::current_exe().unwrap_or_default());
++        }
+         if let Some(record) = record {
+             match zakuro_core::replay::Recorder::create(&record, clock) {
+                 Ok(recorder) => {
+@@ -1382,7 +1400,8 @@ impl App {
+ 
+         // a game waiting on its keyboard waits for the user, not running
+         let typing = self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_some());
+-        let playing = self.game.is_some() && !self.paused && !self.menus.over_game() && !typing;
++        let scripted = self.link_step();
++        let playing = self.game.is_some() && !self.paused && !self.menus.over_game() && !typing && !scripted;
+         // Tab or a controller's right trigger, or the right stick's click while ZR has the trigger, whichever no console button is on
+         let free = |button: gilrs::Button| self.settings.pad.map().iter().all(|&(_, bound)| bound != button);
+         let trigger = [gilrs::Button::RightTrigger2, gilrs::Button::RightThumb].into_iter().find(|&button| free(button));
+@@ -1471,6 +1490,28 @@ impl App {
+         }
+     }
+ 
++    /// OPFG: the launcher's link once a frame: its command, and what the session came to
++    /// true while a script of the link runs the game (making its states, walking into training): those frames go as
++    /// fast as they can, w/o the player's buttons and w/o sound, and the frame of this step is theirs
++    fn link_step(&mut self) -> bool {
++        let Some(link) = &mut self.link else { return false };
++        let mut system = self.game.as_mut().map(|game| &mut game.system);
++        let mut scripted = false;
++        if let (true, Some(system)) = (link.scripting(), system.as_deref_mut()) {
++            scripted = true;
++            let until = Instant::now() + Duration::from_millis(12);
++            while link.scripting() && Instant::now() < until {
++                link.script_frame(system);
++                system.take_audio();
++            }
++        }
++        link.tick(system);
++        if link.quit {
++            self.stop = true;
++        }
++        scripted
++    }
++
+     /// runs one frame of the game
+     fn emulate(&mut self) {
+         let Some(game) = &mut self.game else { return };
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+new file mode 100644
+index 0000000..b483d4d
+--- /dev/null
++++ b/crates/zakuro/src/link.rs
+@@ -0,0 +1,613 @@
++//! OPFG: the game side of the launcher's link (docs\LAUNCHER.md section 4 in the OPFG repository)
++//!
++//! w/ OPFG_NET=1 the game is the launcher's: it says where it is in OPFG_STATUS and follows the commands in OPFG_CMD.
++//! it plays on a save of its own under <data>\netplay, never the player's, since a match loads a state over the game
++//! the states it needs (the hold point at the main menu, the character select, the start of a match at the stage
++//! select) it makes itself the first time, w/ a fixed clock and scripted presses from a first boot, and keeps
++//! a session is the core's (System::session_start and what follows), this only maps commands and states
++
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant};
++
++use zakuro_core::rollback::{Choice, End, SessionSetup, SessionState, Team};
++use zakuro_core::services::hid::{InputState, PadState};
++use zakuro_core::{Config, FrameOutcome, System};
++
++/// the console's clock at boot, the one the harness runs w/ (tools\build\drive.py, netplay\tools\rb.py)
++const CLOCK: u64 = 3_900_000_000_000;
++/// one console for every player: the id is in the state both sides start from
++const CONSOLE_ID: u64 = 0x4F50_4647_0000_0001;
++/// from a first boot to versus CPU's stage select: the first dialogs, the title, VS Battle, the first fighter
++const BOOT: &str = "400:A,520:A,640:UP,700:A,1560:START,1800:START,2040:DOWN,2100:A,2280:A,2460:A,2520:START,2640:A,2880:DOWN,2920:A,2980:START,3070:A";
++/// the main menu is up and takes buttons
++const HOLD_AT: u64 = 2030;
++/// the player's character select of VS Battle, nothing picked
++const SELECT_AT: u64 = 2450;
++/// the stage select, where a match starts from (docs\ROLLBACK.md, decision 18)
++const START_AT: u64 = 3400;
++/// from the main menu into a training fight
++const PRACTICE: &str = "2050:@255x165,2120:A,2400:A,2520:START,2640:A,2940:DOWN,3000:A,3120:START,3240:A,3600:A,3780:A,4000:A";
++const PRACTICE_AT: u64 = 4200;
++/// a start nobody answers
++const NO_ANSWER: Duration = Duration::from_secs(20);
++
++type Press = (u64, PadState, Option<(u16, u16)>);
++
++/// `300:A,420:DOWN+A,500:@160x120`, as the harness reads ZAKURO_INPUT
++fn presses(spec: &str) -> Vec<Press> {
++    spec.split(',')
++        .filter_map(|entry| {
++            let (frame, buttons) = entry.trim().split_once(':')?;
++            let mut touch = None;
++            let mut held = PadState::empty();
++            for name in buttons.split('+') {
++                if let Some((x, y)) = name.strip_prefix('@').and_then(|at| at.split_once('x')) {
++                    touch = Some((x.parse().ok()?, y.parse().ok()?));
++                    continue;
++                }
++                held |= match name {
++                    "A" => PadState::A,
++                    "B" => PadState::B,
++                    "START" => PadState::START,
++                    "UP" => PadState::UP,
++                    "DOWN" => PadState::DOWN,
++                    "LEFT" => PadState::LEFT,
++                    "RIGHT" => PadState::RIGHT,
++                    _ => return None,
++                };
++            }
++            Some((frame.parse().ok()?, held, touch))
++        })
++        .collect()
++}
++
++/// what the game does once a script is thru
++#[derive(Clone, Copy, PartialEq)]
++enum Then {
++    /// the states are made: to the hold point
++    Hold,
++    /// a training fight is on
++    Practice,
++}
++
++struct Script {
++    presses: Vec<Press>,
++    frame: u64,
++    until: u64,
++    then: Then,
++}
++
++/// where the game is for the launcher
++#[derive(Clone, Copy, PartialEq)]
++enum At {
++    Booting,
++    Ready,
++    Session,
++    Practice,
++    /// no game to drive: it stopped
++    Dead,
++}
++
++pub struct GameLink {
++    cmd: PathBuf,
++    status: PathBuf,
++    /// OP_NET_LOG, `{match}` in it is the match's id
++    net_log: Option<String>,
++    instance: u32,
++    /// <data>\netplay\<title id>
++    dir: PathBuf,
++    /// what the states were made from: the library's build, this program, the mods
++    key: String,
++    said: String,
++    polled: Instant,
++    script: Option<Script>,
++    at: At,
++    /// the last start's keys, a rematch after the session is gone starts it again
++    start: Vec<(String, String)>,
++    match_id: String,
++    /// a rematch was asked after this match of the session
++    again_after: Option<u32>,
++    connecting: Option<Instant>,
++    /// the stage selects the game had seen when it was put at its hold point: a pick past it is the player's
++    picks: u32,
++    /// a second game of a one PC test started while the first one makes the states: it waits for them
++    waiting: Option<Instant>,
++    /// the launcher said quit
++    pub quit: bool,
++}
++
++impl GameLink {
++    /// the link, when the launcher started the game
++    pub fn from_env() -> Option<GameLink> {
++        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
++        if var("OPFG_NET")? != "1" {
++            return None;
++        }
++        let mut link = GameLink {
++            cmd: var("OPFG_CMD")?.into(),
++            status: var("OPFG_STATUS")?.into(),
++            net_log: var("OP_NET_LOG").map(|path| path.to_string_lossy().into_owned()),
++            instance: var("OPFG_INSTANCE").and_then(|n| n.to_str()?.parse().ok()).unwrap_or(1),
++            dir: PathBuf::new(),
++            key: String::new(),
++            said: String::new(),
++            polled: Instant::now(),
++            script: None,
++            at: At::Booting,
++            start: Vec::new(),
++            match_id: String::new(),
++            again_after: None,
++            connecting: None,
++            picks: 0,
++            waiting: None,
++            quit: false,
++        };
++        // a command left from a game b4 isn't for this one
++        let _ = std::fs::remove_file(&link.cmd);
++        link.say("booting");
++        Some(link)
++    }
++
++    /// the console every player's states are made on
++    pub fn configure(config: &mut Config) {
++        config.clock = Some(CLOCK);
++        config.username = "Player".into();
++        config.console_id = CONSOLE_ID;
++    }
++
++    /// the game is loaded and no frame ran: its save folder is the link's, and it goes to the hold point,
++    /// right away w/ the states of this build at hand, thru a scripted first boot that makes them w/o
++    pub fn attach(&mut self, system: &mut System, data_dir: &Path, program: &Path) {
++        let id = system.title.as_ref().map_or(0, |title| title.program_id());
++        self.dir = data_dir.join("netplay").join(format!("{id:016X}"));
++        self.key = key(system, data_dir, program, id);
++        let user = self.dir.join(if self.instance > 1 { format!("user-{}", self.instance) } else { "user".into() });
++        system.services.fs.user_dir = user.clone();
++        log::info!(target: "opfg::link", "the launcher's game {}, states {} in {}", self.instance, self.key, self.dir.display());
++        if system.game_link().is_none() {
++            log::warn!(target: "opfg::link", "the recompiled library has no hand-written functions: no online match can start");
++        }
++        if self.made() {
++            self.restore_save(system);
++            match self.load(system, "hold") {
++                Ok(()) => return self.ready(system, false),
++                Err(error) => log::warn!(target: "opfg::link", "the hold state did not load ({error}): making the states again"),
++            }
++        }
++        // states of another build are of no use any more
++        for old in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
++            let name = old.file_name().to_string_lossy().into_owned();
++            if name.ends_with(".state") && !name.contains(&self.key) {
++                let _ = std::fs::remove_file(old.path());
++            }
++        }
++        // a first boot
++        let _ = std::fs::remove_dir_all(&user);
++        if self.instance > 1 {
++            // game 1 of the test makes them, two at once would write over each other
++            log::info!(target: "opfg::link", "waiting for game 1 to make the states of this build");
++            self.waiting = Some(Instant::now());
++            return;
++        }
++        log::info!(target: "opfg::link", "making the states of this build: a first boot, {START_AT} frames");
++        self.script = Some(Script { presses: presses(BOOT), frame: 0, until: START_AT, then: Then::Hold });
++    }
++
++    /// the states of this build and the save they were made on are all there
++    fn made(&self) -> bool {
++        [self.state("hold"), self.state("select"), self.state("start")].iter().all(|file| file.is_file()) && self.kept_save().is_dir()
++    }
++
++    fn state(&self, name: &str) -> PathBuf {
++        self.dir.join(format!("{name}-{}.state", self.key))
++    }
++
++    /// the save as it was when the start state was made, every session starts on it
++    fn kept_save(&self) -> PathBuf {
++        self.dir.join(format!("save-{}", self.key))
++    }
++
++    fn restore_save(&self, system: &System) {
++        let user = &system.services.fs.user_dir;
++        let _ = std::fs::remove_dir_all(user);
++        if let Err(error) = copy_dir(&self.kept_save(), user) {
++            log::warn!(target: "opfg::link", "could not put the save back in {}, {error}", user.display());
++        }
++    }
++
++    fn save(&self, system: &mut System, name: &str) {
++        let file = self.state(name);
++        let part = file.with_extension(format!("part{}", self.instance));
++        let saved = system.save_state().and_then(|bytes| {
++            std::fs::create_dir_all(&self.dir).map_err(|error| error.to_string())?;
++            std::fs::write(&part, bytes).map_err(|error| error.to_string())?;
++            std::fs::rename(&part, &file).map_err(|error| error.to_string())
++        });
++        match saved {
++            Ok(()) => log::info!(target: "opfg::link", "state kept, {}", file.display()),
++            Err(error) => log::error!(target: "opfg::link", "could not keep {}, {error}", file.display()),
++        }
++    }
++
++    fn load(&self, system: &mut System, name: &str) -> Result<(), String> {
++        let bytes = std::fs::read(self.state(name)).map_err(|error| error.to_string())?;
++        system.load_state(&bytes)
++    }
++
++    /// a script has the game: the app runs its frames as fast as they go and leaves the player's buttons out
++    pub fn scripting(&self) -> bool {
++        self.script.is_some()
++    }
++
++    /// one frame of the script
++    pub fn script_frame(&mut self, system: &mut System) {
++        let Some(script) = &mut self.script else { return };
++        let frame = script.frame;
++        if script.then == Then::Hold {
++            match frame {
++                HOLD_AT => self.save(system, "hold"),
++                SELECT_AT => self.save(system, "select"),
++                _ => {}
++            }
++        }
++        let script = self.script.as_mut().expect("checked above");
++        let held = || script.presses.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
++        let buttons = held().fold(PadState::empty(), |all, (_, buttons, _)| all | *buttons);
++        let touch = held().find_map(|(.., touch)| *touch);
++        system.set_input(InputState { buttons, touch, ..InputState::default() });
++        let outcome = system.run_frame();
++        script.frame += 1;
++        let done = script.frame >= script.until;
++        let then = script.then;
++        if outcome != FrameOutcome::Completed {
++            self.script = None;
++            self.at = At::Dead;
++            self.say("error the game stopped");
++        } else if done {
++            self.script = None;
++            match then {
++                Then::Hold => {
++                    self.save(system, "start");
++                    // whole or not there, for a game that waits for it
++                    let kept = self.kept_save();
++                    let part = kept.with_extension("part");
++                    let _ = std::fs::remove_dir_all(&kept);
++                    let _ = std::fs::remove_dir_all(&part);
++                    if let Err(error) = copy_dir(&system.services.fs.user_dir, &part).and_then(|()| std::fs::rename(&part, &kept)) {
++                        log::error!(target: "opfg::link", "could not keep the save in {}, {error}", kept.display());
++                    }
++                    match self.load(system, "hold") {
++                        Ok(()) => self.ready(system, false),
++                        Err(error) => {
++                            self.at = At::Dead;
++                            self.say(&format!("error {}", plain(&error)));
++                        }
++                    }
++                }
++                Then::Practice => {
++                    self.at = At::Practice;
++                    self.say("in_match match=practice");
++                }
++            }
++        }
++    }
++
++    /// at the hold point
++    fn ready(&mut self, system: &System, select: bool) {
++        self.at = At::Ready;
++        self.again_after = None;
++        self.connecting = None;
++        self.picks = system.session_pick().map_or(0, |(count, _)| count);
++        self.say(if select { "ready at=select" } else { "ready" });
++    }
++
++    /// the first line of status.txt, when it changes
++    fn say(&mut self, line: &str) {
++        if line == self.said {
++            return;
++        }
++        self.said = line.to_owned();
++        log::info!(target: "opfg::link", "status: {line}");
++        let part = self.status.with_extension("txt.tmp");
++        if std::fs::write(&part, format!("{line}\n")).is_err() {
++            log::warn!(target: "opfg::link", "could not write {}", part.display());
++            return;
++        }
++        // the launcher may be reading it
++        for _ in 0..200 {
++            if std::fs::rename(&part, &self.status).is_ok() {
++                return;
++            }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        log::warn!(target: "opfg::link", "could not replace {}", self.status.display());
++    }
++
++    /// the launcher's next command, claimed by taking the file
++    fn take(&mut self) -> Option<String> {
++        if self.polled.elapsed() < Duration::from_millis(50) {
++            return None;
++        }
++        self.polled = Instant::now();
++        let taken = self.cmd.with_extension("txt.taken");
++        std::fs::rename(&self.cmd, &taken).ok()?;
++        let text = std::fs::read_to_string(&taken).ok()?;
++        Some(text.lines().next().unwrap_or("").trim().to_owned())
++    }
++
++    /// once a frame of the app, w/ the game when one runs: the launcher's command and what the session came to
++    pub fn tick(&mut self, mut system: Option<&mut System>) {
++        if system.is_none() && self.at != At::Dead {
++            self.at = At::Dead;
++            self.say("error the game stopped");
++        }
++        if let (Some(since), Some(system)) = (self.waiting, system.as_deref_mut()) {
++            if self.made() {
++                self.waiting = None;
++                self.restore_save(system);
++                match self.load(system, "hold") {
++                    Ok(()) => self.ready(system, false),
++                    Err(error) => self.say(&format!("error {}", plain(&error))),
++                }
++            } else if since.elapsed() > Duration::from_secs(180) {
++                self.waiting = None;
++                self.at = At::Dead;
++                self.say("error no states");
++            }
++        }
++        if let Some(line) = self.take() {
++            log::info!(target: "opfg::link", "command: {line}");
++            let mut tokens = line.split_whitespace();
++            let verb = tokens.next().unwrap_or("");
++            let keys: Vec<(String, String)> = tokens.filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), value.to_owned())).collect();
++            match (verb, system.as_deref_mut()) {
++                ("quit", system) => {
++                    if let Some(system) = system {
++                        system.session_end();
++                    }
++                    self.quit = true;
++                }
++                ("crash", _) if std::env::var_os("OPFG_TEST_CRASH").is_some() => {
++                    // a test of the crash line: an access violation, as a fault in the game's code would be
++                    log::warn!(target: "opfg::link", "crashing on purpose (OPFG_TEST_CRASH)");
++                    unsafe { std::ptr::write_volatile(8 as *mut u8, 0) };
++                }
++                (_, None) => self.say("error the game stopped"),
++                ("park" | "hold", Some(system)) => {
++                    system.session_end();
++                    let select = verb == "hold";
++                    match self.load(system, if select { "select" } else { "hold" }) {
++                        Ok(()) => self.ready(system, select),
++                        Err(error) => self.say(&format!("error {}", plain(&error))),
++                    }
++                }
++                ("start", Some(system)) => self.start(system, keys),
++                ("rematch", Some(system)) => self.rematch(system, keys),
++                // the menu after a match is the launcher's own for a game that doesn't draw it
++                ("ask", _) => {}
++                _ => self.say(&format!("error bad command {}", plain(verb))),
++            }
++        }
++        if let (At::Session, Some(system)) = (self.at, system) {
++            self.watch(system);
++        }
++    }
++
++    fn start(&mut self, system: &mut System, keys: Vec<(String, String)>) {
++        let get = |name: &str| keys.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
++        let id = get("match").unwrap_or("match").to_owned();
++        if self.at == At::Session && id == self.match_id {
++            // the launcher sends a start again when it saw no answer in time
++            return;
++        }
++        if self.at != At::Ready {
++            return self.say("error not at the hold point");
++        }
++        match get("mode").unwrap_or("battle") {
++            "practice" => {
++                if let Err(error) = self.load(system, "hold") {
++                    return self.say(&format!("error {}", plain(&error)));
++                }
++                self.match_id = "practice".into();
++                self.at = At::Booting;
++                self.say("starting match=practice");
++                self.script = Some(Script { presses: presses(PRACTICE), frame: HOLD_AT, until: PRACTICE_AT, then: Then::Practice });
++            }
++            "battle" if get("watch").is_none() => {
++                self.match_id = id;
++                self.start = keys.clone();
++                self.begin(system);
++            }
++            _ => self.say("error bad command start"),
++        }
++    }
++
++    /// starts the session the kept start asks for
++    fn begin(&mut self, system: &mut System) {
++        let get = |name: &str| self.start.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
++        let number = |name: &str| get(name).and_then(|value| value.parse::<u32>().ok());
++        let side = number("side").unwrap_or(1).clamp(1, 2) as u8 - 1;
++        // the team: the launcher's when it names one, else what the player picked on the game's own character select
++        // since the hold point, else the first fighter alone (nobody picked: a test w/o a player)
++        let named = get(if side == 0 { "p1" } else { "p2" }).filter(|team| *team != "-").and_then(Team::parse);
++        let picked = system.session_pick().filter(|(count, _)| *count > self.picks).map(|(_, team)| team);
++        let team = match (named, picked) {
++            (Some(team), _) => team,
++            (None, Some(team)) => team,
++            (None, None) => {
++                log::warn!(target: "opfg::link", "no team named and none picked on the character select: the first fighter alone");
++                Team::parse("500").expect("a fighter's id")
++            }
++        };
++        let setup = (|| {
++            Some(SessionSetup {
++                side,
++                port: number("local_port")? as u16,
++                peer: get("remote")?.parse().ok()?,
++                delay: number("delay").unwrap_or(2),
++                seed: number("seed").unwrap_or(0),
++                stage: number("stage").unwrap_or(0) as u16,
++                rounds: number("rounds").unwrap_or(1) as u8,
++                time: number("time").unwrap_or(0) as u8,
++                team,
++                start_state: self.state("start"),
++                log: self.net_log.as_ref().map(|path| path.replace("{match}", &self.match_id).into()),
++            })
++        })();
++        let Some(setup) = setup else {
++            return self.say("error bad command start");
++        };
++        // both sides start on the same save on disk too
++        self.restore_save(system);
++        match system.session_start(setup) {
++            Ok(()) => {
++                self.at = At::Session;
++                self.again_after = None;
++                self.connecting = Some(Instant::now());
++                self.say(&format!("starting match={}", self.match_id));
++            }
++            Err(error) => self.say(&format!("error {}", plain(&error))),
++        }
++    }
++
++    fn rematch(&mut self, system: &mut System, keys: Vec<(String, String)>) {
++        if self.start.is_empty() || !matches!(self.at, At::Session | At::Ready) {
++            return self.say("error bad command rematch");
++        }
++        for (key, value) in keys {
++            match self.start.iter_mut().find(|(name, _)| *name == key) {
++                Some(kept) => kept.1 = value,
++                None => self.start.push((key, value)),
++            }
++        }
++        if let Some(id) = self.start.iter().find(|(key, _)| key == "match") {
++            self.match_id = id.1.clone();
++        }
++        match system.session_state() {
++            SessionState::Result { number, .. } => {
++                system.session_choose(Choice::Again);
++                self.again_after = Some(number);
++                self.say(&format!("starting match={}", self.match_id));
++            }
++            // the session is over: another one
++            _ => {
++                system.session_end();
++                self.begin(system);
++            }
++        }
++    }
++
++    /// what the session came to since the last look
++    fn watch(&mut self, system: &mut System) {
++        let id = self.match_id.clone();
++        let state = system.session_state();
++        if !matches!(state, SessionState::Connecting) {
++            self.connecting = None;
++        }
++        match state {
++            SessionState::None => {}
++            SessionState::Connecting if self.connecting.is_some_and(|since| since.elapsed() > NO_ANSWER) => {
++                system.session_end();
++                self.connecting = None;
++                self.say("error no connection");
++            }
++            SessionState::Connecting | SessionState::Loading => self.say(&format!("starting match={id}")),
++            SessionState::InMatch { .. } => {
++                self.again_after = None;
++                self.say(&format!("in_match match={id}"));
++            }
++            // waiting for the other side's answer to a rematch keeps saying so
++            SessionState::Result { number, .. } if self.again_after == Some(number) => {}
++            SessionState::Result { winner, .. } => {
++                // a versus match of this game is one round
++                let (winner, one, two) = match winner {
++                    Some(0) => (1, 1, 0),
++                    Some(_) => (2, 0, 1),
++                    None => (0, 0, 0),
++                };
++                self.say(&format!("result winner={winner} p1_rounds={one} p2_rounds={two} match={id}"));
++            }
++            // after a result: the launcher has the result, and parks the game when it's done w/ it
++            SessionState::Ended(End::Left) if self.said.starts_with("result ") => {}
++            SessionState::Ended(End::Left | End::Gone) => self.say(&format!("disconnected match={id}")),
++            SessionState::Ended(End::Desync { frame }) => self.say(&format!("desync frame={frame} match={id}")),
++            SessionState::Ended(End::Refused(why) | End::Failed(why)) => self.say(&format!("error {}", plain(&why))),
++        }
++    }
++}
++
++/// a line the launcher's file takes: plain ASCII, no line ends
++fn plain(text: &str) -> String {
++    text.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' }).collect::<String>().trim().to_owned()
++}
++
++fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
++    std::fs::create_dir_all(to)?;
++    for entry in std::fs::read_dir(from)? {
++        let entry = entry?;
++        let target = to.join(entry.file_name());
++        if entry.file_type()?.is_dir() {
++            copy_dir(&entry.path(), &target)?;
++        } else {
++            std::fs::copy(entry.path(), target)?;
++        }
++    }
++    Ok(())
++}
++
++/// what the kept states depend on, in 16 digits: the recompiled library's build, this program, and the mods laid over
++/// the game (another language's files are another start of a match)
++fn key(system: &System, data_dir: &Path, program: &Path, id: u64) -> String {
++    let mut hash = 0xCBF2_9CE4_8422_2325u64;
++    let mut add = |bytes: &[u8]| {
++        for byte in bytes {
++            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3);
++        }
++    };
++    add(b"opfg states 1");
++    add(BOOT.as_bytes());
++    if let Some(link) = system.game_link() {
++        add(&link.build);
++    }
++    if let Ok(meta) = std::fs::metadata(program) {
++        add(&meta.len().to_le_bytes());
++        let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
++        add(&modified.map_or(0, |time| time.as_secs()).to_le_bytes());
++    }
++    let mut files = Vec::new();
++    list(&zakuro_core::mods::dir(data_dir, id), &mut files);
++    files.sort();
++    for file in files {
++        add(file.to_string_lossy().as_bytes());
++        add(&std::fs::read(&file).unwrap_or_default());
++    }
++    format!("{hash:016x}")
++}
++
++fn list(dir: &Path, files: &mut Vec<PathBuf>) {
++    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
++        match entry.file_type() {
++            Ok(kind) if kind.is_dir() => list(&entry.path(), files),
++            Ok(_) => files.push(entry.path()),
++            Err(_) => {}
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn scripts_parse_whole() {
++        assert_eq!(presses(BOOT).len(), BOOT.split(',').count());
++        assert_eq!(presses(PRACTICE).len(), PRACTICE.split(',').count());
++        assert_eq!(presses("500:@160x120")[0], (500, PadState::empty(), Some((160, 120))));
++        assert_eq!(presses("7:DOWN+A")[0], (7, PadState::DOWN | PadState::A, None));
++    }
++
++    #[test]
++    fn status_text_is_plain() {
++        assert_eq!(plain("the other side\nstarts from another state \u{e9}"), "the other side starts from another state");
++    }
++}
+diff --git a/crates/zakuro/src/report.rs b/crates/zakuro/src/report.rs
+index becb927..cbee22f 100644
+--- a/crates/zakuro/src/report.rs
++++ b/crates/zakuro/src/report.rs
+@@ -92,6 +92,10 @@ pub fn init() {
+         let mut sink = SINK.lock().unwrap_or_else(PoisonError::into_inner);
+         if let Some(file) = &mut sink.file {
+             let _ = writeln!(file, "{line}\n{backtrace}");
++            // OPFG: the launcher takes a failing exit for a crash when the log ends w/ this line
++            if CRASH_LINES.load(std::sync::atomic::Ordering::Relaxed) {
++                let _ = writeln!(file, "crash: panic at zakuro+0x0 in thread '{}': {}", thread.name().unwrap_or("<unnamed>"), info.to_string().replace('\n', " "));
++            }
+         }
+         sink.keep(line);
+         drop(sink);
+@@ -99,6 +103,89 @@ pub fn init() {
+     }));
+ }
+ 
++/// OPFG: the launcher's game says in its log how it died
++static CRASH_LINES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// OPFG: from now on a panic and an exception nothing handles leave `crash: <code> at <module>+<offset> ...` as the
++/// log's last line, which is how the launcher tells a crash (docs\LAUNCHER.md 4.4 in the OPFG repository)
++pub fn crash_lines() {
++    CRASH_LINES.store(true, std::sync::atomic::Ordering::Relaxed);
++    #[cfg(windows)]
++    unsafe {
++        seh::SetUnhandledExceptionFilter(Some(seh::unhandled));
++    }
++}
++
++#[cfg(windows)]
++mod seh {
++    use std::ffi::c_void;
++    use std::io::Write;
++
++    #[repr(C)]
++    pub struct Record {
++        code: u32,
++        flags: u32,
++        record: *mut Record,
++        address: *mut c_void,
++    }
++
++    #[repr(C)]
++    pub struct Pointers {
++        record: *mut Record,
++        context: *mut c_void,
++    }
++
++    #[link(name = "kernel32")]
++    extern "system" {
++        pub fn SetUnhandledExceptionFilter(filter: Option<unsafe extern "system" fn(*mut Pointers) -> i32>) -> *mut c_void;
++        fn GetModuleHandleExW(flags: u32, address: *const u16, module: *mut *mut c_void) -> i32;
++        fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
++        fn GetCurrentThreadId() -> u32;
++    }
++
++    /// writes the crash line and lets the exception end the process w/ its code
++    pub unsafe extern "system" fn unhandled(pointers: *mut Pointers) -> i32 {
++        let (code, address) = match pointers.as_ref().and_then(|pointers| pointers.record.as_ref()) {
++            Some(record) => (record.code, record.address as usize),
++            None => (0, 0),
++        };
++        // the module the address is in, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS w/o taking a reference
++        let mut module = std::ptr::null_mut();
++        let mut name = [0u16; 520];
++        let mut place = format!("0x{address:X}");
++        if GetModuleHandleExW(4 | 2, address as *const u16, &mut module) != 0 && !module.is_null() {
++            let length = GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) as usize;
++            let path = String::from_utf16_lossy(&name[..length.min(name.len())]);
++            let file = path.rsplit(['\\', '/']).next().unwrap_or("");
++            place = format!("{file}+0x{:X}", address.wrapping_sub(module as usize));
++        }
++        let line = format!("crash: {code:08X} at {place} on thread {}", GetCurrentThreadId());
++        // the thread that crashed may hold the log
++        if let Ok(mut sink) = super::SINK.try_lock() {
++            if let Some(file) = &mut sink.file {
++                let _ = writeln!(file, "{line}");
++                let _ = file.flush();
++            }
++        }
++        eprintln!("{line}");
++        // EXCEPTION_CONTINUE_SEARCH
++        0
++    }
++}
++
++/// OPFG: writes the log to that file from now on (the launcher's OPFG_LOG), starting w/ what was logged b4
++pub fn to_path(path: &Path) {
++    if let Some(dir) = path.parent() {
++        let _ = std::fs::create_dir_all(dir);
++    }
++    let Ok(mut file) = File::create(path) else { return };
++    let mut sink = SINK.lock().unwrap_or_else(PoisonError::into_inner);
++    for line in &sink.recent {
++        let _ = writeln!(file, "{line}");
++    }
++    sink.file = Some(file);
++}
++
+ /// the GPU a presenter's line names, Vulkan on the device, or OpenGL in its version on the renderer, w/ which of the two
+ fn device(message: &str) -> Option<String> {
+     if let Some(rest) = message.strip_prefix("Vulkan on ") {
+-- 
+2.55.0.windows.2
+

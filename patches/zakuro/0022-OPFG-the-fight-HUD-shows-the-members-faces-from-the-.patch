@@ -1,0 +1,772 @@
+From 5d841fe0e231ffefabb0ad8ea3acd675c2a09ad6 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 07:37:28 -0500
+Subject: [PATCH 22/81] OPFG: the fight HUD shows the members' faces from the
+ player's own game, and the triggers' marks
+
+A fighter's plate shows the face of the game's own life bar, an assist's square the head of its card: the
+files are read from the RomFS of the game image when a fight's HUD comes on (faces.rs: the names by id, the
+HIP header, ETC1A4 by the GPU crate's decoder), nothing of them is in the program. Where the game has no
+such file the plain box stays. The local side's second and third card have LT and RT under them, letters of
+our own. The state is told by a line around the box (in play, ready, out), a darker picture (bench, short
+gauge, down) and a cover that shrinks w/ the wait; an assist's cost is a row of dots. The log names who is
+in the teams and how many have a face. hud_picture draws the same over a harness frame (game=, local=) and
+writes single faces (--faces). 88 unit tests.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/examples/hud_picture.rs |  67 +++++++-
+ crates/zakuro/src/faces.rs            | 237 ++++++++++++++++++++++++++
+ crates/zakuro/src/hud.rs              | 185 ++++++++++++++++----
+ crates/zakuro/src/lib.rs              |  35 +++-
+ 4 files changed, 480 insertions(+), 44 deletions(-)
+ create mode 100644 crates/zakuro/src/faces.rs
+
+diff --git a/crates/zakuro/examples/hud_picture.rs b/crates/zakuro/examples/hud_picture.rs
+index f24ad06..dd57677 100644
+--- a/crates/zakuro/examples/hud_picture.rs
++++ b/crates/zakuro/examples/hud_picture.rs
+@@ -1,22 +1,57 @@
+ //! OPFG: the fight HUD drawn over a picture of a fight, by the app's own code, w/o a window
+ //!
+-//!     hud_picture <frame.png> <out.png> <address>=<file> ...
++//!     hud_picture <frame.png> <out.png> [game=<game.cxi>] [local=<side>] <address>=<file> ...
++//!     hud_picture --faces <game.cxi> <out folder> <id> ...
+ //!
+ //! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale); each
+ //! <address>=<file> is a piece of the game's memory at that frame (hex address, the bytes in a file), enough of
+-//! them for what `hud.rs` reads. the picture written is the top screen w/ the HUD on it, and the HUD's values are
+-//! printed. tools\build\hud_picture.py in the OPFG repository makes the pieces w/ the harness and runs this
++//! them for what `hud.rs` reads. w/ game= the members' faces come from that image of the game, as in the app; local=
++//! is the side played (0 when not given, `none` for no trigger marks). the picture written is the top screen w/
++//! the HUD on it, and the HUD's values are printed. --faces writes the pictures the HUD shows of those members,
++//! and each one's whole file beside it. tools\build\hud_picture.py in the OPFG repository makes the pieces w/ the harness and runs this
+ 
+ use zakuro::hud::{Hud, SCREEN};
+ 
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
++    if args.len() >= 4 && args[0] == "--faces" {
++        // the pictures the HUD shows of these ids, as it shows them, each to a file of its own
++        let title = zakuro_fs::Title::load(&args[1]).unwrap_or_else(|error| panic!("{}: {error}", args[1]));
++        for id in args[3..].iter().map(|id| id.parse::<u32>().expect("an id")) {
++            for side in 0..2 {
++                match zakuro::faces::load(&title, id, side) {
++                    Some(picture) => {
++                        let out = format!("{}/{id}-{}-{side}.png", args[2], zakuro::faces::name(id).unwrap_or("none"));
++                        image::RgbaImage::from_raw(picture.width as u32, picture.height as u32, picture.rgba).unwrap().save(&out).unwrap();
++                        println!("wrote {out}");
++                    }
++                    None => println!("{id} side {side}: no picture ({:?})", zakuro::faces::file(id, side)),
++                }
++                // and the whole file, to see what the HUD cuts from it
++                let whole = zakuro::faces::file(id, side)
++                    .and_then(|file| title.romfs.as_ref()?.lookup(&file).ok())
++                    .and_then(|entry| zakuro::faces::decode(title.read_romfs(&entry, 0, entry.data_size as usize)?));
++                if let Some(picture) = whole.filter(|_| side == 0) {
++                    let out = format!("{}/{id}-file.png", args[2]);
++                    image::RgbaImage::from_raw(picture.width as u32, picture.height as u32, picture.rgba).unwrap().save(&out).unwrap();
++                }
++            }
++        }
++        return;
++    }
+     if args.len() < 3 {
+-        eprintln!("hud_picture <frame.png> <out.png> <address>=<file> ...");
++        eprintln!("hud_picture <frame.png> <out.png> [game=<game.cxi>] [local=<side>] <address>=<file> ...");
+         std::process::exit(2);
+     }
++    let named = |name: &str| args[2..].iter().find_map(|piece| piece.strip_prefix(name)?.strip_prefix('='));
++    let title = named("game").map(|game| zakuro_fs::Title::load(game).unwrap_or_else(|error| panic!("{game}: {error}")));
++    let local = match named("local") {
++        Some("none") => None,
++        side => Some(side.map_or(0, |side| side.parse::<usize>().expect("local=0, 1 or none"))),
++    };
+     let pieces: Vec<(u32, Vec<u8>)> = args[2..]
+         .iter()
++        .filter(|piece| !piece.starts_with("game=") && !piece.starts_with("local="))
+         .map(|piece| {
+             let (address, file) = piece.split_once('=').expect("<address>=<file>");
+             let address = u32::from_str_radix(address.trim_start_matches("0x"), 16).expect("a hex address");
+@@ -42,15 +77,33 @@ fn main() {
+     let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
+     let scale = frame.width() as f32 / SCREEN.0;
+     let mut top = image::imageops::crop_imm(&frame, 0, 0, frame.width(), (SCREEN.1 * scale) as u32).to_image();
+-    for shape in hud.shapes() {
++    let mut faces = zakuro::faces::Faces::default();
++    if let Some(title) = &title {
++        let members = hud.teams.iter().enumerate().flat_map(|(side, team)| team.ids.iter().map(move |&id| (id, side)));
++        let (read, found) = faces.want(title, members);
++        println!("{found} of {read} pictures read from the game");
++    }
++    for shape in hud.shapes(local) {
+         let (x0, y0) = ((shape.x * scale).round() as i64, (shape.y * scale).round() as i64);
+         let (x1, y1) = (((shape.x + shape.w) * scale).round() as i64, ((shape.y + shape.h) * scale).round() as i64);
+-        let alpha = shape.color[3] as u32;
++        // the member's face made the box's size and multiplied w/ its tint, as the window's painter does; else the plain box
++        let face = shape.face.and_then(|face| Some((faces.picture(face.id, face.side)?, face.tint))).map(|(picture, tint)| {
++            let picture = image::RgbaImage::from_raw(picture.width as u32, picture.height as u32, picture.rgba.clone()).unwrap();
++            (image::imageops::resize(&picture, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32, image::imageops::FilterType::Triangle), tint)
++        });
+         for y in y0.max(0)..y1.min(top.height() as i64) {
+             for x in x0.max(0)..x1.min(top.width() as i64) {
++                let color = match &face {
++                    Some((picture, tint)) => {
++                        let texel = picture.get_pixel((x - x0) as u32, (y - y0) as u32).0;
++                        [0, 1, 2, 3].map(|channel| (texel[channel] as u32 * tint[channel] as u32 / 255) as u8)
++                    }
++                    None => shape.color,
++                };
++                let alpha = color[3] as u32;
+                 let pixel = top.get_pixel_mut(x as u32, y as u32);
+                 for channel in 0..3 {
+-                    pixel.0[channel] = ((shape.color[channel] as u32 * alpha + pixel.0[channel] as u32 * (255 - alpha)) / 255) as u8;
++                    pixel.0[channel] = ((color[channel] as u32 * alpha + pixel.0[channel] as u32 * (255 - alpha)) / 255) as u8;
+                 }
+             }
+         }
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+new file mode 100644
+index 0000000..1062677
+--- /dev/null
++++ b/crates/zakuro/src/faces.rs
+@@ -0,0 +1,237 @@
++//! OPFG: the faces on our fight HUD (hud.rs), read from the player's own game when a fight needs them: none of
++//! them is in this program. a fighter's is the face of the game's own life bar, an assist's is its card of the
++//! bottom screen, cut to the head. docs\formats\FACES.md in the OPFG repository has the files and how they were
++//! checked; the names are the game's file names of One Piece: Great Pirate Colosseum
++
++use std::collections::HashMap;
++
++use zakuro_gpu::texture::{sample_texel, TextureFormat};
++
++/// the fighters, ids 500 to 522
++const FIGHTERS: [&str; 23] = [
++    "lufy", "zoro", "sanj", "robi", "fran", "nami", "chop", "usop", "brok", "sabo", "bart", "akai", "dofy", "jinb", "hanc", "tlow", "ukid", "fuji",
++    "tech", "teso", "luci", "cave", "asce",
++];
++/// the assists, ids 523 to 624, in the order of the game's own list of them
++const ASSISTS: [&str; 102] = [
++    "wrgo", "diam", "tole", "pika", "bepo", "blmy", "caes", "dazu", "bonc", "bibi", "koar", "srhs", "gome", "miho", "pink", "suga", "baby", "lyly",
++    "jack", "shee", "rebe", "culo", "mans", "hody", "pero", "kine", "momo", "kanj", "kuma", "mori", "alub", "siro", "sisi", "jozz", "mark", "sato",
++    "syur", "geda", "oumu", "syan", "herc", "tiba", "hare", "mthr", "thun", "mary", "guro", "ewan", "maze", "aron", "coby", "tasi", "kilr", "hoke",
++    "apou", "jewe", "marg", "ssgo", "saii", "hail", "ooro", "ideo", "reoo", "blgr", "vano", "uluj", "garp", "capo", "calu", "croc", "duba", "baje",
++    "shan", "siry", "span", "smok", "seng", "band", "wada", "neko", "docq", "inua", "bugy", "keim", "hach", "kuza", "bors", "enel", "wand", "dora",
++    "dice", "tana", "cari", "bacc", "drak", "lafy", "rais", "peko", "msya", "kaid", "nnam", "nrob",
++];
++const FIRST_FIGHTER: u32 = 500;
++const FIRST_ASSIST: u32 = 523;
++
++/// the game's name of a fighter or an assist
++pub fn name(id: u32) -> Option<&'static str> {
++    match id {
++        FIRST_FIGHTER..FIRST_ASSIST => FIGHTERS.get((id - FIRST_FIGHTER) as usize).copied(),
++        _ => ASSISTS.get(id.checked_sub(FIRST_ASSIST)? as usize).copied(),
++    }
++}
++
++/// the file of its picture in the game's RomFS; a fighter has one a side, the second the first mirrored
++pub fn file(id: u32, side: usize) -> Option<String> {
++    let name = name(id)?;
++    Some(match id < FIRST_ASSIST {
++        true => format!("data_n3ds/ETC/OP_FaceIcon/BT_{}P_{name}.hip", side.min(1) + 1),
++        false => format!("data_n3ds/Bottom/op_char/char_A_{name}.hip"),
++    })
++}
++
++/// a picture, four bytes a pixel: red, green, blue, and how solid
++#[derive(Clone, Debug, PartialEq)]
++pub struct Picture {
++    pub width: usize,
++    pub height: usize,
++    pub rgba: Vec<u8>,
++}
++
++/// the pictures' kind of the game's HIP files: 16 bytes of header, a palette that is not used, then ETC1A4 as the
++/// console's GPU takes it
++const HIP_ETC1A4: u32 = 0x4000_0001;
++const HIP_DATA: usize = 16 + 1024;
++
++pub fn decode(hip: &[u8]) -> Option<Picture> {
++    if hip.len() < HIP_DATA || u32::from_le_bytes(hip[0..4].try_into().ok()?) != HIP_ETC1A4 {
++        return None;
++    }
++    let width = u16::from_le_bytes([hip[4], hip[5]]) as usize;
++    let height = u16::from_le_bytes([hip[6], hip[7]]) as usize;
++    let data = &hip[HIP_DATA..];
++    // a byte a pixel, in whole tiles of 8 x 8
++    if width == 0 || height == 0 || width % 8 != 0 || height % 8 != 0 || data.len() != width * height {
++        return None;
++    }
++    let mut rgba = Vec::with_capacity(width * height * 4);
++    for y in 0..height {
++        for x in 0..width {
++            rgba.extend(sample_texel(data, TextureFormat::Etc1A4, width as u32, x as u32, y as u32));
++        }
++    }
++    Some(Picture { width, height, rgba })
++}
++
++impl Picture {
++    /// a part of it, made smaller by whole pixels: each pixel the mean of `by` x `by` of the part
++    pub fn part(&self, left: usize, top: usize, width: usize, height: usize, by: usize) -> Picture {
++        let (width, height) = (width.min(self.width.saturating_sub(left)) / by, height.min(self.height.saturating_sub(top)) / by);
++        let mut rgba = Vec::with_capacity(width * height * 4);
++        for y in 0..height {
++            for x in 0..width {
++                let mut sum = [0u32; 4];
++                for (dx, dy) in (0..by).flat_map(|dy| (0..by).map(move |dx| (dx, dy))) {
++                    let at = ((top + y * by + dy) * self.width + left + x * by + dx) * 4;
++                    let alpha = self.rgba[at + 3] as u32;
++                    // weighed by how solid, a clear pixel has no colour to give
++                    for channel in 0..3 {
++                        sum[channel] += self.rgba[at + channel] as u32 * alpha;
++                    }
++                    sum[3] += alpha;
++                }
++                match sum[3] {
++                    0 => rgba.extend([0, 0, 0, 0]),
++                    alpha => rgba.extend([(sum[0] / alpha) as u8, (sum[1] / alpha) as u8, (sum[2] / alpha) as u8, (alpha / (by * by) as u32) as u8]),
++                }
++            }
++        }
++        Picture { width, height, rgba }
++    }
++}
++
++/// an assist's card is 102 x 80 in the corner of its 128 x 128, a frame of 3 around the figure from the chest up:
++/// the square in the middle of it, w/ the head, is what the HUD shows
++const CARD_HEAD: (usize, usize, usize) = (15, 3, 72);
++
++/// what the HUD shows of a member's file
++fn shown(id: u32, picture: Picture) -> Picture {
++    let (left, top, size) = CARD_HEAD;
++    match id >= FIRST_ASSIST && picture.width >= left + size && picture.height >= top + size {
++        true => picture.part(left, top, size, size, 1),
++        false => picture,
++    }
++}
++
++/// the picture of a member from the game's own files, None where the game has none (the HUD keeps its plain box)
++pub fn load(title: &zakuro_fs::Title, id: u32, side: usize) -> Option<Picture> {
++    let entry = title.romfs.as_ref()?.lookup(&file(id, side)?).ok()?;
++    let hip = title.read_romfs(&entry, 0, entry.data_size as usize)?;
++    Some(shown(id, decode(hip)?))
++}
++
++/// the faces a fight has asked for so far, each read once
++#[derive(Default)]
++pub struct Faces {
++    pictures: HashMap<(u32, usize), Option<Picture>>,
++    textures: HashMap<(u32, usize), egui::TextureHandle>,
++}
++
++impl Faces {
++    /// reads what is not here yet of these members' pictures (id and side); how many it read now and how many
++    /// of those the game had
++    pub fn want(&mut self, title: &zakuro_fs::Title, members: impl Iterator<Item = (u32, usize)>) -> (usize, usize) {
++        let (mut read, mut found) = (0, 0);
++        for (id, side) in members {
++            // an assist's card is the same on both sides
++            let key = (id, if id < FIRST_ASSIST { side.min(1) } else { 0 });
++            if name(id).is_some() && !self.pictures.contains_key(&key) {
++                let picture = load(title, key.0, key.1);
++                read += 1;
++                found += picture.is_some() as usize;
++                self.pictures.insert(key, picture);
++            }
++        }
++        (read, found)
++    }
++
++    pub fn picture(&self, id: u32, side: usize) -> Option<&Picture> {
++        self.pictures.get(&(id, if id < FIRST_ASSIST { side.min(1) } else { 0 }))?.as_ref()
++    }
++
++    /// the picture as the window's painter takes it
++    pub fn texture(&mut self, ctx: &egui::Context, id: u32, side: usize) -> Option<egui::TextureId> {
++        let key = (id, if id < FIRST_ASSIST { side.min(1) } else { 0 });
++        if let Some(texture) = self.textures.get(&key) {
++            return Some(texture.id());
++        }
++        let picture = self.pictures.get(&key)?.as_ref()?;
++        let image = egui::ColorImage::from_rgba_unmultiplied([picture.width, picture.height], &picture.rgba);
++        let texture = ctx.load_texture(format!("opfg face {id} {}", key.1), image, egui::TextureOptions::LINEAR);
++        let id = texture.id();
++        self.textures.insert(key, texture);
++        Some(id)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_id_of_the_game_has_a_file() {
++        assert_eq!(file(500, 0).as_deref(), Some("data_n3ds/ETC/OP_FaceIcon/BT_1P_lufy.hip"));
++        assert_eq!(file(522, 1).as_deref(), Some("data_n3ds/ETC/OP_FaceIcon/BT_2P_asce.hip"));
++        assert_eq!(file(523, 1).as_deref(), Some("data_n3ds/Bottom/op_char/char_A_wrgo.hip"));
++        assert_eq!(file(624, 0).as_deref(), Some("data_n3ds/Bottom/op_char/char_A_nrob.hip"));
++        // no member, a fighter of the other game, past the last assist
++        for id in [0, 0xFFFF, 24, 200, 499, 625] {
++            assert_eq!(file(id, 0), None, "{id}");
++        }
++        let mut names: Vec<&str> = FIGHTERS.iter().chain(&ASSISTS).copied().collect();
++        names.sort();
++        names.dedup();
++        assert_eq!(names.len(), 125, "no name twice");
++    }
++
++    /// a HIP of one colour: every 4 x 4 block the same ETC1 block (both halves that colour, no change), fully solid
++    fn hip(width: u16, height: u16, [r, g, b]: [u8; 3]) -> Vec<u8> {
++        let mut hip = Vec::new();
++        hip.extend(HIP_ETC1A4.to_le_bytes());
++        hip.extend([width.to_le_bytes(), height.to_le_bytes(), width.to_le_bytes(), height.to_le_bytes()].concat());
++        hip.extend([0; 4]);
++        hip.extend([0; 1024]);
++        // individual mode: four bits a channel for each half; table 0 w/ every pixel on its smaller step up
++        let block = ((r as u64 >> 4) * 0x11) << 56 | ((g as u64 >> 4) * 0x11) << 48 | ((b as u64 >> 4) * 0x11) << 40;
++        for _ in 0..(width as usize * height as usize) / 16 {
++            hip.extend(u64::MAX.to_le_bytes());
++            hip.extend(block.to_le_bytes());
++        }
++        hip
++    }
++
++    #[test]
++    fn a_hip_decodes_to_its_size_and_colour() {
++        let picture = decode(&hip(64, 32, [0xF0, 0x80, 0x10])).unwrap();
++        assert_eq!((picture.width, picture.height, picture.rgba.len()), (64, 32, 64 * 32 * 4));
++        for pixel in picture.rgba.chunks(4) {
++            // the block's colour and its smallest step
++            assert_eq!(pixel, [0xFF, 0x8A, 0x13, 0xFF]);
++        }
++    }
++
++    #[test]
++    fn what_is_no_such_picture_is_none() {
++        let good = hip(64, 32, [0, 0, 0]);
++        assert_eq!(decode(&good[..good.len() - 1]), None, "cut short");
++        assert_eq!(decode(&[]), None);
++        let mut other = good.clone();
++        other[0] = 0x41;
++        assert_eq!(decode(&other), None, "another kind");
++        let mut size = good;
++        size[4] = 60;
++        assert_eq!(decode(&size), None, "not the size its bytes are");
++    }
++
++    #[test]
++    fn an_assist_shows_the_head_of_its_card_and_a_fighter_all_of_its_face() {
++        let card = decode(&hip(128, 128, [0x40, 0x40, 0x40])).unwrap();
++        let head = shown(523, card.clone());
++        assert_eq!((head.width, head.height), (72, 72));
++        assert_eq!(card.part(0, 0, 128, 128, 2).rgba.len(), 64 * 64 * 4);
++        assert_eq!(&head.rgba[..4], &card.rgba[..4], "the mean of one colour is that colour");
++        let face = decode(&hip(64, 32, [0x40, 0x40, 0x40])).unwrap();
++        assert_eq!(shown(500, face.clone()), face);
++    }
++}
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+index 3142bdc..8e3bffa 100644
+--- a/crates/zakuro/src/hud.rs
++++ b/crates/zakuro/src/hud.rs
+@@ -1,6 +1,7 @@
+ //! OPFG: our own fight HUD, in place of the cards of the bottom screen, which a fight no longer shows: for each
+-//! side, small under the game's own bars, the team's slots in pick order and the team gauge. plain shapes, drawn by
+-//! the app over the top screen. everything is simulation state of One Piece: Great Pirate Colosseum 1.1.0, read
++//! side, small under the game's own bars, the team's slots in pick order and the team gauge. boxes, drawn by the app
++//! over the top screen; a member's box shows its face where the player's game has the picture (faces.rs), and the
++//! local side's cards say which trigger is theirs (cards.rs). everything is simulation state of One Piece: Great Pirate Colosseum 1.1.0, read
+ //! after a frame (docs\engine\SCREEN.md in the OPFG repository has every address and how it was checked)
+ 
+ /// 1 while the fight's objects exist
+@@ -30,6 +31,10 @@ const CHAR_FULL_LIFE: u32 = 0x908;
+ const CHAR_COST: u32 = 0x1A79;
+ /// the member's own wait, when the object manager's length is not set yet
+ const CHAR_WAIT_LENGTH: u32 = 0x1A80;
++/// the fight's setup: who is in each team, three fighters' ids and then (at +0x18) four assists', a team each 0x174
++const SETUP_TEAM: u32 = 0x0068_25F4;
++const SETUP_TEAM_SIZE: u32 = 0x174;
++const SETUP_ASSISTS: u32 = 0x18;
+ 
+ pub const GAUGE: i32 = 7;
+ 
+@@ -70,6 +75,8 @@ pub struct Team {
+     pub slots: Vec<Slot>,
+     /// points of the team gauge that are free, of GAUGE
+     pub gauge: i32,
++    /// who each slot is: the game's id of the fighter or assist (faces.rs has the names)
++    pub ids: Vec<u32>,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Default)]
+@@ -86,6 +93,18 @@ pub struct Shape {
+     pub h: f32,
+     /// red, green, blue, and how solid
+     pub color: [u8; 4],
++    /// the picture that fills it in place of the colour, where there is one
++    pub face: Option<Face>,
++}
++
++/// a member's picture on a box
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Face {
++    pub id: u32,
++    /// the side it is on: a fighter's face looks inwards
++    pub side: usize,
++    /// what the picture's colours are multiplied w/: darker for who cannot come now
++    pub tint: [u8; 4],
+ }
+ 
+ impl Hud {
+@@ -112,6 +131,10 @@ impl Hud {
+             team.gauge = ((read(om + OM_GAUGE + t) & 0xFF) as u8 as i8 as i32).clamp(0, GAUGE);
+             for m in 0..fighters + assists {
+                 let character = chars + (t * 5 + m) * CHAR_SIZE;
++                team.ids.push(match m < fighters {
++                    true => read(SETUP_TEAM + t * SETUP_TEAM_SIZE + m * 4),
++                    false => read(SETUP_TEAM + t * SETUP_TEAM_SIZE + SETUP_ASSISTS + (m - fighters) * 4),
++                });
+                 let wait = (read(om + OM_WAIT + t * 10 + m * 2) & 0xFFFF) as u16 as i16 as i32;
+                 // the length is old memory until the member's first wait
+                 let length = match (read(om + OM_WAIT_LENGTH + t * 10 + m * 2) & 0xFFFF) as u16 as i16 as i32 {
+@@ -142,45 +165,59 @@ impl Hud {
+     }
+ 
+     /// the boxes to draw, the lower ones first. each side's row starts at its outer edge and runs inwards, under
+-    /// the game's own life bar and gauges (which end at line 31 at the sides) and clear of the timer in the middle
+-    pub fn shapes(&self) -> Vec<Shape> {
++    /// the game's own life bar and gauges (which end at line 31 at the sides) and clear of the timer in the middle.
++    /// `local` is the side played here: its second and third card get the mark of their trigger
++    pub fn shapes(&self, local: Option<usize>) -> Vec<Shape> {
+         let mut shapes = Vec::new();
++        let mut marks = Vec::new();
+         for (side, team) in self.teams.iter().enumerate() {
+             let mut row = Vec::new();
++            // the cards of the bottom screen this row stands for, each where it starts and how wide: a fighter
++            // a card, then the assists two a card
++            let mut cards = Vec::new();
+             let mut assists = Vec::new();
+             let mut x = EDGE;
+-            for slot in &team.slots {
++            for (m, slot) in team.slots.iter().enumerate() {
++                let face = |tint| team.ids.get(m).map(|&id| Face { id, side, tint });
+                 match *slot {
+                     Slot::Fighter { life, in_play, wait } => {
+                         row.push(shape(x - 1.0, TOP - 1.0, FIGHTER.0 + 2.0, FIGHTER.1 + 5.0, BACK));
++                        let (plate, tint) = if life <= 0.0 { (DOWN, FACE_DOWN) } else if in_play { (IN_PLAY, WHOLE) } else { (BENCH, FACE_BENCH) };
++                        row.push(Shape { face: face(tint), ..shape(x, TOP, FIGHTER.0, FIGHTER.1, plate) });
+                         if in_play {
+-                            row.push(shape(x - 1.0, TOP - 3.0, FIGHTER.0 + 2.0, 2.0, MARK));
++                            row.extend(outline(x - 1.0, TOP - 1.0, FIGHTER.0 + 2.0, FIGHTER.1 + 2.0, MARK));
+                         }
+-                        let plate = if life <= 0.0 { DOWN } else if in_play { IN_PLAY } else { BENCH };
+-                        row.push(shape(x, TOP, FIGHTER.0, FIGHTER.1, plate));
+                         if wait > 0.0 {
+                             row.push(shape(x, TOP, FIGHTER.0 * wait, FIGHTER.1, SHADE));
+                         }
+                         row.push(shape(x, TOP + FIGHTER.1 + 1.0, FIGHTER.0, 2.0, LIFE_TRACK));
+                         let color = if life > 0.5 { LIFE } else if life > 0.25 { LIFE_HALF } else { LIFE_LOW };
+                         row.push(shape(x, TOP + FIGHTER.1 + 1.0, FIGHTER.0 * life, 2.0, color));
++                        cards.push((x, FIGHTER.0));
+                         x += FIGHTER.0 + GAP;
+                     }
+                     Slot::Assist { state, cost } => {
+                         row.push(shape(x - 1.0, TOP - 1.0, ASSIST + 2.0, ASSIST + 2.0, BACK));
+-                        match state {
+-                            Assist::Ready => row.push(shape(x, TOP, ASSIST, ASSIST, READY)),
+-                            Assist::NoGauge => row.push(shape(x, TOP, ASSIST, ASSIST, NO_GAUGE)),
+-                            Assist::Out => row.push(shape(x, TOP, ASSIST, ASSIST, OUT)),
+-                            Assist::Waiting(left) => {
+-                                row.push(shape(x, TOP, ASSIST, ASSIST, EMPTY));
+-                                let filled = ASSIST * (1.0 - left);
+-                                row.push(shape(x, TOP + ASSIST - filled, ASSIST, filled, FILLING));
+-                            }
++                        let (plate, tint, frame) = match state {
++                            Assist::Ready => (READY, WHOLE, Some(READY)),
++                            Assist::NoGauge => (NO_GAUGE, FACE_BENCH, None),
++                            Assist::Out => (OUT, WHOLE, Some(OUT)),
++                            Assist::Waiting(_) => (FILLING, FACE_BENCH, None),
++                        };
++                        row.push(Shape { face: face(tint), ..shape(x, TOP, ASSIST, ASSIST, plate) });
++                        if let Assist::Waiting(left) = state {
++                            // dark from the top as far as the wait still goes: the box fills from below
++                            row.push(shape(x, TOP, ASSIST, ASSIST * left, WAITING));
++                        }
++                        if let Some(frame) = frame {
++                            row.extend(outline(x - 1.0, TOP - 1.0, ASSIST + 2.0, ASSIST + 2.0, frame));
+                         }
+-                        // its cost, a tick a point along the top
+-                        for tick in 0..cost.min(5) {
+-                            row.push(shape(x + tick as f32 * 2.0, TOP, 1.0, 2.0, TICK));
++                        // its cost, a dot a point along the bottom (5 at most: closer together, to fit)
++                        let dots = cost.min(5);
++                        if dots > 0 {
++                            let step = if dots > 4 { (ASSIST - 3.0) / (dots - 1) as f32 } else { 3.0 };
++                            row.push(shape(x, TOP + ASSIST - 4.0, (dots - 1) as f32 * step + 4.0, 4.0, BACK));
++                            row.extend((0..dots).map(|dot| shape(x + 1.0 + dot as f32 * step, TOP + ASSIST - 3.0, 2.0, 2.0, POINT)));
+                         }
+                         assists.push(x);
+                         x += ASSIST + GAP;
+@@ -193,44 +230,79 @@ impl Hud {
+                 let width = card[card.len() - 1] + ASSIST - card[0];
+                 row.push(shape(card[0] - 1.0, TOP + ASSIST + 1.0, width + 2.0, 3.0, BACK));
+                 row.push(shape(card[0], TOP + ASSIST + 2.0, width, 1.0, CARD));
++                cards.push((card[0], width));
+             }
+-            // the team gauge under the row
++            // the team gauge under the first card
+             let width = GAUGE as f32 * (PIP.0 + 1.0) - 1.0;
+-            row.push(shape(EDGE - 1.0, GAUGE_TOP - 1.0, width + 2.0, PIP.1 + 2.0, BACK));
++            row.push(shape(EDGE - 1.0, UNDER - 1.0, width + 2.0, PIP.1 + 2.0, BACK));
+             for point in 0..GAUGE {
+                 let color = if point < team.gauge { POINT } else { POINT_USED };
+-                row.push(shape(EDGE + point as f32 * (PIP.0 + 1.0), GAUGE_TOP, PIP.0, PIP.1, color));
++                row.push(shape(EDGE + point as f32 * (PIP.0 + 1.0), UNDER, PIP.0, PIP.1, color));
++            }
++            // the second card's button is the left trigger, the third's the right one (the first is in play)
++            if local == Some(side) {
++                for (&(x, width), letters) in cards.iter().skip(1).zip(["LT", "RT"]) {
++                    let middle = x + width / 2.0;
++                    marks.push((if side == 1 { SCREEN.0 - middle } else { middle }, letters));
++                }
+             }
+             // the second side is the first one mirrored
+             shapes.extend(row.into_iter().map(|shape| if side == 1 { Shape { x: SCREEN.0 - shape.x - shape.w, ..shape } } else { shape }));
+         }
++        // the marks read from the left on either side
++        for (middle, letters) in marks {
++            let width = letters.len() as f32 * 4.0 - 1.0;
++            let left = (middle - width / 2.0).floor();
++            shapes.push(shape(left - 1.0, UNDER - 1.0, width + 2.0, 7.0, BACK));
++            for (at, letter) in letters.bytes().enumerate() {
++                let rows = match letter {
++                    b'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
++                    b'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
++                    _ => [0b111, 0b010, 0b010, 0b010, 0b010],
++                };
++                for (y, row) in rows.into_iter().enumerate() {
++                    shapes.extend((0..3).filter(|x| row & (0b100 >> x) != 0).map(|x| shape(left + at as f32 * 4.0 + x as f32, UNDER + y as f32, 1.0, 1.0, LETTER)));
++                }
++            }
++        }
+         shapes
+     }
+ }
+ 
+ fn shape(x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) -> Shape {
+-    Shape { x, y, w, h, color }
++    Shape { x, y, w, h, color, face: None }
++}
++
++/// a line of 1 around a box
++fn outline(x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) -> [Shape; 4] {
++    [shape(x, y, w, 1.0, color), shape(x, y + h - 1.0, w, 1.0, color), shape(x, y + 1.0, 1.0, h - 2.0, color), shape(x + w - 1.0, y + 1.0, 1.0, h - 2.0, color)]
+ }
+ 
+ /// where a side's row starts: from the screen's edge, and under the game's bars
+ const EDGE: f32 = 6.0;
+-const TOP: f32 = 35.0;
++const TOP: f32 = 33.0;
+ const GAP: f32 = 3.0;
+-/// a fighter's plate; its life is a line of 2 under it
+-const FIGHTER: (f32, f32) = (24.0, 6.0);
++/// a fighter's plate, the shape of the game's own face of the life bar (64 x 32); its life is a line of 2 under it
++const FIGHTER: (f32, f32) = (28.0, 14.0);
+ /// an assist's square
+-const ASSIST: f32 = 9.0;
++const ASSIST: f32 = 14.0;
+ /// a point of the team gauge
+ const PIP: (f32, f32) = (4.0, 3.0);
+-const GAUGE_TOP: f32 = TOP + 13.0;
++/// under the row: the team gauge and the triggers' marks
++const UNDER: f32 = TOP + FIGHTER.1 + 5.0;
+ 
+ const BACK: [u8; 4] = [0, 0, 0, 150];
+ const CARD: [u8; 4] = [235, 235, 235, 220];
++const LETTER: [u8; 4] = [255, 255, 255, 255];
+ const MARK: [u8; 4] = [255, 220, 60, 255];
++const WHOLE: [u8; 4] = [255, 255, 255, 255];
++const FACE_BENCH: [u8; 4] = [130, 130, 140, 255];
++const FACE_DOWN: [u8; 4] = [90, 40, 40, 255];
+ const IN_PLAY: [u8; 4] = [240, 240, 240, 255];
+ const BENCH: [u8; 4] = [125, 130, 145, 255];
+ const DOWN: [u8; 4] = [60, 30, 30, 255];
+ const SHADE: [u8; 4] = [0, 0, 0, 150];
++const WAITING: [u8; 4] = [8, 10, 20, 205];
+ const LIFE_TRACK: [u8; 4] = [70, 20, 20, 255];
+ const LIFE: [u8; 4] = [90, 225, 90, 255];
+ const LIFE_HALF: [u8; 4] = [240, 210, 60, 255];
+@@ -238,9 +310,7 @@ const LIFE_LOW: [u8; 4] = [240, 70, 50, 255];
+ const READY: [u8; 4] = [250, 200, 50, 255];
+ const NO_GAUGE: [u8; 4] = [110, 85, 40, 255];
+ const OUT: [u8; 4] = [240, 240, 240, 255];
+-const EMPTY: [u8; 4] = [40, 45, 60, 255];
+ const FILLING: [u8; 4] = [90, 150, 230, 255];
+-const TICK: [u8; 4] = [20, 20, 20, 255];
+ const POINT: [u8; 4] = [80, 220, 255, 255];
+ const POINT_USED: [u8; 4] = [30, 50, 70, 255];
+ 
+@@ -327,19 +397,66 @@ mod tests {
+     #[test]
+     fn the_shapes_stay_under_the_bars_and_the_sides_mirror() {
+         let hud = read(&fight([(&[9120, 9000], &[(1, 350, false), (3, 0, false)], 0, 7), (&[9120, 9000], &[(1, 350, false), (3, 0, false)], 0, 7)])).unwrap();
+-        let shapes = hud.shapes();
++        let shapes = hud.shapes(None);
+         let (left, right) = shapes.split_at(shapes.len() / 2);
+         for (a, b) in left.iter().zip(right) {
+             assert_eq!((b.x, b.y, b.w, b.h, b.color), (SCREEN.0 - a.x - a.w, a.y, a.w, a.h, a.color));
+         }
+         for shape in &shapes {
+-            assert!(shape.y >= 32.0 && shape.y + shape.h <= 54.0, "under the game's bars, in the sky: {shape:?}");
++            assert!(shape.y >= 32.0 && shape.y + shape.h <= 58.0, "under the game's bars, in the sky: {shape:?}");
+             assert!(shape.x >= 0.0 && shape.x + shape.w <= SCREEN.0);
+             // clear of the timer in the middle
+             assert!(shape.x + shape.w <= 170.0 || shape.x >= 230.0, "{shape:?}");
+         }
+         // the widest team there is, a fighter and four assists, or three fighters
+         let wide = read(&fight([(&[1, 1, 1], &[], 0, 7), (&[1], &[(1, 0, false); 4], 0, 7)])).unwrap();
+-        assert!(wide.shapes().iter().all(|shape| shape.x + shape.w <= 170.0 || shape.x >= 230.0));
++        for local in [None, Some(0), Some(1)] {
++            for shape in wide.shapes(local) {
++                assert!(shape.x + shape.w <= 170.0 || shape.x >= 230.0, "{shape:?}");
++                assert!(shape.y >= 32.0 && shape.y + shape.h <= 58.0, "{shape:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_slot_knows_who_it_is_and_its_box_asks_for_that_face() {
++        let mut words = fight([(&[10000, 10000], &[(1, 0, false), (3, 350, false)], 1, 7), (&[10000], &[(2, 0, false)], 0, 7)]);
++        words.extend([(SETUP_TEAM, 515), (SETUP_TEAM + 4, 502), (SETUP_TEAM + 8, 0xFFFF), (SETUP_TEAM + SETUP_ASSISTS, 523), (SETUP_TEAM + SETUP_ASSISTS + 4, 600)]);
++        words.extend([(SETUP_TEAM + SETUP_TEAM_SIZE, 510), (SETUP_TEAM + SETUP_TEAM_SIZE + SETUP_ASSISTS, 624)]);
++        let hud = read(&words).unwrap();
++        assert_eq!(hud.teams[0].ids, [515, 502, 523, 600]);
++        assert_eq!(hud.teams[1].ids, [510, 624]);
++        let faces: Vec<(Face, f32, f32)> = hud.shapes(None).iter().filter_map(|shape| Some((shape.face?, shape.x, shape.w))).collect();
++        assert_eq!(faces.iter().map(|(face, ..)| (face.id, face.side)).collect::<Vec<_>>(), [(515, 0), (502, 0), (523, 0), (600, 0), (510, 1), (624, 1)]);
++        // in play and ready in full colour, the bench and who waits darker
++        assert_eq!(faces.iter().map(|(face, ..)| face.tint == WHOLE).collect::<Vec<_>>(), [false, true, true, false, true, true]);
++        // from the outer edge inwards on both sides, a fighter twice as wide as an assist
++        assert_eq!(faces.iter().map(|&(_, x, w)| (x, w)).collect::<Vec<_>>(), [(6.0, 28.0), (37.0, 28.0), (68.0, 14.0), (85.0, 14.0), (366.0, 28.0), (349.0, 14.0)]);
++    }
++
++    /// where the marks' letters are: the boxes of 1 x 1 in the letters' colour, as a picture's lines
++    fn letters(shapes: &[Shape]) -> Vec<(f32, f32)> {
++        shapes.iter().filter(|shape| shape.color == LETTER && (shape.w, shape.h) == (1.0, 1.0)).map(|shape| (shape.x, shape.y)).collect()
++    }
++
++    #[test]
++    fn the_local_side_has_the_triggers_marks_under_its_second_and_third_card() {
++        // two fighters and two assists: the second fighter's card, then the assists' one card
++        let hud = read(&fight([(&[1, 1], &[(1, 0, false); 2], 0, 7), (&[1], &[(1, 0, false); 4], 0, 7)])).unwrap();
++        assert_eq!(letters(&hud.shapes(None)), []);
++        let left = letters(&hud.shapes(Some(0)));
++        // an L is 7 dots, an R 10, a T 7: LT and RT
++        assert_eq!(left.len(), 7 + 7 + 10 + 7);
++        let (lt, rt) = left.split_at(14);
++        // LT in the middle under the second plate (37 to 65), RT under the two squares (68 to 99)
++        assert_eq!((lt[0], lt.iter().map(|at| at.0).fold(0.0, f32::max)), ((47.0, UNDER), 53.0));
++        assert_eq!((rt[0], rt.iter().map(|at| at.0).fold(0.0, f32::max)), ((80.0, UNDER), 86.0));
++        // a fighter and four assists on the right: both cards are assists', and the letters still read from the left
++        let right = letters(&hud.shapes(Some(1)));
++        assert_eq!(right.len(), 31);
++        let (lt, rt) = right.split_at(14);
++        // the first pair is at 37 to 68 from the right edge, the second at 71 to 102
++        assert_eq!((lt[0].0, rt[0].0), (344.0, 310.0));
++        assert_eq!(lt.iter().filter(|at| at.0 == lt[0].0).count(), 5, "the L's upright is its left line");
+     }
+ }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 408601e..3232b74 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -7,6 +7,7 @@ mod cards;
+ mod cli;
+ mod gamepad;
+ mod gui;
++pub mod faces;
+ pub mod hud;
+ mod input;
+ mod library;
+@@ -120,6 +121,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         scene: scene::Scene::default(),
+         showing: scene::Showing::default(),
+         hud: None,
++        faces: faces::Faces::default(),
+         cards: cards::Cards::default(),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+@@ -453,6 +455,8 @@ struct App {
+     showing: scene::Showing,
+     /// OPFG: our fight HUD as of the last frame, while a fight is on and the bottom screen's cards do not show
+     hud: Option<hud::Hud>,
++    /// OPFG: the faces on it, from the game's own files
++    faces: faces::Faces,
+     /// OPFG: the cards' buttons of a fight, and the motions made b4 them
+     cards: cards::Cards,
+     orientation: Orientation,
+@@ -1126,6 +1130,18 @@ impl App {
+                 }
+             }
+         }
++        // who is on it now: their faces from the game's files, once each
++        if let (Some(now), Some(game)) = (&hud, &self.game) {
++            if self.hud.as_ref().is_none_or(|was| was.teams.iter().zip(&now.teams).any(|(was, now)| was.ids != now.ids)) {
++                let members = || now.teams.iter().enumerate().flat_map(|(side, team)| team.ids.iter().map(move |&id| (id, side)));
++                if let Some(title) = &game.system.title {
++                    self.faces.want(title, members());
++                }
++                let found = members().filter(|&(id, side)| self.faces.picture(id, side).is_some()).count();
++                let names = |team: &hud::Team| team.ids.iter().map(|&id| faces::name(id).unwrap_or("?")).collect::<Vec<_>>().join(" ");
++                log::info!(target: "opfg::hud", "side 0: {}; side 1: {}; {found} of {} have a face in the game's files", names(&now.teams[0]), names(&now.teams[1]), members().count());
++            }
++        }
+         self.hud = hud;
+         if was_on != self.hud.is_some() {
+             log::info!(target: "opfg::hud", "our fight HUD is {}", if was_on { "off" } else { "on" });
+@@ -1853,7 +1869,9 @@ impl App {
+             let size = window.inner_size();
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+             // the boxes are laid out for the screen upright
+-            top.filter(|_| self.orientation == Orientation::North).map(|top| (hud.shapes(), top))
++            // the side played here: the first one, in a session the session's
++            let local = self.link.as_ref().map_or(0, |link| link.local_team()) as usize;
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (hud.shapes(Some(local)), top))
+         });
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+@@ -1874,6 +1892,7 @@ impl App {
+         });
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
++        let faces = &mut self.faces;
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+@@ -1885,8 +1904,18 @@ impl App {
+                         for shape in shapes {
+                             let min = egui::pos2((top.x + shape.x * sx).round() / points, (top.y + shape.y * sy).round() / points);
+                             let max = egui::pos2((top.x + (shape.x + shape.w) * sx).round() / points, (top.y + (shape.y + shape.h) * sy).round() / points);
+-                            let [r, g, b, a] = shape.color;
+-                            painter.rect_filled(egui::Rect::from_min_max(min, max), 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
++                            let rect = egui::Rect::from_min_max(min, max);
++                            // the member's face where the game has the picture, else the plain box
++                            match shape.face.and_then(|face| Some((faces.texture(ui.ctx(), face.id, face.side)?, face.tint))) {
++                                Some((texture, [r, g, b, a])) => {
++                                    let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
++                                    painter.image(texture, rect, whole, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
++                                }
++                                None => {
++                                    let [r, g, b, a] = shape.color;
++                                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
++                                }
++                            }
+                         }
+                     }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+-- 
+2.55.0.windows.2
+

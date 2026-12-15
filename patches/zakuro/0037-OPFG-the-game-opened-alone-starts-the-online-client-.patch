@@ -1,0 +1,612 @@
+From 7627ca4b1b1296fb62f70b178ebdf70277e3458a Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 18:08:54 -0500
+Subject: [PATCH 37/81] OPFG: the game opened alone starts the online client on
+ Grand Online
+
+Without a launcher at the other end, Grand Online reads client.txt
+(the Local AppData known folder, OPFG_CLIENT_FILE for tests), makes a
+session folder, starts OPFGOnline.exe with --attach and the game's own
+pid, shows CONNECTING TO OPFG ONLINE while it comes up, and is the
+client's game from its 'ready' on. B on the online menu gives the
+player's own game back as it stood. With no client installed the
+screen says, as before, that online play needs the launcher.
+---
+ crates/zakuro/src/alone.rs  | 293 ++++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs    |  97 +++++++++++-
+ crates/zakuro/src/link.rs   |  57 +++++--
+ crates/zakuro/src/online.rs |  11 ++
+ 4 files changed, 440 insertions(+), 18 deletions(-)
+ create mode 100644 crates/zakuro/src/alone.rs
+
+diff --git a/crates/zakuro/src/alone.rs b/crates/zakuro/src/alone.rs
+new file mode 100644
+index 0000000..e0b36b9
+--- /dev/null
++++ b/crates/zakuro/src/alone.rs
+@@ -0,0 +1,293 @@
++//! OPFG: the game opened alone (no launcher at the other end) starts the online client itself when the player
++//! takes Grand Online (docs\LAUNCHER.md section 4.8 in the OPFG repository):
++//!
++//! - where the client is: `<Local AppData>\OPFG\client.txt`, written by the launcher each time it starts
++//!   (`online=`, `config=`, `sessions=`; the known folder, not the LOCALAPPDATA variable, which a play build
++//!   points at its own folder). OPFG_CLIENT_FILE names another file, for tests. no file, or no client on disk:
++//!   the game says what it said b4, that online play needs the launcher
++//! - the start: a session folder of the game's own, then
++//!   `<online> --attach <session> --pid <the game's pid> --play op --config <config>` w/ no console
++//! - the client says how it comes up in `<session>\online.txt`: `starting`, `ready`, `error <why> text=<sentence>`
++//! - once it is ready the app's game becomes a launcher's game on that session folder (link.rs), and B on the
++//!   online menu brings the player's own game back as it stood
++//!
++//! the client ends by itself when the game's process does, so nothing here ends it
++
++use std::path::PathBuf;
++use std::time::{Duration, Instant, SystemTime};
++
++use crate::online::Client;
++
++/// no `online.txt` this long after the start: the client did not run
++const NO_START: Duration = Duration::from_secs(10);
++/// a `ui.json` no older than this is a client that lives
++const FRESH: Duration = Duration::from_secs(5);
++/// `online.txt` is read this often
++const READ_EVERY: Duration = Duration::from_millis(200);
++
++/// what `client.txt` says
++#[derive(Clone, Debug, PartialEq)]
++pub struct ClientFile {
++    pub online: PathBuf,
++    pub config: Option<PathBuf>,
++    pub sessions: PathBuf,
++}
++
++impl ClientFile {
++    /// the installed client, None w/o the file or w/o the exe it names
++    pub fn find() -> Option<ClientFile> {
++        let file = match std::env::var_os("OPFG_CLIENT_FILE").filter(|file| !file.is_empty()) {
++            Some(file) => PathBuf::from(file),
++            None => local_app_data()?.join("OPFG").join("client.txt"),
++        };
++        let found = ClientFile::parse(&std::fs::read_to_string(&file).ok()?).filter(|client| client.online.is_file());
++        if found.is_none() {
++            log::info!(target: "opfg::alone", "{} names no online client on this PC", file.display());
++        }
++        found
++    }
++
++    /// `key=value` lines, plain paths, unknown keys ignored
++    pub fn parse(text: &str) -> Option<ClientFile> {
++        let value = |key: &str| text.lines().filter_map(|line| line.trim().split_once('=')).find(|(name, value)| name.trim() == key && !value.trim().is_empty()).map(|(_, value)| PathBuf::from(value.trim()));
++        let online = value("online")?;
++        let sessions = value("sessions").or_else(|| Some(online.parent()?.join("sessions")))?;
++        Some(ClientFile { online, config: value("config"), sessions })
++    }
++}
++
++/// how the client stands
++#[derive(Clone, Debug, PartialEq)]
++pub enum Coming {
++    Starting,
++    Ready,
++    /// it cannot serve, w/ the sentence for the player
++    Failed(String),
++}
++
++/// the client this game started
++pub struct Alone {
++    /// the session folder, the game's own
++    pub session: PathBuf,
++    started: Instant,
++    /// the player's own game as it stood when it became the launcher's game
++    pub own: Option<Vec<u8>>,
++    /// the client did not even start, w/ the sentence for the player
++    failed: Option<String>,
++    /// what `online.txt` said when it was read last: the menu asks every frame
++    seen: std::cell::RefCell<Option<(Instant, Coming)>>,
++}
++
++impl Alone {
++    /// makes the session folder and starts the client on it
++    pub fn start(client: &ClientFile) -> Result<Alone, String> {
++        let stamp = local_stamp();
++        let session = (1..100)
++            .map(|n| client.sessions.join(if n == 1 { format!("op-{stamp}-alone") } else { format!("op-{stamp}-alone-{n}") }))
++            .find(|folder| !folder.exists())
++            .ok_or("no free session folder")?;
++        std::fs::create_dir_all(&session).map_err(|error| format!("could not make {}, {error}", session.display()))?;
++        let mut command = std::process::Command::new(&client.online);
++        command.arg("--attach").arg(&session).arg("--pid").arg(std::process::id().to_string()).arg("--play").arg("op");
++        if let Some(config) = &client.config {
++            command.arg("--config").arg(config);
++        }
++        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
++        #[cfg(windows)]
++        {
++            use std::os::windows::process::CommandExt;
++            // CREATE_NO_WINDOW
++            command.creation_flags(0x0800_0000);
++        }
++        command.spawn().map_err(|error| format!("could not start {}, {error}", client.online.display()))?;
++        log::info!(target: "opfg::alone", "the online client is started: {} on {}", client.online.display(), session.display());
++        Ok(Alone { session, started: Instant::now(), own: None, failed: None, seen: Default::default() })
++    }
++
++    /// a client that could not be started
++    pub fn failed(sentence: &str) -> Alone {
++        Alone { session: PathBuf::new(), started: Instant::now(), own: None, failed: Some(sentence.to_owned()), seen: Default::default() }
++    }
++
++    /// what `online.txt` says, read a few times a second
++    pub fn coming(&self) -> Coming {
++        let mut seen = self.seen.borrow_mut();
++        match &*seen {
++            Some((at, coming)) if at.elapsed() < READ_EVERY => coming.clone(),
++            _ => {
++                let coming = self.read();
++                *seen = Some((Instant::now(), coming.clone()));
++                coming
++            }
++        }
++    }
++
++    /// what `online.txt` says now
++    fn read(&self) -> Coming {
++        if let Some(sentence) = &self.failed {
++            return Coming::Failed(sentence.clone());
++        }
++        let line = std::fs::read_to_string(self.session.join("online.txt")).unwrap_or_default();
++        let line = line.trim();
++        match line.split_whitespace().next() {
++            Some("ready") => Coming::Ready,
++            Some("error") => Coming::Failed(sentence(line).unwrap_or_else(|| "The online client cannot serve this game.".to_owned())),
++            Some(_) => Coming::Starting,
++            None if self.started.elapsed() < NO_START => Coming::Starting,
++            None => Coming::Failed("The online client did not start.".to_owned()),
++        }
++    }
++
++    /// the client is there for another visit: its `ui.json` is fresh, or it still comes up
++    pub fn lives(&self) -> bool {
++        let fresh = std::fs::metadata(self.session.join("ui.json")).and_then(|file| file.modified()).is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < FRESH));
++        self.failed.is_none() && (fresh || (self.started.elapsed() < NO_START && self.read() == Coming::Starting))
++    }
++
++    /// what the online menu shows b4 the game is the launcher's
++    pub fn client(&self) -> (Client, String) {
++        match self.coming() {
++            Coming::Failed(why) => (Client::Refused, why),
++            _ => (Client::Coming, String::new()),
++        }
++    }
++}
++
++/// the sentence of an `error <why> text=<%-encoded sentence>` line
++fn sentence(line: &str) -> Option<String> {
++    let text = line.split_whitespace().find_map(|word| word.strip_prefix("text="))?;
++    let (mut bytes, mut rest) = (Vec::new(), text.bytes());
++    while let Some(byte) = rest.next() {
++        match byte {
++            b'%' => {
++                let hex = [rest.next()?, rest.next()?];
++                bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
++            }
++            byte => bytes.push(byte),
++        }
++    }
++    String::from_utf8(bytes).ok().filter(|sentence| !sentence.is_empty())
++}
++
++/// a sentence on the menu's two lines, in the menu's capitals
++pub fn two_lines(sentence: &str) -> (String, String) {
++    let text = sentence.trim().to_uppercase();
++    if text.chars().count() <= 34 {
++        return (text, String::new());
++    }
++    // after a colon if there is one, else at the space nearest the middle
++    let middle = text.len() / 2;
++    let at = text.find(": ").map(|colon| colon + 1).or_else(|| text.match_indices(' ').map(|(at, _)| at).min_by_key(|&at| at.abs_diff(middle)));
++    match at {
++        Some(at) => (text[..at].trim().to_owned(), text[at..].trim().to_owned()),
++        None => (text, String::new()),
++    }
++}
++
++/// the player's own game is kept here while the game is the launcher's
++pub fn own_state(system: &mut zakuro_core::System) -> Option<Vec<u8>> {
++    match system.save_state() {
++        Ok(state) => Some(state),
++        Err(error) => {
++            log::warn!(target: "opfg::alone", "the player's own game could not be kept ({error}): it starts again after the online menu");
++            None
++        }
++    }
++}
++
++#[cfg(windows)]
++fn local_app_data() -> Option<PathBuf> {
++    use std::os::windows::ffi::OsStringExt;
++    #[repr(C)]
++    struct Guid(u32, u16, u16, [u8; 8]);
++    #[link(name = "shell32")]
++    extern "system" {
++        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut std::ffi::c_void, path: *mut *mut u16) -> i32;
++    }
++    #[link(name = "ole32")]
++    extern "system" {
++        fn CoTaskMemFree(memory: *mut std::ffi::c_void);
++    }
++    // FOLDERID_LocalAppData
++    const LOCAL: Guid = Guid(0xF1B3_2785, 0x6FBA, 0x4FCF, [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91]);
++    let mut raw: *mut u16 = std::ptr::null_mut();
++    // SAFETY: the shell fills `raw` w/ a string of its own that ends in 0, freed below w/ its own call
++    unsafe {
++        let ok = SHGetKnownFolderPath(&LOCAL, 0, std::ptr::null_mut(), &mut raw) >= 0 && !raw.is_null();
++        let path = ok.then(|| {
++            let length = (0..).take_while(|&at| *raw.add(at) != 0).count();
++            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, length)))
++        });
++        CoTaskMemFree(raw.cast());
++        path
++    }
++}
++
++#[cfg(not(windows))]
++fn local_app_data() -> Option<PathBuf> {
++    None
++}
++
++/// the local time as yyyyMMdd-hhmmss
++#[cfg(windows)]
++fn local_stamp() -> String {
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn GetLocalTime(time: *mut [u16; 8]);
++    }
++    // year, month, day of week, day, hour, minute, second, milliseconds
++    let mut time = [0u16; 8];
++    // SAFETY: a SYSTEMTIME is eight words
++    unsafe { GetLocalTime(&mut time) };
++    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", time[0], time[1], time[3], time[4], time[5], time[6])
++}
++
++#[cfg(not(windows))]
++fn local_stamp() -> String {
++    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs()).to_string()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_client_file_is_key_value_lines() {
++        let file = ClientFile::parse("online=C:\\a b\\OPFGOnline.exe\r\nlauncher=C:\\a b\\OPFGLauncher.exe\r\nconfig=C:\\c\\opfg-launcher.ini\r\nsessions=D:\\s\r\nversion=0.1.0\r\nnew=1\r\n").unwrap();
++        assert_eq!(file, ClientFile { online: "C:\\a b\\OPFGOnline.exe".into(), config: Some("C:\\c\\opfg-launcher.ini".into()), sessions: "D:\\s".into() });
++        assert_eq!(ClientFile::parse("launcher=C:\\x.exe\n"), None, "no client named");
++        assert_eq!(ClientFile::parse("online=\n"), None);
++    }
++
++    #[test]
++    fn online_txt_says_how_the_client_comes_up() {
++        let folder = std::env::temp_dir().join(format!("opfg-alone-test-{}", std::process::id()));
++        std::fs::create_dir_all(&folder).unwrap();
++        let alone = |at: Instant| Alone { session: folder.clone(), started: at, own: None, failed: None, seen: Default::default() };
++        let now = Instant::now();
++        assert_eq!(alone(now).coming(), Coming::Starting, "nothing written yet");
++        assert_eq!(alone(now).client().0, Client::Coming);
++        std::fs::write(folder.join("online.txt"), "starting\n").unwrap();
++        assert_eq!(alone(now).coming(), Coming::Starting);
++        std::fs::write(folder.join("online.txt"), "ready\n").unwrap();
++        assert_eq!(alone(now).coming(), Coming::Ready);
++        std::fs::write(folder.join("online.txt"), "error busy text=OPFG%20Online%20is%20open%3A%20close%20this%20game.\n").unwrap();
++        assert_eq!(alone(now).coming(), Coming::Failed("OPFG Online is open: close this game.".to_owned()));
++        assert_eq!(alone(now).client(), (Client::Refused, "OPFG Online is open: close this game.".to_owned()));
++        let late = Alone { session: folder.join("none"), started: now - NO_START, own: None, failed: None, seen: Default::default() };
++        assert_eq!(late.coming(), Coming::Failed("The online client did not start.".to_owned()));
++        assert!(!late.lives());
++        std::fs::write(folder.join("ui.json"), "{}").unwrap();
++        assert!(alone(now).lives(), "a fresh ui.json");
++        assert_eq!(Alone::failed("The online client did not start.").client().0, Client::Refused);
++        std::fs::remove_dir_all(&folder).unwrap();
++    }
++
++    #[test]
++    fn a_long_sentence_takes_two_lines() {
++        assert_eq!(two_lines("The online client did not start."), ("THE ONLINE CLIENT DID NOT START.".to_owned(), String::new()));
++        assert_eq!(two_lines("OPFG Online is open: close this game and choose PLAY there."), ("OPFG ONLINE IS OPEN:".to_owned(), "CLOSE THIS GAME AND CHOOSE PLAY THERE.".to_owned()));
++        let (first, second) = two_lines("The settings file of the launcher cannot be read by this client");
++        assert!(first.len().abs_diff(second.len()) < 12, "{first} / {second}");
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e99ad6a..30e96b2 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1,6 +1,7 @@
+ //! Zakuro's frontend, a window showing the game library or a game w/ a menu over it,
+ //! plus the loop that drives the emulated console one frame at a time
+ 
++mod alone;
+ mod audio;
+ mod camera;
+ mod cards;
+@@ -199,6 +200,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         dlp_guest: None,
+         dlp_own: None,
+         wireless_reboot: None,
++        alone: None,
++        alone_leaves: false,
+         maximized_before_full_screen: false,
+         resize_after_full_screen: false,
+     };
+@@ -458,6 +461,10 @@ struct App {
+     data_dir: Option<PathBuf>,
+     /// OPFG: the launcher's link, when it started the game
+     link: Option<link::GameLink>,
++    /// OPFG: the online client this game started itself, opened w/o the launcher (alone.rs)
++    alone: Option<alone::Alone>,
++    /// OPFG: B closed the online menu of such a game: the player's own game comes back
++    alone_leaves: bool,
+     game: Option<Running>,
+     library: Library,
+     menus: Menus,
+@@ -1246,6 +1253,7 @@ impl App {
+         // the launcher's game came back to the online menu (a search left, a match over), or was started to open it
+         let back = showing == menu && self.online.is_none() && self.link.as_mut().is_some_and(|link| link.take_open());
+         if chosen && self.online.is_none() {
++            self.alone_start();
+             self.online = Some(0);
+             self.online_menu.open();
+             log::info!(target: "opfg::online", "Grand Online was chosen: our online screen is up");
+@@ -1283,6 +1291,76 @@ impl App {
+         }
+     }
+ 
++    /// OPFG: who the online menu talks to: the launcher that started the game, else the client the game started
++    /// itself, else nobody
++    fn online_client(&self) -> online::Client {
++        match (&self.link, &self.alone) {
++            (Some(link), _) => link.client(),
++            (None, Some(alone)) => alone.client().0,
++            (None, None) => online::Client::Alone,
++        }
++    }
++
++    /// OPFG: Grand Online was chosen in a game opened w/o the launcher: the online client is started, if it is
++    /// installed (docs\LAUNCHER.md section 4.8 in the OPFG repository). one that still lives serves this visit too
++    fn alone_start(&mut self) {
++        if self.link.is_some() || self.alone.as_ref().is_some_and(|alone| alone.lives()) {
++            return;
++        }
++        self.alone = alone::ClientFile::find().map(|client| alone::Alone::start(&client).unwrap_or_else(|error| {
++            log::warn!(target: "opfg::alone", "{error}");
++            alone::Alone::failed("The online client did not start.")
++        }));
++        if self.alone.is_none() {
++            log::info!(target: "opfg::alone", "no online client is installed beside this game: online play needs the launcher");
++        }
++    }
++
++    /// OPFG: that client is ready while our online screen is up: the game becomes the launcher's game on the
++    /// session folder (the console and the save of online play, link.rs), and the player's own game is kept as it
++    /// stands for the way back. gives true when the game was changed
++    fn alone_serve(&mut self) -> bool {
++        let Some(alone) = &mut self.alone else { return false };
++        if self.link.is_some() || self.online.is_none() || alone.coming() != alone::Coming::Ready {
++            return false;
++        }
++        let Some(game) = &mut self.game else { return false };
++        alone.own = alone::own_state(&mut game.system);
++        let path = game.path.clone();
++        log::info!(target: "opfg::alone", "the online client is ready: the game is its game now, on {}", alone.session.display());
++        self.link = Some(link::GameLink::alone(&alone.session));
++        // the online screen comes again when the game of online play stands
++        self.online = None;
++        if let Err(error) = self.play(&path) {
++            log::error!("{error}");
++            self.link = None;
++        }
++        true
++    }
++
++    /// OPFG: B on the online menu of a game that started its own client: the player's own game again, as it stood
++    /// when Grand Online was chosen (w/o that state it starts from its beginning). the client stays for another
++    /// visit, told that the game is away
++    fn alone_leave(&mut self) {
++        let Some(mut link) = self.link.take() else { return };
++        link.away();
++        let own = self.alone.as_mut().and_then(|alone| alone.own.take());
++        let Some(path) = self.game.as_ref().map(|game| game.path.clone()) else { return };
++        if let Err(error) = self.play(&path) {
++            log::error!("{error}");
++            return;
++        }
++        match (own, &mut self.game) {
++            (Some(own), Some(game)) => match game.system.load_state(&own) {
++                Ok(()) => log::info!(target: "opfg::alone", "the online menu is left: the player's own game is back as it stood"),
++                Err(error) => log::warn!(target: "opfg::alone", "the player's own game did not come back as it stood ({error}): it starts again"),
++            },
++            _ => log::info!(target: "opfg::alone", "the online menu is left: the player's own game starts again"),
++        }
++        self.online_seen = None;
++        self.online_held = true;
++    }
++
+     fn close_online(&mut self, why: &str) {
+         if self.online.take().is_some() {
+             log::info!(target: "opfg::online", "our online screen is closed: {why}");
+@@ -1777,6 +1855,13 @@ impl App {
+ 
+     /// runs one frame of the game
+     fn emulate(&mut self) {
++        // OPFG: a game opened w/o the launcher comes back from its online client's game, or becomes it
++        if std::mem::take(&mut self.alone_leaves) {
++            self.alone_leave();
++        }
++        if self.alone_serve() {
++            return;
++        }
+         let Some(game) = &mut self.game else { return };
+         let mut input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+@@ -1796,7 +1881,14 @@ impl App {
+         // B and leave for the title
+         // the menu is the launcher's (its `ui.json` and `ask.txt`, in link.rs): a search goes to the game's own
+         // character select, where the player picks while it runs; a match found there is answered in a box of ours
+-        let client = self.link.as_ref().map_or(online::Client::Alone, |link| link.client());
++        let client = match (&self.link, &self.alone) {
++            (Some(link), _) => link.client(),
++            (None, Some(alone)) => alone.client().0,
++            (None, None) => online::Client::Alone,
++        };
++        if client == online::Client::Refused {
++            self.online_menu.refused = self.alone.as_ref().map_or_else(String::new, |alone| alone.client().1);
++        }
+         let pad = online::Pad::of(&input);
+         let last = std::mem::replace(&mut self.online_last, pad);
+         // the game's own menu sound for a press on a screen of ours
+@@ -1833,6 +1925,7 @@ impl App {
+                 Some(online::Act::Close) => {
+                     self.online = None;
+                     self.online_held = true;
++                    self.alone_leaves = self.alone.is_some() && self.link.is_some();
+                     log::info!(target: "opfg::online", "our online screen is closed: B");
+                 }
+                 Some(online::Act::Queue(kind)) => {
+@@ -2150,7 +2243,7 @@ impl App {
+             let size = window.inner_size();
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             let shown = ((frames - online::COMES_AFTER) as f32 / online::COMES_IN as f32).min(1.0);
+-            let (ui, client) = self.link.as_ref().map_or((None, online::Client::Alone), |link| (link.ui(), link.client()));
++            let (ui, client) = (self.link.as_ref().and_then(|link| link.ui()), self.online_client());
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (self.online_menu.view(ui, client), top, shown))
+         });
+         // OPFG: the search's line and the box of a match found, over the character select of a search
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index a17da3c..291a5af 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -336,11 +336,43 @@ impl GameLink {
+         if var("OPFG_NET")? != "1" {
+             return None;
+         }
+-        let mut link = GameLink {
+-            cmd: var("OPFG_CMD")?.into(),
+-            status: var("OPFG_STATUS")?.into(),
+-            net_log: var("OP_NET_LOG").map(|path| path.to_string_lossy().into_owned()),
+-            instance: var("OPFG_INSTANCE").and_then(|n| n.to_str()?.parse().ok()).unwrap_or(1),
++        let net_log = var("OP_NET_LOG").map(|path| path.to_string_lossy().into_owned());
++        let instance = var("OPFG_INSTANCE").and_then(|n| n.to_str()?.parse().ok()).unwrap_or(1);
++        let menus = var("OPFG_MENUS").is_some_and(|value| value == "1");
++        let open = var("OPFG_ONLINE_OPEN").is_some_and(|value| value == "1");
++        let mut link = GameLink::linked(var("OPFG_CMD")?.into(), var("OPFG_STATUS")?.into(), net_log, instance, menus, open);
++        link.session = var("OPFG_SESSION_DIR").map(PathBuf::from).or_else(|| link.status.parent().map(Path::to_path_buf)).unwrap_or_default();
++        // a command left from a game b4 isn't for this one, nor is an ask the launcher never took
++        let _ = std::fs::remove_file(&link.cmd);
++        let _ = std::fs::remove_file(link.session.join("ask.txt"));
++        let _ = std::fs::remove_file(link.session.join("keys.txt"));
++        link.say("booting");
++        Some(link)
++    }
++
++    /// the link of a game that started the online client itself (alone.rs): the launcher's game w/ its menus, on
++    /// the session folder the game made, and its online menu comes up as soon as the game stands
++    pub fn alone(session: &Path) -> GameLink {
++        let net_log = session.join("net-{match}.log").to_string_lossy().into_owned();
++        let mut link = GameLink::linked(session.join("cmd.txt"), session.join("status.txt"), Some(net_log), 1, true, true);
++        link.session = session.to_owned();
++        let _ = std::fs::remove_file(link.session.join("ask.txt"));
++        link.say("booting");
++        link
++    }
++
++    /// the player left the online menu of a game that started its own client: the link goes, the client stays
++    pub fn away(&mut self) {
++        self.online = false;
++        self.say("away");
++    }
++
++    fn linked(cmd: PathBuf, status: PathBuf, net_log: Option<String>, instance: u32, menus: bool, open: bool) -> GameLink {
++        GameLink {
++            cmd,
++            status,
++            net_log,
++            instance,
+             dir: PathBuf::new(),
+             key: String::new(),
+             said: String::new(),
+@@ -370,7 +402,7 @@ impl GameLink {
+             reboot: false,
+             side: 0,
+             quit: false,
+-            menus: var("OPFG_MENUS").is_some_and(|value| value == "1"),
++            menus,
+             online: false,
+             session: PathBuf::new(),
+             ui: None,
+@@ -379,7 +411,7 @@ impl GameLink {
+             ui_new: None,
+             asks: 0,
+             waiting_asks: std::collections::VecDeque::new(),
+-            open: var("OPFG_ONLINE_OPEN").is_some_and(|value| value == "1"),
++            open,
+             online_select: false,
+             no_search: None,
+             readied: None,
+@@ -394,15 +426,8 @@ impl GameLink {
+             last: None,
+             keep: false,
+             says_again: false,
+-            test_keys: var("OPFG_TEST_KEYS").is_some(),
+-        };
+-        link.session = var("OPFG_SESSION_DIR").map(PathBuf::from).or_else(|| link.status.parent().map(Path::to_path_buf)).unwrap_or_default();
+-        // a command left from a game b4 isn't for this one, nor is an ask the launcher never took
+-        let _ = std::fs::remove_file(&link.cmd);
+-        let _ = std::fs::remove_file(link.session.join("ask.txt"));
+-        let _ = std::fs::remove_file(link.session.join("keys.txt"));
+-        link.say("booting");
+-        Some(link)
++            test_keys: std::env::var_os("OPFG_TEST_KEYS").is_some_and(|value| !value.is_empty()),
++        }
+     }
+ 
+     /// the console every player's states are made on
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 217fbc4..be751bd 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -64,6 +64,10 @@ pub enum Client {
+     Live,
+     /// the launcher started the game, but writes nothing (no `ui.json`, or none new for 5 s)
+     Silent,
++    /// the game started the online client itself and it comes up (alone.rs)
++    Coming,
++    /// that client cannot serve this game: the menu's `refused` is its sentence
++    Refused,
+ }
+ 
+ /// the pad as a menu reads it: the directions of the buttons and of the stick alike
+@@ -230,6 +234,8 @@ pub fn encode(value: &str) -> String {
+ /// the menu's own state. one for the app's life: a message shown once stays shown once
+ #[derive(Default)]
+ pub struct Menu {
++    /// why the client the game started itself cannot serve it, for `Client::Refused`
++    pub refused: String,
+     page: Page,
+     cursor: usize,
+     setting: usize,
+@@ -656,6 +662,11 @@ impl Menu {
+         let middle = |first: &str, second: &str| View { title: title.clone(), middle: vec![first.to_owned(), second.to_owned()], keys: "B  BACK".to_owned(), ..View::default() };
+         let ui = match (client, ui) {
+             (Client::Alone, _) => return middle("ONLINE PLAY NEEDS THE LAUNCHER", "START OPFG ONLINE AND CHOOSE PLAY."),
++            (Client::Coming, _) => return middle("CONNECTING TO OPFG ONLINE", ""),
++            (Client::Refused, _) => {
++                let (first, second) = crate::alone::two_lines(&self.refused);
++                return middle(&first, &second);
++            }
+             (Client::Live, Some(ui)) => ui,
+             _ => return middle("THE LAUNCHER IS NOT ANSWERING", "ONLINE COMES BACK WHEN IT DOES."),
+         };
+-- 
+2.55.0.windows.2
+

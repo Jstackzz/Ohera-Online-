@@ -1,0 +1,112 @@
+From 49d6c92f912f01443f4c6fb84f52228f47d7e6fc Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 18:07:54 -0500
+Subject: [PATCH 58/81] OPFG: Dragon Ball's pick clock takes the half-built
+ team
+
+When the pick's time runs out, the team is what stands in the select's five
+slots (docs\engine\DBZ-SCREEN.md section 7 in the OPFG repository): the fighters
+in the order picked, an EX form as its fighter, the assists the rule has room
+for; fighter 0 alone only when no fighter is picked.
+---
+ crates/zakuro/src/link.rs | 49 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index b116486..c575cbe 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -112,6 +112,9 @@ pub struct Game {
+     /// in that object the pick while it is made, five s16 ids, and the first team of the fight setup w/ the
+     /// values of that pick. Dragon Ball's was not found: a pick's time that runs out there has no team
+     slots: Option<(u32, u32)>,
++    /// Dragon Ball's select keeps the pick being made in five slots of its own (ids in the order picked, fighters
++    /// and assists mixed): where they are in the select's object
++    mixed_slots: Option<u32>,
+     /// w/ the team byte at 1 the select commits the team as the second of the fight setup (the library's pick is
+     /// the first): that team, and its ids, colours, assists, assists' values (a word each) and the two counts
+     committed: Option<u32>,
+@@ -143,6 +146,7 @@ static ONE_PIECE: Game = Game {
+     closing: STEP_CLOSING,
+     team: CHARSEL_TEAM,
+     slots: Some((CHARSEL_PICK, SETUP_TEAM)),
++    mixed_slots: None,
+     committed: None,
+     stage: STAGE_SCREEN,
+     stage_row: STAGE_CURSOR,
+@@ -183,6 +187,7 @@ static DRAGON_BALL: Game = Game {
+     closing: 4,
+     team: 0x3B4,
+     slots: None,
++    mixed_slots: Some(0x38C),
+     committed: Some(0x0067_034C + 0x68),
+     stage: 0x0051_91C0,
+     stage_row: 0x245,
+@@ -1086,6 +1091,16 @@ impl GameLink {
+     /// the team that stands in the character select's slots, when one does: the pick as the select keeps it while
+     /// it is being made, laid out as its commit would lay it into the fight setup
+     fn slots(&self, system: &mut System) -> Option<Team> {
++        if let Some(pick) = self.of.mixed_slots {
++            let charsel = system.memory.peek32(self.of.charsel);
++            if charsel == 0 {
++                return None;
++            }
++            let mut bytes = [0u8; 10];
++            system.memory.read_bytes(charsel + pick, &mut bytes);
++            let ids: Vec<i16> = bytes.chunks_exact(2).map(|id| i16::from_le_bytes([id[0], id[1]])).collect();
++            return dragon_ball_team(&ids);
++        }
+         let (pick, setup_team) = self.of.slots?;
+         let charsel = system.memory.peek32(self.of.charsel);
+         if charsel == 0 {
+@@ -1784,6 +1799,30 @@ fn team_of(ids: &[u16]) -> Option<Team> {
+     (team.fighters[0] != 0xFFFF).then_some(team)
+ }
+ 
++/// the team in Dragon Ball's five slots (docs\engine\DBZ-SCREEN.md section 7 in the OPFG repository): a fighter is
++/// 0 to 24, or 200 and up for its EX form (the fighter is taken: a session's team carries no EX flag), an assist is
++/// 0x19 to 0x9A, -1 is an empty slot. what the game's rule has no room for is left out (three columns, each one
++/// fighter or two assists); w/o a fighter there is no team
++fn dragon_ball_team(slots: &[i16]) -> Option<Team> {
++    let mut team = Team::parse("0")?;
++    team.fighters = [0xFFFF; 3];
++    let fighter = |id: i16| match id {
++        0..=24 => Some(id as u16),
++        200..=224 => Some(id as u16 - 200),
++        _ => None,
++    };
++    let mut fighters = 0;
++    for id in slots.iter().copied().filter_map(fighter).take(3) {
++        team.fighters[fighters] = id;
++        fighters += 1;
++    }
++    let room = (3 - fighters) * 2;
++    for (slot, id) in team.assists.iter_mut().zip(slots.iter().copied().filter(|id| (0x19..=0x9A).contains(id)).take(room)) {
++        *slot = id as u16;
++    }
++    (fighters != 0).then_some(team)
++}
++
+ /// a line the launcher's file takes: plain ASCII, no line ends
+ fn plain(text: &str) -> String {
+     text.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' }).collect::<String>().trim().to_owned()
+@@ -1924,6 +1963,16 @@ mod tests {
+         assert_eq!(decode("a%zzb"), "a%zzb");
+     }
+ 
++    #[test]
++    fn dragon_ball_s_half_built_team() {
++        // a fighter, two assists, an EX form: the fighters in their order, the EX form as its fighter
++        let team = dragon_ball_team(&[3, 0x20, 0x21, 207, -1]).unwrap();
++        assert_eq!((team.fighters, team.assists), ([3, 7, 0xFFFF], [0x20, 0x21, 0xFFFF, 0xFFFF]));
++        // three fighters leave no room for an assist; assists alone are no team; nothing picked is none
++        assert_eq!(dragon_ball_team(&[1, 0x30, 2, 0]).unwrap().assists, [0xFFFF; 4]);
++        assert!(dragon_ball_team(&[0x30, 0x31, -1, -1, -1]).is_none() && dragon_ball_team(&[-1; 5]).is_none());
++    }
++
+     #[test]
+     fn dragon_ball_s_netplay_save_unlocks_fighters_and_assists() {
+         let mut save = vec![0u8; DB_PROFILE];
+-- 
+2.55.0.windows.2
+

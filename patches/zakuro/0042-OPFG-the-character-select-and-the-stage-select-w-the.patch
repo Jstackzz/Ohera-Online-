@@ -1,0 +1,1423 @@
+From d137f074b496f8b95601e14944fc0ccacec37851 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 00:51:09 -0500
+Subject: [PATCH 42/81] OPFG: the character select and the stage select w/
+ their list beside the top screen
+
+w/ the arrangement that follows the game these two screens showed both screens side by side. now they show
+the top screen w/ room at its right (ScreenLayout::TopBeside, a 16:9 picture) and the bottom screen is not
+shown: the list of that screen is drawn here from the game's memory (select.rs): the rows w/ face, name and
+Grand Power, the cursor, the two tabs, the assists' filter, what is picked, the question after Start, the
+game's message boxes, the crews, and the stage select's fifteen rows. the names are read from the player's
+own game (names.rs: the message table, by the labels the game's code has). the game takes every press as b4;
+Y touches its Crew button, the one thing of that screen w/o a key
+---
+ crates/zakuro-gpu/src/backend/mod.rs     |  28 +-
+ crates/zakuro-gpu/src/lib.rs             |   2 +-
+ crates/zakuro/examples/online_picture.rs |  92 +++-
+ crates/zakuro/src/lib.rs                 |  79 ++-
+ crates/zakuro/src/link.rs                |   5 +
+ crates/zakuro/src/names.rs               | 182 +++++++
+ crates/zakuro/src/online.rs              |  30 +-
+ crates/zakuro/src/scene.rs               |  33 +-
+ crates/zakuro/src/select.rs              | 641 +++++++++++++++++++++++
+ 9 files changed, 1059 insertions(+), 33 deletions(-)
+ create mode 100644 crates/zakuro/src/names.rs
+ create mode 100644 crates/zakuro/src/select.rs
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index b60cb43..f36bf1c 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -98,8 +98,16 @@ pub enum ScreenLayout {
+     BottomOnly,
+     /// the top screen big, the bottom one small at its lower right
+     LargeTop,
++    /// OPFG: the top screen alone, w/ room at its right for a list the host draws itself: a 16:9 picture, 640 x 360
++    /// w/ the console's top screen, that screen at the left in the middle of the height. the bottom screen is
++    /// not shown (`BESIDE` has the numbers)
++    TopBeside,
+ }
+ 
++/// OPFG: `ScreenLayout::TopBeside` at the console's res: how wide the room at the top screen's right is, how high
++/// the whole picture, and how far down the top screen starts in it
++pub const BESIDE: (f32, f32, f32) = (240.0, 360.0, 60.0);
++
+ /// the orientation of both screens, north is up
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+ pub enum ScreenOrientation {
+@@ -163,6 +171,7 @@ impl ScreenLayout {
+             ScreenLayout::TopOnly => (top_width, 240.0),
+             ScreenLayout::BottomOnly => (320.0, 240.0),
+             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
++            ScreenLayout::TopBeside => (top_width + BESIDE.0, BESIDE.1),
+         }
+     }
+ }
+@@ -192,7 +201,7 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+ 
+     let top = (arrangement != ScreenLayout::BottomOnly).then_some(Viewport {
+         x: 0.0,
+-        y: 0.0,
++        y: if arrangement == ScreenLayout::TopBeside { BESIDE.2 * scale } else { 0.0 },
+         width: top_w * scale,
+         height: 240.0 * scale,
+     });
+@@ -222,7 +231,7 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+                 height: 240.0 * small,
+             })
+         }
+-        ScreenLayout::TopOnly => None,
++        ScreenLayout::TopOnly | ScreenLayout::TopBeside => None,
+         ScreenLayout::BottomOnly => Some(Viewport {
+             x: 0.0,
+             y: 0.0,
+@@ -405,6 +414,21 @@ mod tests {
+         assert_eq!(top.x, 300.0);
+     }
+ 
++    #[test]
++    fn the_top_screen_w_room_beside_it_is_a_16_to_9_picture_w_no_bottom_screen() {
++        // OPFG: at the console's res the top screen is at the left, 60 down; the 240 at its right are the host's
++        let (top, bottom) = layout(640, 360, ScreenLayout::TopBeside, ScreenOrientation::North, TOP_WIDTH, false);
++        assert_eq!(bounds(top.unwrap()), (0.0, 60.0, 400.0, 240.0));
++        assert!(bottom.is_none());
++        // a 1080p window is filled by it: three times the size, nothing around
++        let (top, bottom) = layout(1920, 1080, ScreenLayout::TopBeside, ScreenOrientation::North, TOP_WIDTH, true);
++        assert_eq!(bounds(top.unwrap()), (0.0, 180.0, 1200.0, 720.0));
++        assert!(bottom.is_none());
++        // a wider window has it in the middle
++        let top = layout(2000, 720, ScreenLayout::TopBeside, ScreenOrientation::North, TOP_WIDTH, false).0.unwrap();
++        assert_eq!(bounds(top), (360.0, 120.0, 800.0, 480.0));
++    }
++
+     #[test]
+     fn the_other_layouts_place_the_screens_their_way() {
+         // side by side, the bottom screen starts where the top one ends
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index d8bdff5..e557018 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -24,7 +24,7 @@ pub mod texture;
+ use format::ColorFormat;
+ pub use interpolation::Matches;
+ use registers::*;
+-pub use backend::{layout, place, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++pub use backend::{layout, place, BESIDE, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ pub use renderer::{DrawCall, Renderer, RendererKind, SoftwareRenderer};
+ #[cfg(feature = "vulkan")]
+ pub use device::SharedDevice;
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 3feba56..ab2554f 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -5,7 +5,15 @@
+ //!                    [client=alone|silent] [select=1] [picking=<seconds left> [stage=1]] [connecting=<name>]
+ //!                    [cover=<line>] [font=<LayoutFont.bffnt>]
+ //!                    [after="<the ask line's keys>" [chosen=rematch|select|leave] [left=<seconds>]]
+-//!                    [game=<game.cxi>]
++//!                    [game=<game.cxi> [mods=<the game's folder of mods>]]
++//!                    [list=fighters|assists|crews|stages [rows=<id>:<GP>,...] [set=<id>,...] [count=<rows in all>]
++//!                     [first=<rows above>] [filter=<GP>] [confirm=yes|no] [box=none|power|yes|no]]
++//!
++//! list= draws the window of the character select or the stage select as the arrangement that follows the game
++//! shows it: the top screen w/ our list beside it (select.rs), cursor= the row of those on the screen. the names
++//! and the faces are the game's (game=, the English ones w/ mods=); w/o game= the files' names and no faces. a row
++//! box= is a message box of the game's (nobody picked, the Grand Power, or the question w/ its cursor). a row
++//! of list=crews is a crew's members, <id>:<GP>+<id>:<GP>..., or - for a place w/ no crew
+ //!
+ //! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale): the
+ //! main menu for the menu itself, the character select w/ select=1 (what is drawn over that screen while a search
+@@ -42,13 +50,66 @@ fn main() {
+     // the launcher's message is taken as the app takes it
+     menu.tick(ui.as_ref());
+     let view = menu.view(ui.as_ref(), client);
++    let (mut names, mut loaded) = (None, None);
+     let mut letters = named("font").map(|file| {
+         let data = std::fs::read(file).unwrap_or_else(|error| panic!("{file}: {error}"));
+         zakuro::font::Font::parse(&data).unwrap_or_else(|| panic!("{file}: not the game's menu font"))
+     });
+     if let Some(game) = named("game") {
+-        let title = zakuro_fs::Title::load(game).unwrap_or_else(|error| panic!("{game}: {error}"));
++        let mut title = zakuro_fs::Title::load(game).unwrap_or_else(|error| panic!("{game}: {error}"));
++        if let Some(mods) = named("mods") {
++            title.lay_mods(std::path::Path::new(mods)).unwrap_or_else(|error| panic!("{mods}: {error}"));
++        }
+         letters = Some(zakuro::font::Font::load(&title).unwrap_or_else(|| panic!("{game}: no {} in it", zakuro::font::FILE)));
++        names = zakuro::names::Names::load(&title);
++        loaded = Some(title);
++    }
++    // our list beside the top screen
++    let ids = |name: &str| named(name).map_or(Vec::new(), |list| list.split(',').filter(|piece| !piece.is_empty()).map(str::to_owned).collect::<Vec<_>>());
++    let list = named("list").map(|kind| match kind {
++        "stages" => zakuro::select::List::Stages(zakuro::select::Stages { count: named("count").map_or(15, |_| number("count") as usize), first: number("first") as usize, cursor: number("cursor") as usize }),
++        "crews" => {
++            let rows: Vec<Vec<(u32, u32)>> = ids("rows")
++                .iter()
++                .map(|row| row.split('+').filter_map(|member| member.split_once(':')).map(|(id, cost)| (id.parse().expect("an id"), cost.parse().expect("a GP"))).collect())
++                .collect();
++            zakuro::select::List::Crews(zakuro::select::Crews {
++                count: named("count").map_or(rows.len(), |_| number("count") as usize),
++                first: number("first") as usize,
++                cursor: named("cursor").map(|_| number("cursor") as usize).filter(|&row| row < rows.len()),
++                rows,
++            })
++        }
++        _ => {
++            let set: Vec<u32> = ids("set").iter().map(|id| id.parse().expect("set= takes ids")).collect();
++            let rows: Vec<zakuro::select::Row> = ids("rows")
++                .iter()
++                .map(|row| {
++                    let (id, cost) = row.split_once(':').expect("rows= takes <id>:<GP>");
++                    let id = id.parse().expect("an id");
++                    zakuro::select::Row { id, cost: cost.parse().expect("a GP"), set: set.contains(&id) }
++                })
++                .collect();
++            zakuro::select::List::Members(zakuro::select::Members {
++                assists: kind == "assists",
++                filter: number("filter") as u32,
++                count: named("count").map_or(rows.len(), |_| number("count") as usize),
++                first: number("first") as usize,
++                cursor: named("cursor").map(|_| number("cursor") as usize).filter(|&row| row < rows.len()),
++                confirm: named("confirm").map(|answer| answer == "yes"),
++                message: named("box").map(|kind| match kind {
++                    "none" => zakuro::select::Message { label: "CHARSELECT_RESULT_NOPLAYER", yes: None },
++                    "power" => zakuro::select::Message { label: "CHARSELECT_RESULT_GPOVER", yes: None },
++                    answer => zakuro::select::Message { label: "CHARSELECT_RESULT_ALLCLEAR", yes: Some(answer == "yes") },
++                }),
++                rows,
++            })
++        }
++    });
++    let mut faces = zakuro::faces::Faces::default();
++    if let (Some(list), Some(title)) = (&list, &loaded) {
++        let (found, asked) = faces.want(title, list.faces().into_iter().map(|id| (id, 0)));
++        println!("{found} of {asked} faces, {} names", names.as_ref().map_or(0, |names| names.strings()));
+     }
+     let picking = named("picking").map(|_| (number("picking") as u32, named("stage") == Some("1")));
+     let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, picking, named("connecting"), &menu));
+@@ -66,10 +127,22 @@ fn main() {
+     let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
+     let scale = frame.width() as f32 / 400.0;
+     let mut top = image::imageops::crop_imm(&frame, 0, 0, frame.width(), (240.0 * scale) as u32).to_image();
++    // w/ a list the window is zakuro-gpu's `TopBeside`: 640 x 360, the top screen at the left in the middle
++    let beside = zakuro_gpu::BESIDE;
++    let (window, where_top) = match &list {
++        Some(_) => (egui::vec2(400.0 + beside.0, beside.1), egui::pos2(0.0, beside.2)),
++        None => (egui::vec2(400.0, 240.0), egui::pos2(0.0, 0.0)),
++    };
++    if list.is_some() {
++        let mut whole = image::RgbImage::new((window.x * scale) as u32, (window.y * scale) as u32);
++        image::imageops::replace(&mut whole, &top, 0, (where_top.y * scale) as i64);
++        top = whole;
++    }
+ 
+     // egui for one frame, a point of its being a pixel of the console's screen
+     let ctx = egui::Context::default();
+-    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 240.0));
++    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), window);
++    let shown = egui::Rect::from_min_size(where_top, egui::vec2(400.0, 240.0));
+     let mut textures: std::collections::HashMap<egui::TextureId, (usize, usize, Vec<egui::Color32>)> = std::collections::HashMap::new();
+     let mut meshes = Vec::new();
+     // twice: the first frame makes the font's glyphs, the second one is drawn w/ all of them in the texture
+@@ -81,11 +154,16 @@ fn main() {
+             if let Some(font) = &mut letters {
+                 font.texture(ui.ctx());
+             }
++            if let Some(list) = &list {
++                let ctx = ui.ctx().clone();
++                zakuro::select::paint(&painter, screen, shown, Some(list), names.as_ref(), letters.as_ref(), &mut |id| faces.texture(&ctx, id, 0));
++            }
+             match (&after, &select) {
+-                _ if cover.is_some() => zakuro::online::paint_cover(&painter, screen, screen, cover.unwrap_or(""), (number("frame") / 20 % 4) as usize, letters.as_ref()),
+-                (Some((view, shown)), _) => zakuro::online::paint_after(&painter, screen, view, *shown, letters.as_ref()),
+-                (None, Some(select)) => zakuro::online::paint_select(&painter, screen, select, letters.as_ref()),
+-                (None, None) => zakuro::online::paint(&painter, screen, &view, 1.0, letters.as_ref()),
++                _ if cover.is_some() => zakuro::online::paint_cover(&painter, screen, shown, cover.unwrap_or(""), (number("frame") / 20 % 4) as usize, letters.as_ref()),
++                (Some((view, comes)), _) => zakuro::online::paint_after(&painter, shown, view, *comes, letters.as_ref()),
++                (None, Some(select)) => zakuro::online::paint_select(&painter, shown, select, letters.as_ref()),
++                (None, None) if list.is_some() => {}
++                (None, None) => zakuro::online::paint(&painter, shown, &view, 1.0, letters.as_ref()),
+             }
+         });
+         for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 30e96b2..f078234 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -21,7 +21,9 @@ mod present;
+ mod pro_controller;
+ mod recompile;
+ mod report;
++pub mod names;
+ mod scene;
++pub mod select;
+ mod settings;
+ mod zig;
+ 
+@@ -154,6 +156,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         online_last: online::Pad::default(),
+         letters: None,
+         letters_asked: false,
++        listed: None,
++        names: None,
+         cover_frames: 0,
+         test_input: std::env::var("OPFG_TEST_INPUT").ok().map(|script| link::presses(&script)),
+         options,
+@@ -521,6 +525,11 @@ struct App {
+     /// OPFG: the game's own menu font for it, read from the game's files when the menu first comes up
+     letters: Option<font::Font>,
+     letters_asked: bool,
++    /// OPFG: the list of the character select or of the stage select as the game has it, while the arrangement
++    /// that follows the game shows the top screen w/ our own drawing of that list beside it (select.rs)
++    listed: Option<select::List>,
++    /// OPFG: the names for that list out of the game's own message table, read w/ the letters
++    names: Option<names::Names>,
+     /// OPFG: frames the link's cover has been up, for its dots
+     cover_frames: u32,
+     /// OPFG: a test's buttons by the game's frame for a game started w/o the launcher (OPFG_TEST_INPUT, a script as
+@@ -1158,6 +1167,8 @@ impl App {
+     fn screen_layout(&self) -> zakuro_gpu::ScreenLayout {
+         match self.layout {
+             Screens::Follow if self.showing.both_screens() => zakuro_gpu::ScreenLayout::SideBySide,
++            // the character select and the stage select: the top screen w/ their list beside it, drawn here
++            Screens::Follow if self.showing.listed() => zakuro_gpu::ScreenLayout::TopBeside,
+             layout => layout.screens(),
+         }
+     }
+@@ -1228,13 +1239,39 @@ impl App {
+         if was_on != self.hud.is_some() {
+             log::info!(target: "opfg::hud", "our fight HUD is {}", if was_on { "off" } else { "on" });
+         }
++        // the list of a select screen, for our drawing of it beside the top screen
++        let listed = match (&mut self.game, showing) {
++            (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
++            (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => select::Stages::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Stages),
++            _ => None,
++        };
++        if listed != self.listed {
++            match &listed {
++                Some(list) => log::info!(target: "opfg::select", "our list: {list}"),
++                None => log::info!(target: "opfg::select", "our list is off"),
++            }
++            // the faces of its rows from the game's files, once each
++            if let (Some(list), Some(game)) = (&listed, &self.game) {
++                if let Some(title) = &game.system.title {
++                    self.faces.want(title, list.faces().into_iter().map(|id| (id, 0)));
++                }
++            }
++            if listed.is_some() {
++                self.ask_letters();
++            }
++            self.listed = listed;
++        }
+         if showing != self.showing {
+-            let both = self.showing.both_screens();
++            let was = self.screen_layout();
+             self.showing = showing;
+             log::info!(target: "opfg::scene", "the game shows {showing:?}");
+-            if self.layout == Screens::Follow && both != showing.both_screens() {
+-                log::info!(target: "opfg::scene", "{}", if both { "the top screen alone" } else { "both screens side by side" });
+-                let arrangement = self.screen_layout();
++            let arrangement = self.screen_layout();
++            if self.layout == Screens::Follow && was != arrangement {
++                log::info!(target: "opfg::scene", "{}", match arrangement {
++                    zakuro_gpu::ScreenLayout::SideBySide => "both screens side by side",
++                    zakuro_gpu::ScreenLayout::TopBeside => "the top screen w/ our list beside it",
++                    _ => "the top screen alone",
++                });
+                 if let Some(backend) = &mut self.backend {
+                     backend.set_layout(arrangement);
+                 }
+@@ -1289,6 +1326,12 @@ impl App {
+             Some(font) => log::info!(target: "opfg::online", "the online menu's letters are the game's own: {} of {} characters", font::FILE, font.characters()),
+             None => log::info!(target: "opfg::online", "the game has no {}: the online menu is in the window's letters", font::FILE),
+         }
++        // the names of our lists (select.rs), from the game's message table
++        self.names = self.game.as_ref().and_then(|game| names::Names::load(game.system.title.as_ref()?));
++        match &self.names {
++            Some(names) => log::info!(target: "opfg::select", "the names of our lists are the game's own: {} strings in {}", names.strings(), names::FILE),
++            None => log::info!(target: "opfg::select", "the game has no {}: our lists show the files' names", names::FILE),
++        }
+     }
+ 
+     /// OPFG: who the online menu talks to: the launcher that started the game, else the client the game started
+@@ -1990,6 +2033,11 @@ impl App {
+                 log::info!(target: "opfg::cards", "{press}");
+             }
+         }
++        // OPFG: the character select's Crew button is on the bottom screen and has no key. w/ our list in that
++        // screen's place Y is its key: a touch on the button. not in an online pick (a session takes no crew)
++        if self.listed.as_ref().is_some_and(|list| list.takes_crew()) && self.link.as_ref().is_none_or(|link| !link.at_select()) && game.replay.is_none() && input.buttons.contains(zakuro_core::services::hid::PadState::Y) && input.touch.is_none() {
++            input.touch = Some(select::CREW_BUTTON);
++        }
+         // OPFG: the title screen takes START or a touch and nothing else: the confirm button is START there, so that
+         // nobody has to touch the screen or know which button the 3DS calls START
+         if self.showing == (scene::Showing::Opening { waiting: true }) && input.buttons.contains(zakuro_core::services::hid::PadState::A) {
+@@ -2265,9 +2313,15 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             (line, top.filter(|_| self.orientation == Orientation::North), (self.cover_frames / 20 % 4) as usize)
+         });
+-        let (hud, online, online_select, after) = match cover {
+-            Some(_) => (None, None, None, None),
+-            None => (hud, online, online_select, after),
++        // OPFG: the list of a select screen, beside the top screen
++        let listed = Some(self.listed.clone()).filter(|_| self.game.is_some() && self.screen_layout() == zakuro_gpu::ScreenLayout::TopBeside).zip(self.window.as_ref()).and_then(|(list, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (list, top))
++        });
++        let (hud, online, online_select, after, listed) = match cover {
++            Some(_) => (None, None, None, None, None),
++            None => (hud, online, online_select, after, listed),
+         };
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+@@ -2290,6 +2344,7 @@ impl App {
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let faces = &mut self.faces;
+         let letters = &mut self.letters;
++        let names = &self.names;
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+@@ -2316,6 +2371,16 @@ impl App {
+                             }
+                         }
+                     }
++                    if let Some((list, top)) = &listed {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        let ctx = ui.ctx().clone();
++                        select::paint(&painter, ui.ctx().viewport_rect(), top, list.as_ref(), names.as_ref(), letters.as_ref(), &mut |id| faces.texture(&ctx, id, 0));
++                    }
+                     if let Some((view, top, shown)) = &online {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 291a5af..a0d3512 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -765,6 +765,11 @@ impl GameLink {
+         self.menus && self.at == At::Ready && !self.select && self.script.is_none() && std::mem::take(&mut self.open)
+     }
+ 
++    /// the game is held on the character select for a match (the pick of a session to come)
++    pub fn at_select(&self) -> bool {
++        self.select
++    }
++
+     /// the game is on the character select or the stage select of the online menu
+     pub fn online_select(&self) -> bool {
+         self.online_select && self.select && !self.behind && matches!(self.at, At::Ready | At::Picking)
+diff --git a/crates/zakuro/src/names.rs b/crates/zakuro/src/names.rs
+new file mode 100644
+index 0000000..5810edc
+--- /dev/null
++++ b/crates/zakuro/src/names.rs
+@@ -0,0 +1,182 @@
++//! OPFG: the names of the fighters, the assists and the stages for our lists (select.rs), read from the player's
++//! own game when a list first comes up: none of the game's text is in this program. they are in the game's
++//! message table, a GRTX inside three FPAC archives (docs\formats\TEXT.md in the OPFG repository;
++//! tools\formats\fpac.py and grtx.py there are the readers this one follows). the table is looked for where
++//! the game finds it: in the mods folder's files first (an English table is such a file), then in the update,
++//! then in the game itself
++//!
++//! a string's id is a hash of its label (h = h * 0x89 + byte). the labels are in the game's code, which makes
++//! the id from them when it wants a string: `Chara_Name` and the member's file name in capitals (`faces::name`),
++//! `Stage_Name_OP` and the stage's number from 1 in two digits (found by hashing the code's strings against the
++//! table's ids; every fighter, assist and stage has its name that way), and one label for each message
++
++use std::collections::HashMap;
++
++use zakuro_fs::Title;
++
++/// the message table's archive in the game's RomFS (One Piece: Great Pirate Colosseum)
++pub const FILE: &str = "data_n3ds/gr/gr_johchu_jpn.pac";
++/// the table in it, one archive inside the other
++const INSIDE: [&str; 3] = ["font.pac", "text.fontpac", "text.txt"];
++
++/// what the labels of the fighters' and assists' names start w/, and the stages'
++const MEMBER: &str = "Chara_Name";
++const STAGE: &str = "Stage_Name_OP";
++
++/// a label's id
++fn hashed(label: &str) -> u32 {
++    label.bytes().fold(0u32, |hash, byte| hash.wrapping_mul(0x89).wrapping_add(byte as u32))
++}
++
++fn word(data: &[u8], at: usize) -> Option<usize> {
++    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize)
++}
++
++/// a file of an FPAC archive, by its name
++fn inside<'a>(archive: &'a [u8], name: &str) -> Option<&'a [u8]> {
++    if archive.get(..4)? != b"FPAC" {
++        return None;
++    }
++    let (start, count, name_len) = (word(archive, 4)?, word(archive, 0xC)?, word(archive, 0x14)?);
++    // an entry: the name, then its index, where it starts from the data's start, its size and the name's hash
++    let entry = (name_len + 16).div_ceil(16) * 16;
++    (0..count).find_map(|index| {
++        let at = 0x20 + index * entry;
++        let field = archive.get(at..at + name_len)?;
++        let end = field.iter().position(|&byte| byte == 0).unwrap_or(name_len);
++        if &field[..end] != name.as_bytes() {
++            return None;
++        }
++        let (offset, size) = (word(archive, at + name_len + 4)?, word(archive, at + name_len + 8)?);
++        archive.get(start + offset..start + offset + size)
++    })
++}
++
++/// the strings of a GRTX table by their ids
++fn table(grtx: &[u8]) -> Option<HashMap<u32, String>> {
++    if grtx.get(..4)? != b"GRTX" {
++        return None;
++    }
++    let count = word(grtx, 4)?;
++    let mut strings = HashMap::with_capacity(count);
++    for index in 0..count {
++        let (id, at) = (word(grtx, 16 + index * 8)? as u32, word(grtx, 20 + index * 8)?);
++        let units: Vec<u16> = grtx.get(at..)?.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|&unit| unit != 0).collect();
++        strings.insert(id, String::from_utf16_lossy(&units));
++    }
++    Some(strings)
++}
++
++/// the names the game's message table has
++pub struct Names {
++    strings: HashMap<u32, String>,
++}
++
++impl Names {
++    /// out of the message table's archive
++    pub fn parse(archive: &[u8]) -> Option<Names> {
++        let grtx = INSIDE.iter().try_fold(archive, |archive, name| inside(archive, name))?;
++        Some(Names { strings: table(grtx)? })
++    }
++
++    /// out of the player's game as it runs: None where the game has no such table
++    pub fn load(title: &Title) -> Option<Names> {
++        let modded = |title: &Title| title.layered.as_ref()?.modded_files(|path| path == FILE).pop().map(|(_, bytes)| bytes);
++        let plain = |title: &Title| {
++            let entry = title.romfs.as_ref()?.lookup(FILE).ok()?;
++            Some(title.read_romfs(&entry, 0, entry.data_size as usize)?.to_vec())
++        };
++        let update = title.update().map(|update| &update.title);
++        let archive = update.and_then(modded).or_else(|| update.and_then(plain)).or_else(|| modded(title)).or_else(|| plain(title))?;
++        Names::parse(&archive)
++    }
++
++    pub fn strings(&self) -> usize {
++        self.strings.len()
++    }
++
++    /// the string the game's code asks for by this label
++    pub fn labelled(&self, label: &str) -> Option<&str> {
++        self.strings.get(&hashed(label)).map(String::as_str)
++    }
++
++    /// a fighter's or an assist's name by its id (500 to 624)
++    pub fn member(&self, id: u32) -> Option<&str> {
++        self.labelled(&format!("{MEMBER}{}", crate::faces::name(id)?.to_ascii_uppercase()))
++    }
++
++    /// a stage's name by its place in the stage select's list, from 0
++    pub fn stage(&self, index: u32) -> Option<&str> {
++        self.labelled(&format!("{STAGE}{:02}", index + 1))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// an FPAC archive of these files, names of 32 bytes, as the game's
++    fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
++        let start = 0x20 + files.len() * 48;
++        let mut head = Vec::new();
++        let mut body = Vec::new();
++        for (index, (name, data)) in files.iter().enumerate() {
++            let mut entry = name.as_bytes().to_vec();
++            entry.resize(32, 0);
++            for value in [index as u32, body.len() as u32, data.len() as u32, hashed(name)] {
++                entry.extend(value.to_le_bytes());
++            }
++            head.extend(entry);
++            body.extend(data);
++            body.resize(body.len().div_ceil(16) * 16, 0);
++        }
++        let mut out = b"FPAC".to_vec();
++        for value in [start as u32, (start + body.len()) as u32, files.len() as u32, 0x8000_0011, 32, 0, 0] {
++            out.extend(value.to_le_bytes());
++        }
++        out.extend(head);
++        out.extend(body);
++        out
++    }
++
++    fn grtx(strings: &[(u32, &str)]) -> Vec<u8> {
++        let head = 16 + strings.len() * 8;
++        let (mut index, mut body) = (Vec::new(), Vec::new());
++        for (id, string) in strings {
++            index.extend(id.to_le_bytes());
++            index.extend(((head + body.len()) as u32).to_le_bytes());
++            body.extend(string.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
++        }
++        let mut out = b"GRTX".to_vec();
++        for value in [strings.len() as u32, (head + body.len()) as u32, 0] {
++            out.extend(value.to_le_bytes());
++        }
++        out.extend(index);
++        out.extend(body);
++        out
++    }
++
++    #[test]
++    fn a_name_is_found_by_the_member_s_file_name_and_a_stage_s_by_its_number() {
++        // made-up names under the ids the game has for its first fighter, its first assist and two stages
++        let text = grtx(&[(0x9852_CCFF, "First Fighter"), (hashed("Chara_NameWRGO"), "First Assist"), (0x143B_936B, "Stage One"), (0x143B_93F3, "Stage Ten"), (0xF963_CD4D, "Pick^nsomebody")]);
++        let pac = archive(&[("font.pac", archive(&[("text.fontpac", archive(&[("text.txt", text), ("text.abc", vec![1, 2, 3])]))])), ("img.pac", archive(&[]))]);
++        let names = Names::parse(&pac).expect("the table is read");
++        assert_eq!(names.strings(), 5);
++        assert_eq!(names.labelled("CHARSELECT_RESULT_NOPLAYER"), Some("Pick^nsomebody"));
++        assert_eq!(names.member(500), Some("First Fighter"));
++        assert_eq!(names.member(523), Some("First Assist"));
++        assert_eq!(names.member(501), None, "a name the table has not");
++        assert_eq!(names.member(625), None, "no such member");
++        assert_eq!(names.stage(0), Some("Stage One"));
++        assert_eq!(names.stage(9), Some("Stage Ten"));
++        assert_eq!(names.stage(1), None);
++    }
++
++    #[test]
++    fn what_is_no_table_gives_no_names() {
++        assert!(Names::parse(b"FPAC").is_none());
++        assert!(Names::parse(&archive(&[("font.pac", b"nothing".to_vec())])).is_none());
++        assert!(Names::parse(&archive(&[("other.pac", archive(&[]))])).is_none());
++    }
++}
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index be751bd..c3f4ca3 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -1260,13 +1260,13 @@ pub struct AfterView {
+     pub keys: String,
+ }
+ 
+-const GOLD: Color32 = Color32::from_rgb(0xF2, 0xC2, 0x3A);
+-const GOLD_DARK: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x12);
+-const RED: Color32 = Color32::from_rgb(0x8E, 0x10, 0x12);
+-const RED_DARK: Color32 = Color32::from_rgb(0x3A, 0x04, 0x06);
+-const WHITE: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xE8);
+-const GREY: Color32 = Color32::from_rgb(0xA8, 0x8C, 0x84);
+-const INK: Color32 = Color32::from_rgb(0x2A, 0x06, 0x04);
++pub(crate) const GOLD: Color32 = Color32::from_rgb(0xF2, 0xC2, 0x3A);
++pub(crate) const GOLD_DARK: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x12);
++pub(crate) const RED: Color32 = Color32::from_rgb(0x8E, 0x10, 0x12);
++pub(crate) const RED_DARK: Color32 = Color32::from_rgb(0x3A, 0x04, 0x06);
++pub(crate) const WHITE: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xE8);
++pub(crate) const GREY: Color32 = Color32::from_rgb(0xA8, 0x8C, 0x84);
++pub(crate) const INK: Color32 = Color32::from_rgb(0x2A, 0x06, 0x04);
+ 
+ /// the size of a line that shows the game's letters as its sheet has them
+ const LETTERS: f32 = 16.0;
+@@ -1274,7 +1274,7 @@ const LETTERS: f32 = 16.0;
+ const SPACE: f32 = -1.0;
+ 
+ /// egui's painter, laid out on the console's 400 x 240 in the middle of a top screen shown wider
+-struct Canvas<'a> {
++pub(crate) struct Canvas<'a> {
+     painter: &'a Painter,
+     /// the game's own letters, once its font is read and the painter has its sheet
+     letters: Option<(&'a Font, egui::TextureId)>,
+@@ -1285,13 +1285,13 @@ struct Canvas<'a> {
+ }
+ 
+ impl<'a> Canvas<'a> {
+-    fn new(painter: &'a Painter, top: Rect, shown: f32, letters: Option<&'a Font>) -> Canvas<'a> {
++    pub(crate) fn new(painter: &'a Painter, top: Rect, shown: f32, letters: Option<&'a Font>) -> Canvas<'a> {
+         let unit = top.height() / 240.0;
+         let letters = letters.and_then(|font| Some((font, font.made()?)));
+         Canvas { painter, letters, left: top.center().x - 200.0 * unit, top: top.min.y, unit, shown }
+     }
+ 
+-    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
++    pub(crate) fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+         Rect::from_min_size(pos2(self.left + x * self.unit, self.top + y * self.unit), vec2(w * self.unit, h * self.unit))
+     }
+ 
+@@ -1299,12 +1299,12 @@ impl<'a> Canvas<'a> {
+         color.gamma_multiply((solid * self.shown).clamp(0.0, 1.0))
+     }
+ 
+-    fn fill(&self, x: f32, y: f32, w: f32, h: f32, round: f32, color: Color32, solid: f32) {
++    pub(crate) fn fill(&self, x: f32, y: f32, w: f32, h: f32, round: f32, color: Color32, solid: f32) {
+         self.painter.rect_filled(self.rect(x, y, w, h), round * self.unit, self.faded(color, solid));
+     }
+ 
+     /// a box w/ a dark gold edge
+-    fn framed(&self, x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32) {
++    pub(crate) fn framed(&self, x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32) {
+         self.fill(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 2.0, GOLD_DARK, 1.0);
+         self.fill(x, y, w, h, 1.5, fill, solid);
+     }
+@@ -1313,7 +1313,7 @@ impl<'a> Canvas<'a> {
+     /// size the font's own times size / 16 (13 is the 12.8 x 15.2 of the game's lists). a line w/ a letter the
+     /// font has not, and every line where the game's font is not read, is in the window's letters, a dark edge
+     /// under the light ones
+-    fn text(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32) {
++    pub(crate) fn text(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32) {
+         let at = |x: f32, y: f32| pos2(self.left + x * self.unit, self.top + y * self.unit);
+         if let Some((font, texture)) = self.letters.filter(|(font, _)| font.has(line)) {
+             let scale = size / LETTERS;
+@@ -1342,7 +1342,7 @@ impl<'a> Canvas<'a> {
+     }
+ 
+     /// how wide the line is drawn
+-    fn width(&self, line: &str, size: f32) -> f32 {
++    pub(crate) fn width(&self, line: &str, size: f32) -> f32 {
+         match self.letters.filter(|(font, _)| font.has(line)) {
+             Some((font, _)) => font.place(line, size / LETTERS, SPACE * size / LETTERS).1,
+             None => self.painter.layout_no_wrap(line.to_owned(), FontId::proportional(size * self.unit), Color32::WHITE).size().x / self.unit,
+@@ -1350,7 +1350,7 @@ impl<'a> Canvas<'a> {
+     }
+ 
+     /// a line of somebody else's words (the launcher's, a player's name): what fits into `room` of it
+-    fn text_in(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32, room: f32) {
++    pub(crate) fn text_in(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32, room: f32) {
+         let mut line = line.to_owned();
+         while !line.is_empty() && self.width(&line, size) > room {
+             line.pop();
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 67c8dc5..e82db62 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -1,5 +1,6 @@
+ //! OPFG: what the game is showing, read from its memory, for the arrangement that follows it (`Screens::Follow`):
+-//! a fight is played on the top screen alone, a menu is used on both. the addresses are those of One Piece: Great
++//! a fight is played on the top screen alone, the character select and the stage select show the top screen w/ their
++//! list drawn beside it by this program (select.rs), any other menu is used on both. the addresses are those of One Piece: Great
+ //! Pirate Colosseum 1.1.0 (docs\engine\MAP.md and docs\RUNTIME.md in the OPFG repository); any other game, or
+ //! another version of this one, is not known here and counts as a menu, both screens showing
+ 
+@@ -31,6 +32,9 @@ const MAIN_MENU: u32 = 0x0050_2AA8;
+ const VS_MENU: u32 = 0x0050_2AE4;
+ /// the VERSUS screen b4 a fight
+ const VERSUS: u32 = 0x0050_1F44;
++/// the character select and the stage select (docs\engine\MENUS.md section 4 of the OPFG repository)
++const CHARACTER_SELECT: u32 = 0x0050_325C;
++const STAGE_SELECT: u32 = 0x0050_3460;
+ /// the fight, from its loading to its end
+ const BATTLE: u32 = 0x0050_1A0C;
+ /// the game's pointer to the title screen's own object. its step at +0x244 is 3 once the title is up, and it takes
+@@ -58,6 +62,13 @@ pub enum Showing {
+     /// the VERSUS screen and the fight: played on the top screen. `paused`: the pause menu is open, and that is
+     /// on the bottom screen (the top one shows the list of moves)
+     Fight { paused: bool },
++    /// the character select: the top screen has the three slots, the bottom one the list of fighters and assists,
++    /// which this program draws beside the top screen from the game's memory (select.rs). every button of the
++    /// bottom screen has a key
++    Select,
++    /// the stage select: the top screen has the picture and the name of the stage under the cursor, the bottom
++    /// one the list of the fifteen, drawn by this program as the select's
++    Stage,
+ }
+ 
+ impl Showing {
+@@ -65,6 +76,11 @@ impl Showing {
+     pub fn both_screens(self) -> bool {
+         matches!(self, Showing::Menu | Showing::Fight { paused: true })
+     }
++
++    /// a list of the bottom screen is drawn by this program beside the top screen
++    pub fn listed(self) -> bool {
++        matches!(self, Showing::Select | Showing::Stage)
++    }
+ }
+ 
+ /// the wide view (the setting `wide`) is for the fight's own scene: from the frame its objects exist, which is in
+@@ -152,6 +168,8 @@ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing
+         MAIN_MENU => Showing::MainMenu,
+         VERSUS => Showing::Fight { paused: false },
+         BATTLE => Showing::Fight { paused: read(PAUSED) != 0 },
++        CHARACTER_SELECT => Showing::Select,
++        STAGE_SELECT => Showing::Stage,
+         _ => Showing::Menu,
+     }
+ }
+@@ -220,6 +238,19 @@ mod tests {
+         assert_eq!(shown(tasks(&[(VERSUS, SCENE)])), Showing::Fight { paused: false });
+     }
+ 
++    #[test]
++    fn the_selects_show_the_top_screen_w_our_list() {
++        let select = shown(tasks(&[(0x0050_1234, 0), (CHARACTER_SELECT, SCENE)]));
++        assert_eq!(select, Showing::Select);
++        assert!(select.listed() && !select.both_screens());
++        let stage = shown(tasks(&[(0x0050_1234, 0), (STAGE_SELECT, SCENE)]));
++        assert_eq!(stage, Showing::Stage);
++        assert!(stage.listed() && !stage.both_screens());
++        assert!(!Showing::Menu.listed() && !Showing::MainMenu.listed() && !(Showing::Fight { paused: true }).listed());
++        // the wide view is the fight's alone
++        assert!(!wide(Showing::Select, true) && !wide(Showing::Stage, true));
++    }
++
+     #[test]
+     fn menus_and_what_is_not_known_use_both_screens() {
+         assert_eq!(shown(tasks(&[(0x0050_2AE4, SCENE)])), Showing::Menu, "the VS menu");
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+new file mode 100644
+index 0000000..a65bbaa
+--- /dev/null
++++ b/crates/zakuro/src/select.rs
+@@ -0,0 +1,641 @@
++//! OPFG: the lists of the character select and of the stage select, drawn by this program beside the top screen
++//! (`ScreenLayout::TopBeside`), so that the bottom screen is not shown on these two screens either. the game
++//! goes on drawing its own list on its bottom screen and takes every press as b4: this only shows what the
++//! game's memory says (which rows, which one the cursor is on, which tab, what is picked), w/ the names and the
++//! faces out of the player's own game (names.rs, faces.rs)
++//!
++//! the addresses are those of One Piece: Great Pirate Colosseum 1.1.0. docs\engine\MENUS.md section 4 of the OPFG
++//! repository names the fields; what is marked "seen" here was held against the game's own bottom screen in runs
++//! of the harness (docs\RUNTIME.md there, round 18): every other field of that section is not used
++
++use egui::{Align2, Color32, Painter, Rect};
++
++use crate::font::Font;
++use crate::names::Names;
++use crate::online::{Canvas, GOLD, GOLD_DARK, GREY, INK, RED, RED_DARK, WHITE};
++
++/// the game's pointer to the character select's screen object
++const CHARSEL: u32 = 0x0052_69C8;
++/// in it: the step of its update, 1 the picking and 5 "Go with these members?" (seen)
++const STEP: u32 = 0x248;
++const STEP_PICKING: u32 = 1;
++const STEP_CONFIRM: u32 = 5;
++/// the cursor: 0x11 for the first row on the screen, one more a row; 0xFF w/ an empty list (seen)
++const CURSOR: u32 = 0x249;
++const CURSOR_FIRST: u32 = 0x11;
++/// the pick, five s16 ids, 0xFFFF none (seen)
++const PICK: u32 = 0x250;
++/// the pointer to the list's own data
++const PLATES: u32 = 0x240;
++/// in that: how many rows the list has (seen: 23 fighters, 102 assists, 19 assists of GP 1)
++const ROWS: u32 = 0;
++/// how many rows are above the first one on the screen (seen)
++const SCROLL: u32 = 2;
++/// the assists' filter: 0 all of them, 1 to 7 those of that GP (seen; Left and Right change it)
++const FILTER: u32 = 5;
++/// the tab: 1 the fighters, 0x10 the assists (seen; L and R change it)
++const TAB: u32 = 7;
++const TAB_ASSISTS: u32 = 0x10;
++/// the rows: a byte of GP, a byte that is not used here, the s16 id (seen)
++const LIST: u32 = 0x20;
++/// 1 while the box "Go with these members?" has its cursor on Yes, 0 on No (seen at step 5 only)
++const YES: u32 = 0x6BC;
++/// the step of a message box of the game's, on its bottom screen (seen)
++const STEP_BOX: u32 = 7;
++/// the game's message box, one for all its screens: 1 while a box is up, 1 for a box that asks Yes or No (0: it
++/// has OK alone), and where its cursor is, 1 on No (seen w/ two boxes of the select; Up and Down move it)
++const BOX_UP: u32 = 0x0068_B108;
++const BOX_ASKS: u32 = 0x0068_B104;
++const BOX_NO: u32 = 0x0068_B180;
++/// the ids from here on are assists, those under it fighters
++const ASSISTS_FROM: u32 = 523;
++/// the labels of the select's messages in the game's code (names.rs has their strings). which one a box holds
++/// is not read from the game but told from what is picked: the box w/ OK came w/ nobody picked (seen: Start,
++/// and the assists' tab), the box that asks on taking a fighter off w/ assists picked (seen). the third one was
++/// not seen: an OK box w/ a fighter picked can only be the Grand Power's
++const NO_FIGHTER: &str = "CHARSELECT_RESULT_NOPLAYER";
++const OVER_POWER: &str = "CHARSELECT_RESULT_GPOVER";
++const CLEAR_ALL: &str = "CHARSELECT_RESULT_ALLCLEAR";
++/// which list the select shows: 1 the members, 0x10 the player's crews after a touch on Crew (seen: w/ the crews
++/// up the cursor's byte is 0x62 and one more a row, and `ROWS` is 3)
++const LISTED: u32 = 0x24C;
++const LISTED_CREWS: u32 = 0x10;
++const CREW_FIRST: u32 = 0x62;
++/// the save's crews in the game's memory, 100 of 0xBC bytes: a byte that is not 0 for one that is made, a byte
++/// of how many members, the members from +8, 0x24 bytes each w/ the id and then the GP (docs\engine\SAVE.md;
++/// not seen here: the save of the runs had no crew, its three rows said so)
++const CREWS: u32 = 0x0066_8BC6;
++const CREW_SIZE: u32 = 0xBC;
++const CREW_MEMBERS: u32 = 8;
++const CREW_MEMBER: u32 = 0x24;
++/// where the game's Crew button is on its bottom screen: the one thing of this screen that has no key, so a
++/// key of ours touches it (`CREW_KEY` in lib.rs)
++pub const CREW_BUTTON: (u16, u16) = (42, 172);
++/// the game's pointer to the stage select's screen object
++const STAGESEL: u32 = 0x0052_6A58;
++/// in it: how many stages the list has (15), the cursor's row on the screen and how far the list is scrolled (seen)
++const STAGES: u32 = 0x23F;
++const STAGE_ROW: u32 = 0x240;
++const STAGE_SCROLL: u32 = 0x241;
++
++/// the game's lists show five rows
++pub const SHOWN: usize = 5;
++/// more rows than a list ever has (102 assists)
++const MOST: usize = 128;
++
++/// a row of the character select's list
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Row {
++    pub id: u32,
++    /// its Grand Power
++    pub cost: u32,
++    /// it is in the team being picked
++    pub set: bool,
++}
++
++/// the character select's list as the game has it
++#[derive(Clone, Debug, PartialEq, Eq, Default)]
++pub struct Members {
++    /// the assists' tab, not the fighters'
++    pub assists: bool,
++    /// the assists shown: 0 all, 1 to 7 those of that GP
++    pub filter: u32,
++    /// how many rows the list has, and how many are above the first one shown
++    pub count: usize,
++    pub first: usize,
++    /// the rows on the screen, five at most
++    pub rows: Vec<Row>,
++    /// the row the cursor is on, of those
++    pub cursor: Option<usize>,
++    /// "Go with these members?" is up: its cursor is on Yes
++    pub confirm: Option<bool>,
++    /// a message box of the game's is up
++    pub message: Option<Message>,
++}
++
++/// a message box of the game's
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Message {
++    /// the label of its sentence in the game's code
++    pub label: &'static str,
++    /// it asks Yes or No, and the cursor is on Yes; None: it has OK alone
++    pub yes: Option<bool>,
++}
++
++/// the list of the player's crews, which the game shows in the members' place after Crew
++#[derive(Clone, Debug, PartialEq, Eq, Default)]
++pub struct Crews {
++    pub count: usize,
++    pub first: usize,
++    /// the rows on the screen: a crew's members (id, GP), none for a place w/ no crew
++    pub rows: Vec<Vec<(u32, u32)>>,
++    pub cursor: Option<usize>,
++}
++
++/// the stage select's list
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++pub struct Stages {
++    pub count: usize,
++    pub first: usize,
++    pub cursor: usize,
++}
++
++/// what is drawn beside the top screen
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum List {
++    Members(Members),
++    Crews(Crews),
++    Stages(Stages),
++}
++
++impl List {
++    /// the character select's list, whichever of its two the game shows
++    pub fn select(read: &mut impl FnMut(u32) -> u32) -> Option<List> {
++        let charsel = read(CHARSEL);
++        if charsel != 0 && read(charsel + LISTED) & 0xFF == LISTED_CREWS {
++            return Crews::read(read).map(List::Crews);
++        }
++        Members::read(read).map(List::Members)
++    }
++
++    /// the members' list is up and takes presses: a touch on the game's Crew button does what it says
++    pub fn takes_crew(&self) -> bool {
++        matches!(self, List::Members(Members { confirm: None, message: None, cursor: Some(_), .. }))
++    }
++}
++
++impl Crews {
++    pub fn read(read: &mut impl FnMut(u32) -> u32) -> Option<Crews> {
++        let charsel = read(CHARSEL);
++        let plates = if charsel == 0 { 0 } else { read(charsel + PLATES) };
++        if plates == 0 {
++            return None;
++        }
++        let (count, first) = ((read(plates + ROWS) & 0xFF) as usize, (read(plates + SCROLL) & 0xFF) as usize);
++        if count > MOST || first > count {
++            return None;
++        }
++        let rows = (first..count.min(first + SHOWN))
++            .map(|row| {
++                let crew = CREWS + row as u32 * CREW_SIZE;
++                let head = read(crew);
++                let members = if head & 0xFF == 0 { 0 } else { (head >> 8 & 0xFF).min(5) };
++                (0..members)
++                    .map(|member| {
++                        let word = read(crew + CREW_MEMBERS + member * CREW_MEMBER);
++                        (word & 0xFFFF, word >> 16 & 0xFF)
++                    })
++                    .collect()
++            })
++            .collect::<Vec<Vec<_>>>();
++        let cursor = (read(charsel + CURSOR) & 0xFF).checked_sub(CREW_FIRST).map(|row| row as usize).filter(|&row| row < rows.len());
++        Some(Crews { count, first, rows, cursor })
++    }
++}
++
++impl Members {
++    /// None while the select's object is not there, or what it holds is no list
++    pub fn read(read: &mut impl FnMut(u32) -> u32) -> Option<Members> {
++        let charsel = read(CHARSEL);
++        if charsel == 0 {
++            return None;
++        }
++        let plates = read(charsel + PLATES);
++        if plates == 0 {
++            return None;
++        }
++        let mut byte = |addr: u32| read(addr) & 0xFF;
++        let step = byte(charsel + STEP);
++        let (count, first) = (byte(plates + ROWS) as usize, byte(plates + SCROLL) as usize);
++        if count > MOST || first > count {
++            return None;
++        }
++        let picked: Vec<u32> = (0..5).map(|place| read(charsel + PICK + place * 2) & 0xFFFF).collect();
++        let rows = (first..count.min(first + SHOWN))
++            .map(|row| {
++                let word = read(plates + LIST + row as u32 * 4);
++                let id = word >> 16;
++                Row { id, cost: word & 0xFF, set: picked.contains(&id) }
++            })
++            .collect::<Vec<_>>();
++        let message = (step == STEP_BOX && read(BOX_UP) == 1).then(|| {
++            let fighter = picked.iter().any(|&id| id < ASSISTS_FROM);
++            match read(BOX_ASKS) {
++                0 => Message { label: if fighter { OVER_POWER } else { NO_FIGHTER }, yes: None },
++                _ => Message { label: CLEAR_ALL, yes: Some(read(BOX_NO) == 0) },
++            }
++        });
++        let mut byte = |addr: u32| read(addr) & 0xFF;
++        let cursor = byte(charsel + CURSOR).checked_sub(CURSOR_FIRST).map(|row| row as usize).filter(|&row| row < rows.len());
++        Some(Members {
++            message,
++            assists: byte(plates + TAB) == TAB_ASSISTS,
++            filter: byte(plates + FILTER).min(7),
++            count,
++            first,
++            rows,
++            cursor: cursor.filter(|_| step == STEP_PICKING || step == STEP_CONFIRM || step == STEP_BOX),
++            confirm: (step == STEP_CONFIRM).then(|| byte(plates + YES) == 1),
++        })
++    }
++}
++
++impl Stages {
++    pub fn read(read: &mut impl FnMut(u32) -> u32) -> Option<Stages> {
++        let select = read(STAGESEL);
++        if select == 0 {
++            return None;
++        }
++        let mut byte = |addr: u32| read(addr) & 0xFF;
++        let (count, row, first) = (byte(select + STAGES) as usize, byte(select + STAGE_ROW) as usize, byte(select + STAGE_SCROLL) as usize);
++        (count > 0 && count <= MOST && row < SHOWN && first + row < count).then_some(Stages { count, first, cursor: row })
++    }
++}
++
++impl List {
++    /// the members whose faces the list shows now (the fighters' are those of the first side)
++    pub fn faces(&self) -> Vec<u32> {
++        match self {
++            List::Members(members) => members.rows.iter().map(|row| row.id).collect(),
++            List::Crews(crews) => crews.rows.iter().flatten().map(|&(id, _)| id).collect(),
++            List::Stages(_) => Vec::new(),
++        }
++    }
++}
++
++impl std::fmt::Display for List {
++    /// for the log: what the list is and where its cursor stands, in the game's own file names
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            List::Members(members) => {
++                write!(f, "{}", if members.assists { "assists" } else { "fighters" })?;
++                if members.assists && members.filter > 0 {
++                    write!(f, " of GP {}", members.filter)?;
++                }
++                write!(f, ", {} rows from {}", members.count, members.first)?;
++                match members.cursor.and_then(|row| members.rows.get(row)) {
++                    Some(row) => write!(f, ", the cursor on {}{}", crate::faces::name(row.id).unwrap_or("?"), if row.set { " (picked)" } else { "" })?,
++                    None => write!(f, ", no cursor")?,
++                }
++                if let Some(yes) = members.confirm {
++                    write!(f, ", the question w/ {}", if yes { "Yes" } else { "No" })?;
++                }
++                match members.message {
++                    Some(Message { label, yes: Some(yes) }) => write!(f, ", the box {label} w/ {}", if yes { "Yes" } else { "No" }),
++                    Some(Message { label, yes: None }) => write!(f, ", the box {label} w/ OK"),
++                    None => Ok(()),
++                }
++            }
++            List::Crews(crews) => {
++                write!(f, "crews, {} rows from {}", crews.count, crews.first)?;
++                match crews.cursor.and_then(|row| Some((row, crews.rows.get(row)?))) {
++                    Some((row, members)) if members.is_empty() => write!(f, ", the cursor on row {row} (empty)"),
++                    Some((row, members)) => write!(f, ", the cursor on row {row} ({} members)", members.len()),
++                    None => write!(f, ", no cursor"),
++                }
++            }
++            List::Stages(stages) => write!(f, "stages, {} rows from {}, the cursor on stage {}", stages.count, stages.first, stages.first + stages.cursor),
++        }
++    }
++}
++
++/// the room beside the top screen at the console's res, from the top screen's left upper corner: where it starts,
++/// how wide and high it is, and how far above the top screen it begins (zakuro-gpu's `BESIDE`)
++const LEFT: f32 = 400.0;
++const WIDTH: f32 = 240.0;
++const ABOVE: f32 = 60.0;
++const HEIGHT: f32 = 360.0;
++/// a row: where the first one starts and how high one is w/ its gap
++const ROWS_TOP: f32 = -18.0;
++const ROW: f32 = 54.0;
++
++/// a line no bigger than `size` that fits into `room`: a long name is made smaller, as the game's own list
++/// squeezes it, and cut only when it would get too small to read
++fn fitted(canvas: &Canvas, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32, room: f32) {
++    let width = canvas.width(line, size);
++    let size = if width > room { (size * room / width).max(size * 0.62) } else { size };
++    canvas.text_in(x, y, align, line, size, color, room);
++}
++
++/// draws the list beside the top screen. `window` is the whole window and `top` where the top screen is in it (in
++/// egui's points): all of the window that is not the top screen gets the menus' dark red, and the list stands at
++/// the top screen's right. `face` gives a member's picture where the game has one. w/o a list (the game is between
++/// the two screens, or its list is not there yet) the room is there w/ nothing in it
++pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, names: Option<&Names>, letters: Option<&Font>, face: &mut dyn FnMut(u32) -> Option<egui::TextureId>) {
++    // the ground: everything around the game's picture
++    let ground = Color32::from_rgb(0x1E, 0x03, 0x04);
++    for rect in [
++        Rect::from_min_max(window.min, egui::pos2(window.max.x, top.min.y)),
++        Rect::from_min_max(egui::pos2(window.min.x, top.max.y), window.max),
++        Rect::from_min_max(egui::pos2(window.min.x, top.min.y), egui::pos2(top.min.x, top.max.y)),
++        Rect::from_min_max(egui::pos2(top.max.x, top.min.y), egui::pos2(window.max.x, top.max.y)),
++    ] {
++        if rect.is_positive() {
++            painter.rect_filled(rect, 0.0, ground);
++        }
++    }
++    let canvas = Canvas::new(painter, top, 1.0, letters);
++    canvas.framed(LEFT + 4.0, 4.0 - ABOVE, WIDTH - 8.0, HEIGHT - 8.0, RED_DARK, 1.0);
++    let Some(list) = list else { return };
++    let (left, right) = (LEFT + 10.0, LEFT + WIDTH - 10.0);
++    let head = 14.0 - ABOVE;
++    let (count, first, cursor) = match list {
++        List::Members(members) => (members.count, members.first, members.cursor),
++        List::Crews(crews) => (crews.count, crews.first, crews.cursor),
++        List::Stages(stages) => (stages.count, stages.first, Some(stages.cursor)),
++    };
++    match list {
++        List::Members(members) => {
++            // the two tabs, L and R beside them as the game's own tabs have them
++            let half = (right - left - 6.0) / 2.0;
++            for (index, (name, key)) in [("FIGHTERS", "L"), ("ASSISTS", "R")].into_iter().enumerate() {
++                let x = left + index as f32 * (half + 6.0);
++                let on = (index == 1) == members.assists;
++                canvas.framed(x, head, half, 22.0, if on { GOLD } else { RED }, 1.0);
++                canvas.text(x + half / 2.0, head + 11.5, Align2::CENTER_CENTER, name, 11.0, if on { INK } else { GREY });
++                let at = if index == 0 { x + 9.0 } else { x + half - 9.0 };
++                canvas.text(at, head + 11.5, Align2::CENTER_CENTER, key, 8.0, if on { GOLD_DARK } else { GREY });
++            }
++            for (place, row) in members.rows.iter().enumerate() {
++                let y = ROWS_TOP + place as f32 * ROW;
++                let on = cursor == Some(place);
++                canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
++                let picture = canvas.rect(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0);
++                canvas.fill(left + 2.0, y + 2.0, ROW - 10.0, ROW - 10.0, 1.0, INK, 0.6);
++                if let Some(texture) = face(row.id) {
++                    painter.image(texture, picture, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
++                }
++                if row.set {
++                    canvas.fill(left + 2.0, y + ROW - 20.0, 24.0, 12.0, 1.0, Color32::from_rgb(0x1C, 0x4E, 0xB8), 1.0);
++                    canvas.text(left + 14.0, y + ROW - 13.5, Align2::CENTER_CENTER, "SET", 8.0, WHITE);
++                }
++                let name = names.and_then(|names| names.member(row.id)).or(crate::faces::name(row.id)).unwrap_or("?");
++                let ink = if on { INK } else { WHITE };
++                fitted(&canvas, left + ROW - 2.0, y + 17.0, Align2::LEFT_CENTER, name, 12.0, ink, right - left - ROW - 12.0);
++                canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
++            }
++            if members.rows.is_empty() {
++                canvas.text(LEFT + WIDTH / 2.0, ROWS_TOP + ROW * 2.5, Align2::CENTER_CENTER, "NOTHING HERE", 11.0, GREY);
++            }
++            // the assists' filter, Left and Right
++            if members.assists {
++                let y = ROWS_TOP + SHOWN as f32 * ROW + 2.0;
++                for (index, name) in ["ALL", "1", "2", "3", "4", "5", "6", "7"].into_iter().enumerate() {
++                    let (x, wide) = if index == 0 { (left + 20.0, 28.0) } else { (left + 30.0 + index as f32 * 21.0, 19.0) };
++                    let on = index as u32 == members.filter;
++                    canvas.fill(x, y, wide, 14.0, 1.5, if on { GOLD } else { RED }, 1.0);
++                    canvas.text(x + wide / 2.0, y + 7.5, Align2::CENTER_CENTER, name, 8.5, if on { INK } else { GREY });
++                }
++                canvas.text(left + 9.0, y + 7.5, Align2::CENTER_CENTER, "GP", 8.5, GOLD);
++            }
++        }
++        List::Crews(crews) => {
++            canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
++            canvas.text(LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, "CREW", 11.0, INK);
++            for (place, members) in crews.rows.iter().enumerate() {
++                let y = ROWS_TOP + place as f32 * ROW;
++                let on = cursor == Some(place);
++                let ink = if on { INK } else { WHITE };
++                canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
++                if members.is_empty() {
++                    canvas.text(left + (right - left - 8.0) / 2.0, y + (ROW - 6.0) / 2.0 + 0.5, Align2::CENTER_CENTER, "EMPTY", 12.0, if on { INK } else { GREY });
++                    continue;
++                }
++                // a crew is its members' faces and what they cost together (the crew's own name is the player's)
++                for (at, &(id, _)) in members.iter().enumerate() {
++                    let x = left + 3.0 + at as f32 * 33.0;
++                    canvas.fill(x, y + 3.0, 31.0, 31.0, 1.0, INK, 0.6);
++                    if let Some(texture) = face(id) {
++                        painter.image(texture, canvas.rect(x, y + 3.0, 31.0, 31.0), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
++                    }
++                }
++                canvas.text(left + 4.0, y + 41.0, Align2::LEFT_CENTER, &format!("CREW {}", crews.first + place + 1), 8.5, ink);
++                canvas.text(right - 14.0, y + 41.0, Align2::RIGHT_CENTER, &format!("GP {}", members.iter().map(|&(_, cost)| cost).sum::<u32>()), 9.0, if on { INK } else { GOLD });
++            }
++        }
++        List::Stages(stages) => {
++            canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
++            canvas.text(LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, "STAGE", 11.0, INK);
++            for place in 0..SHOWN.min(stages.count - stages.first) {
++                let y = ROWS_TOP + place as f32 * ROW;
++                let on = place == stages.cursor;
++                let index = (stages.first + place) as u32;
++                canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
++                let name = names.and_then(|names| names.stage(index)).map_or_else(|| format!("STAGE {}", index + 1), str::to_owned);
++                fitted(&canvas, left + (right - left - 8.0) / 2.0, y + (ROW - 6.0) / 2.0 + 0.5, Align2::CENTER_CENTER, &name, 12.0, if on { INK } else { WHITE }, right - left - 24.0);
++            }
++        }
++    }
++    // how far down the list the rows on the screen are
++    if count > SHOWN {
++        let (x, y, high) = (right - 5.0, ROWS_TOP, SHOWN as f32 * ROW - 6.0);
++        canvas.fill(x, y, 4.0, high, 2.0, INK, 0.8);
++        let part = (SHOWN as f32 / count as f32).max(0.08);
++        canvas.fill(x, y + (high * (1.0 - part)) * first as f32 / (count - SHOWN) as f32, 4.0, high * part, 2.0, GOLD, 1.0);
++    }
++    let foot = HEIGHT - ABOVE - 26.0;
++    if let Some(row) = cursor {
++        canvas.text(right, foot + 4.0, Align2::RIGHT_CENTER, &format!("{} / {count}", first + row + 1), 8.5, GREY);
++    }
++    let keys: &[&str] = match list {
++        List::Members(members) if members.confirm.is_some() || members.message.is_some() => &["A CHOOSE    B BACK"],
++        List::Members(_) => &["A PICK    START DONE", "X INFO    Y CREW    B BACK"],
++        List::Crews(_) | List::Stages(_) => &["A CHOOSE    B BACK"],
++    };
++    for (line, keys) in keys.iter().enumerate() {
++        canvas.text(left, foot + 4.0 + line as f32 * 11.0, Align2::LEFT_CENTER, keys, 8.0, GREY);
++    }
++    // the game's question after Start, w/ its cursor
++    if let List::Members(Members { confirm: Some(yes), .. }) = list {
++        canvas.fill(LEFT + 5.0, ROWS_TOP - 2.0, WIDTH - 10.0, SHOWN as f32 * ROW, 0.0, INK, 0.7);
++        let (x, y) = (LEFT + 16.0, ROWS_TOP + 70.0);
++        canvas.framed(x, y, WIDTH - 32.0, 96.0, RED_DARK, 1.0);
++        fitted(&canvas, LEFT + WIDTH / 2.0, y + 26.0, Align2::CENTER_CENTER, "GO WITH THESE MEMBERS?", 12.0, GOLD, WIDTH - 48.0);
++        for (index, name) in ["YES", "NO"].into_iter().enumerate() {
++            let on = (index == 0) == *yes;
++            let at = x + 14.0 + index as f32 * 94.0;
++            canvas.framed(at, y + 52.0, 86.0, 28.0, if on { GOLD } else { RED }, 1.0);
++            canvas.text(at + 43.0, y + 66.5, Align2::CENTER_CENTER, name, 12.0, if on { INK } else { WHITE });
++        }
++    }
++
++    // a message box of the game's: its sentence out of the game's table, its choices as the game has them (Yes
++    // over No), its cursor
++    if let List::Members(Members { message: Some(message), .. }) = list {
++        canvas.fill(LEFT + 5.0, ROWS_TOP - 2.0, WIDTH - 10.0, SHOWN as f32 * ROW, 0.0, INK, 0.7);
++        let sentence = names.and_then(|names| names.labelled(message.label)).unwrap_or("");
++        let lines: Vec<&str> = sentence.split("^n").flat_map(|line| line.split('\n')).map(|line| line.trim_start_matches(';').trim()).filter(|line| !line.is_empty()).collect();
++        let choices: &[(&str, bool)] = match message.yes {
++            Some(yes) => &[("YES", yes), ("NO", !yes)],
++            None => &[("OK", true)],
++        };
++        let high = 22.0 + lines.len() as f32 * 16.0 + choices.len() as f32 * 30.0;
++        let (x, y) = (LEFT + 16.0, ROWS_TOP + (SHOWN as f32 * ROW - high) / 2.0);
++        canvas.framed(x, y, WIDTH - 32.0, high, RED_DARK, 1.0);
++        for (at, line) in lines.iter().enumerate() {
++            fitted(&canvas, LEFT + WIDTH / 2.0, y + 20.0 + at as f32 * 16.0, Align2::CENTER_CENTER, line, 12.0, GOLD, WIDTH - 48.0);
++        }
++        for (at, &(name, on)) in choices.iter().enumerate() {
++            let top = y + 16.0 + lines.len() as f32 * 16.0 + at as f32 * 30.0;
++            canvas.framed(LEFT + 50.0, top, WIDTH - 100.0, 24.0, if on { GOLD } else { RED }, 1.0);
++            canvas.text(LEFT + WIDTH / 2.0, top + 12.5, Align2::CENTER_CENTER, name, 12.0, if on { INK } else { WHITE });
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::HashMap;
++
++    /// a memory of bytes, read as the game's words are (little-endian, at any address)
++    #[derive(Default)]
++    struct Memory(HashMap<u32, u8>);
++
++    impl Memory {
++        fn put(&mut self, addr: u32, bytes: &[u8]) {
++            for (at, &byte) in bytes.iter().enumerate() {
++                self.0.insert(addr + at as u32, byte);
++            }
++        }
++
++        fn word(&mut self, addr: u32, word: u32) {
++            self.put(addr, &word.to_le_bytes());
++        }
++
++        fn read(&self) -> impl FnMut(u32) -> u32 + '_ {
++            |addr| u32::from_le_bytes([0, 1, 2, 3].map(|at| self.0.get(&(addr + at)).copied().unwrap_or(0)))
++        }
++    }
++
++    const OBJECT: u32 = 0x08AA_F284;
++    const DATA: u32 = 0x08AA_F544;
++
++    /// the select as the harness had it: these rows (GP, id), the list scrolled and the cursor's byte
++    fn select(rows: &[(u8, u16)], scroll: u8, cursor: u8, tab: u8, filter: u8, step: u8, pick: [u16; 5]) -> Memory {
++        let mut memory = Memory::default();
++        memory.word(CHARSEL, OBJECT);
++        memory.word(OBJECT + PLATES, DATA);
++        memory.put(OBJECT + STEP, &[step, cursor, cursor]);
++        memory.put(OBJECT + PICK, &pick.iter().flat_map(|id| id.to_le_bytes()).collect::<Vec<_>>());
++        memory.put(DATA, &[rows.len() as u8, 0x31, scroll, 0, 5, filter, filter, tab, tab]);
++        for (row, &(cost, id)) in rows.iter().enumerate() {
++            // the byte after the GP is not 0 in the game
++            memory.put(DATA + LIST + row as u32 * 4, &[cost, 0x72, id as u8, (id >> 8) as u8]);
++        }
++        memory
++    }
++
++    #[test]
++    fn the_rows_on_the_screen_the_cursor_and_what_is_picked() {
++        let fighters: Vec<(u8, u16)> = (0..23).map(|n| (9 - n as u8 % 5, 500 + n)).collect();
++        let memory = select(&fighters, 2, 0x15, 1, 0, 1, [506, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF]);
++        let members = Members::read(&mut memory.read()).expect("a list");
++        assert!(!members.assists);
++        assert_eq!((members.count, members.first, members.cursor, members.confirm), (23, 2, Some(4), None));
++        assert_eq!(members.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [502, 503, 504, 505, 506]);
++        assert_eq!(members.rows[4], Row { id: 506, cost: 8, set: true });
++        assert!(!members.rows[0].set);
++        assert_eq!(List::Members(members).to_string(), "fighters, 23 rows from 2, the cursor on chop (picked)");
++    }
++
++    #[test]
++    fn the_assists_tab_its_filter_and_an_empty_list() {
++        let memory = select(&[(2, 527), (2, 530), (2, 531)], 0, 0x12, 0x10, 2, 1, [506, 524, 0xFFFF, 0xFFFF, 0xFFFF]);
++        let members = Members::read(&mut memory.read()).expect("a list");
++        assert!(members.assists);
++        assert_eq!((members.filter, members.count, members.cursor), (2, 3, Some(1)));
++        assert_eq!(members.rows.len(), 3);
++        assert_eq!(List::Members(members).to_string(), "assists of GP 2, 3 rows from 0, the cursor on dazu");
++        // a save w/ no assist unlocked: no row, and the cursor's byte is 0xFF
++        let memory = select(&[], 0, 0xFF, 0x10, 0, 1, [0xFFFF; 5]);
++        let members = Members::read(&mut memory.read()).expect("a list");
++        assert_eq!((members.count, members.rows.len(), members.cursor), (0, 0, None));
++    }
++
++    #[test]
++    fn the_question_after_start_has_its_cursor() {
++        let mut memory = select(&[(9, 500), (7, 501)], 0, 0x11, 1, 0, 5, [500, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF]);
++        memory.put(DATA + YES, &[1, 0]);
++        assert_eq!(Members::read(&mut memory.read()).expect("a list").confirm, Some(true));
++        memory.put(DATA + YES, &[0, 6]);
++        let members = Members::read(&mut memory.read()).expect("a list");
++        assert_eq!(members.confirm, Some(false));
++        assert_eq!(List::Members(members).to_string(), "fighters, 2 rows from 0, the cursor on lufy (picked), the question w/ No");
++    }
++
++    #[test]
++    fn the_game_s_message_boxes() {
++        // Start w/ nobody picked: OK alone
++        let mut memory = select(&[(9, 500), (7, 501)], 0, 0x11, 1, 0, 7, [0xFFFF; 5]);
++        memory.word(BOX_UP, 1);
++        let list = List::select(&mut memory.read()).expect("a list");
++        let List::Members(members) = &list else { panic!("the members") };
++        assert_eq!(members.message, Some(Message { label: "CHARSELECT_RESULT_NOPLAYER", yes: None }));
++        assert_eq!(list.to_string(), "fighters, 2 rows from 0, the cursor on lufy, the box CHARSELECT_RESULT_NOPLAYER w/ OK");
++        assert!(!list.takes_crew());
++        // a fighter w/ an assist taken off: the game asks, its cursor on No, then on Yes
++        let mut memory = select(&[(9, 500), (7, 501)], 0, 0x11, 1, 0, 7, [500, 523, 0xFFFF, 0xFFFF, 0xFFFF]);
++        for (addr, word) in [(BOX_UP, 1), (BOX_ASKS, 1), (BOX_NO, 1)] {
++            memory.word(addr, word);
++        }
++        let List::Members(members) = List::select(&mut memory.read()).expect("a list") else { panic!("the members") };
++        assert_eq!(members.message, Some(Message { label: "CHARSELECT_RESULT_ALLCLEAR", yes: Some(false) }));
++        memory.word(BOX_NO, 0);
++        let list = List::select(&mut memory.read()).expect("a list");
++        assert_eq!(list.to_string(), "fighters, 2 rows from 0, the cursor on lufy (picked), the box CHARSELECT_RESULT_ALLCLEAR w/ Yes");
++        // the box's words stay in the game's memory after it: no box w/o its step
++        memory.put(OBJECT + STEP, &[1]);
++        let List::Members(members) = List::select(&mut memory.read()).expect("a list") else { panic!("the members") };
++        assert_eq!(members.message, None);
++    }
++
++    #[test]
++    fn the_crews_after_a_touch_on_crew() {
++        // as the harness had it on a save w/ no crew: three rows, the cursor's byte 0x62 and up
++        let mut memory = select(&[(9, 500), (7, 501)], 0, 0x63, 1, 0, 1, [0xFFFF; 5]);
++        memory.put(DATA, &[3]);
++        memory.put(OBJECT + LISTED, &[0x10]);
++        let list = List::select(&mut memory.read()).expect("a list");
++        assert_eq!(list, List::Crews(Crews { count: 3, first: 0, rows: vec![Vec::new(); 3], cursor: Some(1) }));
++        assert_eq!(list.to_string(), "crews, 3 rows from 0, the cursor on row 1 (empty)");
++        assert!(!list.takes_crew());
++        // a crew of two in the save's second place (SAVE.md's record)
++        memory.put(CREWS + CREW_SIZE, &[1, 2]);
++        memory.put(CREWS + CREW_SIZE + CREW_MEMBERS, &[0xF4, 0x01, 9]);
++        memory.put(CREWS + CREW_SIZE + CREW_MEMBERS + CREW_MEMBER, &[0x0B, 0x02, 3]);
++        let list = List::select(&mut memory.read()).expect("a list");
++        let List::Crews(crews) = &list else { panic!("the crews") };
++        assert_eq!(crews.rows, [vec![], vec![(500, 9), (523, 3)], vec![]]);
++        assert_eq!(list.faces(), [500, 523]);
++        assert_eq!(list.to_string(), "crews, 3 rows from 0, the cursor on row 1 (2 members)");
++        // back on the members
++        memory.put(OBJECT + LISTED, &[1]);
++        memory.put(OBJECT + STEP, &[1, 0x11]);
++        memory.put(DATA, &[2]);
++        let list = List::select(&mut memory.read()).expect("a list");
++        assert!(matches!(list, List::Members(_)) && list.takes_crew());
++    }
++
++    #[test]
++    fn no_select_no_list() {
++        assert_eq!(Members::read(&mut Memory::default().read()), None);
++        let mut memory = Memory::default();
++        memory.word(CHARSEL, OBJECT);
++        assert_eq!(Members::read(&mut memory.read()), None, "the object w/o its list");
++        assert_eq!(Stages::read(&mut Memory::default().read()), None);
++    }
++
++    #[test]
++    fn the_stage_select_s_cursor() {
++        let mut memory = Memory::default();
++        memory.word(STAGESEL, OBJECT);
++        memory.put(OBJECT + STAGES, &[15, 4, 2]);
++        let stages = Stages::read(&mut memory.read()).expect("a list");
++        assert_eq!(stages, Stages { count: 15, first: 2, cursor: 4 });
++        assert_eq!(List::Stages(stages).to_string(), "stages, 15 rows from 2, the cursor on stage 6");
++        // a row past the list's end is no list
++        memory.put(OBJECT + STAGES, &[15, 4, 12]);
++        assert_eq!(Stages::read(&mut memory.read()), None);
++    }
++}
+-- 
+2.55.0.windows.2
+

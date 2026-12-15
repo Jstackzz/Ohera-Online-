@@ -1,0 +1,173 @@
+From 4a8bc3db2eb78d273d86759d1fbf0905ab84b490 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 19:02:24 -0500
+Subject: [PATCH 61/81] OPFG: Dragon Ball's fighters in One Piece's select of a
+ cross session
+
+With the switch OPFG_CROSS (off unless set), One Piece's character select of a
+session lists Dragon Ball's 25 fighters after its own 23 (docs\engine\TEAMS.md
+section 7 in the OPFG repository): the app puts the rows into the select's
+list while that select is up and sets a byte the library's cost function
+reads; a Dragon Ball fighter picked there goes into the session as the guest
+it is in One Piece's program (200 and its id). The rows are named from the
+game's own table.
+---
+ crates/zakuro/src/faces.rs | 11 ++++++-
+ crates/zakuro/src/link.rs  | 59 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 69 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+index 1062677..b256879 100644
+--- a/crates/zakuro/src/faces.rs
++++ b/crates/zakuro/src/faces.rs
+@@ -8,6 +8,12 @@ use std::collections::HashMap;
+ use zakuro_gpu::texture::{sample_texel, TextureFormat};
+ 
+ /// the fighters, ids 500 to 522
++/// Dragon Ball's 25 fighters by their id there, as One Piece's program names their files too
++const GUESTS: [&str; 25] = [
++    "gkn", "crr", "gsn", "pic", "rad", "nap", "vgn", "gnu", "frz", "gks", "vgs", "trk", "jet", "gss", "cel", "ghn", "ghs", "buz", "buj", "gtk", "gkg", "bil",
++    "bdk", "bri", "sgs",
++];
++
+ const FIGHTERS: [&str; 23] = [
+     "lufy", "zoro", "sanj", "robi", "fran", "nami", "chop", "usop", "brok", "sabo", "bart", "akai", "dofy", "jinb", "hanc", "tlow", "ukid", "fuji",
+     "tech", "teso", "luci", "cave", "asce",
+@@ -27,6 +33,8 @@ const FIRST_ASSIST: u32 = 523;
+ /// the game's name of a fighter or an assist
+ pub fn name(id: u32) -> Option<&'static str> {
+     match id {
++        // (Dragon Ball's fighters, guests of a cross session's select)
++        0..25 => GUESTS.get(id as usize).copied(),
+         FIRST_FIGHTER..FIRST_ASSIST => FIGHTERS.get((id - FIRST_FIGHTER) as usize).copied(),
+         _ => ASSISTS.get(id.checked_sub(FIRST_ASSIST)? as usize).copied(),
+     }
+@@ -34,7 +42,8 @@ pub fn name(id: u32) -> Option<&'static str> {
+ 
+ /// the file of its picture in the game's RomFS; a fighter has one a side, the second the first mirrored
+ pub fn file(id: u32, side: usize) -> Option<String> {
+-    let name = name(id)?;
++    // (a guest's pictures are not among this game's faces)
++    let name = name(id).filter(|_| id >= FIRST_FIGHTER)?;
+     Some(match id < FIRST_ASSIST {
+         true => format!("data_n3ds/ETC/OP_FaceIcon/BT_{}P_{name}.hip", side.min(1) + 1),
+         false => format!("data_n3ds/Bottom/op_char/char_A_{name}.hip"),
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index c575cbe..8e816f5 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -126,6 +126,9 @@ pub struct Game {
+     lone: &'static str,
+     /// how many stages a cross battle has (the core refuses a higher one: `Ids::cross_stages`), None for no rule
+     cross_stages: Option<u16>,
++    /// a byte of ours the library reads (opfg_menu.c): 1 while the select of a cross session is up. it lies in the
++    /// unused end of the page the program's BSS ends in
++    cross_select: Option<u32>,
+ }
+ 
+ static ONE_PIECE: Game = Game {
+@@ -153,6 +156,7 @@ static ONE_PIECE: Game = Game {
+     stage_scroll: Some(STAGE_CURSOR + 1),
+     lone: "500",
+     cross_stages: Some(6),
++    cross_select: Some(0x0070_AFF0),
+ };
+ 
+ /// Dragon Ball's title
+@@ -194,6 +198,7 @@ static DRAGON_BALL: Game = Game {
+     stage_scroll: None,
+     lone: "0",
+     cross_stages: None,
++    cross_select: None,
+ };
+ 
+ impl Game {
+@@ -1292,10 +1297,38 @@ impl GameLink {
+         let (_, team) = system.session_pick().filter(|(count, _)| *count > self.picks)?;
+         match self.of.committed {
+             Some(at) => Self::committed(system, at),
++            None if self.cross => Some(as_guests(team)),
+             None => Some(team),
+         }
+     }
+ 
++    /// One Piece's select in a cross session (the switch OPFG_CROSS) offers Dragon Ball's 25 fighters after its
++    /// own 23 (docs\engine\TEAMS.md section 7 in the OPFG repository): while that select is up, the byte the
++    /// library's cost function reads is 1 and the rows are in the select's list (cost 99, as the game prices a cross
++    /// battle's fighters). the game makes the list anew when the tab or the cost's filter changes, w/ its own 23
++    /// only: they are put back the frame after. the byte is 0 in a fight and while states are made, so it is in no
++    /// state two games compare
++    fn cross_select(&self, system: &mut System) {
++        let Some(flag) = self.of.cross_select.filter(|_| self.cross) else { return };
++        let on = self.select && self.script.is_none() && matches!(self.at, At::Ready | At::Picking);
++        if (system.memory.peek32(flag) & 0xFF != 0) != on {
++            system.memory.write_bytes(flag, &[u8::from(on)]);
++        }
++        let charsel = system.memory.peek32(self.of.charsel);
++        let plates = if on && charsel != 0 { system.memory.peek32(charsel + CHARSEL_PLATES) } else { 0 };
++        if plates == 0 {
++            return;
++        }
++        let mut head = [0u8; 8];
++        system.memory.read_bytes(plates, &mut head);
++        if head[PLATES_TAB] == 1 && head[0] == OWN_FIGHTERS {
++            let rows: Vec<u8> = (0..GUEST_FIGHTERS).flat_map(|id| [99, 0, id as u8, 0]).collect();
++            system.memory.write_bytes(plates + PLATES_LIST + u32::from(OWN_FIGHTERS) * 4, &rows);
++            system.memory.write_bytes(plates, &[OWN_FIGHTERS + GUEST_FIGHTERS as u8]);
++            log::info!(target: "opfg::link", "a cross session's select: Dragon Ball's {GUEST_FIGHTERS} fighters are listed after One Piece's {OWN_FIGHTERS}");
++        }
++    }
++
+     /// the first line of status.txt, when it changes
+     fn say(&mut self, line: &str) {
+         if line == self.said {
+@@ -1457,6 +1490,7 @@ impl GameLink {
+             log::info!(target: "opfg::link", "menu: no park after LEAVE: back to the online menu");
+             self.to_menu(system);
+         }
++        self.cross_select(system);
+         if self.at == At::Ready && self.online_select && self.select {
+             self.watch_select(system);
+         }
+@@ -1823,6 +1857,23 @@ fn dragon_ball_team(slots: &[i16]) -> Option<Team> {
+     (fighters != 0).then_some(team)
+ }
+ 
++/// in One Piece's select: the pointer to the lists' data, and in that the rows' count (a byte), the tab (1 the
++/// fighters') and the rows, four bytes each (cost, a byte, the id)
++const CHARSEL_PLATES: u32 = 0x240;
++const PLATES_TAB: usize = 7;
++const PLATES_LIST: u32 = 0x20;
++const OWN_FIGHTERS: u8 = 23;
++const GUEST_FIGHTERS: u16 = 25;
++
++/// a Dragon Ball fighter picked on One Piece's select (its id there, 0 to 24) goes into a session as the guest it
++/// is in One Piece's program: 200 and its id
++fn as_guests(mut team: Team) -> Team {
++    for id in team.fighters.iter_mut().filter(|id| **id < GUEST_FIGHTERS) {
++        *id += 200;
++    }
++    team
++}
++
+ /// a line the launcher's file takes: plain ASCII, no line ends
+ fn plain(text: &str) -> String {
+     text.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' }).collect::<String>().trim().to_owned()
+@@ -1963,6 +2014,14 @@ mod tests {
+         assert_eq!(decode("a%zzb"), "a%zzb");
+     }
+ 
++    #[test]
++    fn a_dragon_ball_fighter_picked_in_one_piece_is_a_guest() {
++        let mut team = Team::parse("500").unwrap();
++        team.fighters = [501, 1, 0xFFFF];
++        assert_eq!(as_guests(team).fighters, [501, 201, 0xFFFF]);
++        assert_eq!((ONE_PIECE.cross_select, DRAGON_BALL.cross_select), (Some(0x0070_AFF0), None));
++    }
++
+     #[test]
+     fn dragon_ball_s_half_built_team() {
+         // a fighter, two assists, an EX form: the fighters in their order, the EX form as its fighter
+-- 
+2.55.0.windows.2
+

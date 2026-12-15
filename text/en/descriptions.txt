@@ -1,0 +1,195 @@
+# One Piece: Great Pirate Colosseum 1.1.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# Assist descriptions, fighter styles and profiles, Grand Online terms of service: our English only. Format: <string id>|<English>; \n is a line break, ^n; and ^n are the game's own.
+
+# --- assist descriptions
+a79a07e5|Slides all over on frictionless^nfeet to attack.
+a79b2a06|Drums his chest to blast the foe.
+a79bbca1|Charges nose-first to attack.^nSticks into the ground.
+a7be13af|Moves on chains, then slashes^nwith scythe legs.
+a7be1422|Stretches to touch the foe.^nA touched foe has bad luck.
+a7be17e3|Builds power, elbows a shockwave.
+a7be1a06|His long arm tags a foe,^nthen objects fly at it.
+a7bf4067|Enters with countless kicks^nand then poses.
+a7c05e27|Spins and holds up the arm mark^nto raise attack.
+a7c13cd0|Stands ready to kick; roundhouse^nkicks^nany foe who comes near.
+a7c1400d|Turns legs to springs and attacks,^ndarting all over at top speed.
+a7c21c73|Jumps in and^nfires Swan Arabesque.
+a7c21ea7|Appears above, forms a ring with his^nfingers, firing countless light^nshots.
+a7c3d0b0|Buggy flies in, and his feet run^nin after to attack.
+a7e5519d|Releases gas near the foe^nand ignites it.
+a7e5555e|Runs up from behind to the foe^nand salutes.
+a7e5577c|Fires a body cannon.^nThe shot grows midway.
+a7e55888|Enters posing. If hit by a foe,^nsteals their special gauge.
+a7e95276|Flies in fast and throws a punch.
+a7ea3548|Whips up a sandstorm at the foe.
+a7eb0fac|Jumps in and clubs with the gun^nstock.
+a80c9935|Rushes in and fires Mijin Slash.
+a80ed654|Punches with a blade wrapped on his^nfist.
+a80ed75e|Leaps out with a huge barrel^nto attack.
+a8108f50|Falls in, scattering apples.^nThe apples explode in time.
+a8109747|Arrives in a storm; Soul icons^nrecover.^n*Once per battle only
+a8116a2b|Charges with axe and sword, arms^nwide.^nOn hit, launches the foe, then^nbecomes a dino to chase.
+a812469d|Winks at the foe, cutting their^nspecial^ngauge.
+a8378365|Turns his arm to giant lightning^nand^nfires it sideways.
+a83a151c|Gives allies Tension Hormones^nto raise attack.
+a88249f3|Flies in fast and bonks the foe with^nfists.
+a88367aa|Flings Swamp Cloud from above.
+a88649a9|The Going Merry figurehead flies in^nto help.
+a8880446|Shouts a proverb. A foe hit by^nit loses attack and defense but^ngains special gauge.
+a8a97e3d|Appears ahead and scatters takoyaki.^nTaking one heals, but you^nflinch.
+a8a98177|Sweeps foes with a giant fist.
+a8a98641|Rides in on a cloud to make rain.^nRain slows anyone it touches.
+a8aaab83|Flies down and plants Pop Green^nseeds.
+a8ad8145|Fires water shaped like sharks^nat the foe.
+a8ad84f0|Appears behind and takes 3 hits^nfor you.
+a8d197a2|Throws a straight that explodes^non hit.
+a8d47d4e|Appears facing away; if foes^nclose in, he counters.
+a8f7f6f2|Gruffly sweeps foes with its nose.
+a8f926e4|As a kid, leaps on a foe^nand floors it.
+a8fc05be|Runs in and tackles with a diamond^nbody.
+a91f367a|Drops from above to hit.^nPunches a hole its shape in the^ndirt.
+a91f392d|Paints a big sparrow to life.
+a9205bc7|Camie points and Pappag^nleaps in to attack.
+a92182ab|Runs in and slashes with the^narm blades.
+a92183b0|Slashes straight in with a^nfire blade.
+a92334ae|Appears in front with a punch.
+a924f2ef|Compresses air and releases it^nas a huge shockwave.
+a924f9e4|Hurls an ice spear from above.
+a946714d|Enters with wings and spins^na cane for a shockwave^nto floor the foe.
+a94d541b|Unleashes Conqueror's Haki.
+a96db1e8|Flies over, drops Chiyupopo.^nGrabbing one restores health.
+a96db400|Appears midair, firing arrows down.
+a96db404|Flies in wreathed in blue flames^nand dropkicks.
+a96db412|Attacks with burning snake hair.
+a96db846|Turns arm into a venom dragon that^nlashes sideways. It poisons.
+a96ff936|Swings a black blade, firing a^nslash.
+a971b3c9|Flies about as a dragon,^nhitting friend and foe.
+a971b670|Swings an arm up and fires^nKakutoei.
+a972df6b|Reads a crystal orb.^nIf good, your special gauge rises;^nif bad, the enemy special gauge^ndrops.
+a9731fb4|Fires a wax lump,^ntrapping foes in Candle Lock.
+a99611e6|Runs in, grabs the foe^nand hurls it back.
+a998a063|Appears in front and is blown away^nafter one hit.
+a999cd1a|Comes out crouching and^noffers a cucumber.^nTakers lose special gauge.^nLater, it tosses the cucumber.
+a9c02f28|Grabs the foe and bowls it like^na ball.
+a9c1e467|Drops in and sets an Iron Cloud.
+a9e48a98|Appears as a turtle. If hit,^nit punches back in an instant.
+a9e48e57|Sends ghosts; touched foes turn^nso negative their gauge drops.
+a9e5afce|Pops up from below to attack.
+a9e5b173|Swims in through the ground, grabs^nthe foe, and suplexes.
+aa31dcf8|Enters using 50% special gauge and^nraises arms.^nThen, landing the first hit^nadds 100% to your special gauge.^nIf not, the foe gains 25%^ngauge.
+aa32fe6f|Guards with a sword and throws any^nattacker.
+aa33056e|Appears above and slams its tail.
+aa591947|Aims up at an angle with an^nArmament heel drop.
+aa591f30|Floats in, leaves a Surprise Cloud^nand drifts off.
+aa5a4136|Slams a giant fist down from^nabove.
+aa5b163b|Plants a sword and uses Haki to^npin the enemy fighters down.
+aa5b1856|Attacks with sheep-horn fists.
+aa5b68a6|Punches out a shockwave.
+aa5b68b0|Dashes forward fast, slashing.
+aa5b6929|Leaps out and kowtows in front^nto raise attack.
+aa5c8c4b|Binds the foe ahead in smoke.
+aa5d60c3|Swings Funkfreed down^nto attack.
+aa5df729|Rejecting a confession hurts the^nfoe and cuts their^nspecial gauge.
+aa5e3fed|Gaon Cannon from behind.
+aa5ed281|Swings an arm, turning anyone hit^ninto a toy cub.
+aa5ff49c|Fires the tip of his spear.
+aa5fff54|Sets a String Cloud that binds^nany foe.
+aa805845|Pops up and fires a gun.^nShots pierce guards.
+aa805afa|Parries attacks, then slashes.
+aa825d48|Strikes the foe from above with her^nsnake hair.
+aa829c61|Charges in at full speed^nto kiss the foe.^nThe kiss drains special gauge.
+aa837f5f|With ROOM up, slashes hit anywhere^ninside ROOM.^nSet up ROOM when you can.
+aa8459a5|Fires sticky goo straight up^nto drop and trap the foe.
+aaaabee1|Flies in, then grows huge to^npunch.
+aaced105|Appears aiming, locks onto the foe^nand fires.
+aaf607f6|Wadatsumi puffs up his belly into^na wall that repels.
+aaf60d53|Appears with sword shouldered; licks^nnear foes. Gauge rises.
+aafae800|Swings a Haki-coated bamboo pole.
+
+# --- fighter styles
+384353f2|Long reach, big^n;power. Each hit is^n;devastating, with^n;the power to turn^n;any fight around!
+38459f88|Strong long-range^n;fire attacks. Burn^n;foes before they get^n;close!
+3867bc45|Can block and^n;counter attacks with^n;barriers. A sturdy^n;defense type.
+386c9902|Low mobility, but^n;long reach and^n;freezing attacks^n;make it strong at^n;mid range!
+388efab3|Fast, with many^n;long-reach attacks.^n;Some moves hit^n;hard, but overuse^n;makes you sleep. Be^n;careful!
+3890f836|A tricky type that^n;shifts between^n;forms. An^n;all-rounder at any^n;range!
+38ba30fe|Long reach; strong^n;ranged string^n;attacks midair. Keep^n;foes away; fight from^n;afar.
+390982eb|Slow, but long reach^n;and ranged weapons^n;let you fight from a^n;distance.
+390a63aa|Strong attacks that^n;absorb hits shine.^n;Gravity is weak but^n;wide, easy to hit!
+39532426|Strong long-reach^n;and ranged moves^n;like Pistol Kiss.^n;Petrifying attacks^n;pack real power!
+39a3e75f|Fish-Man Karate^n;hits hard up close.^n;Slow, but^n;devastating once^n;close!
+39f5ca01|Reach, speed, and^n;power: a standard^n;type with it all.^n;Ranged special^n;gauge attacks are^n;great too!
+39f5cbac|Gum-Gum Fruit^n;attacks with long^n;reach, plus Gear for^n;speed and power.^n;An easy all-rounder.
+3a3e8db9|Hold foes off with^n;light moves up^n;close; plant Weather^n;Eggs for big hits!
+3adf7ba8|Sprouts arms and^n;legs: strong mid^n;range. Parry rushes^n;with Phalaenopsis.
+3b02b599|An easy standard^n;type, strong up^n;close. Close in with^n;diving attacks from^n;the air!
+3b02bc00|Fast dash, and can^n;run in midair. A^n;speed type that^n;rattles foes with^n;mobility.
+3b2b17b8|Pull foes in close^n;with Black Vortex.^n;Two Devil Fruit^n;powers allow many^n;fighting styles!
+3b2b204f|Long reach and high^n;attack. A mobile^n;all-rounder. Can^n;turn foes to gold^n;and end a fight in^n;one blow!
+3b2d1f6a|With ROOM up,^n;slashes hit^n;anywhere in ROOM.^n;Set up ROOM when^n;you can.
+3b540f29|Fast and great at^n;close range. Use^n;heavy strong attacks^n;to pressure and^n;close in!
+3b565cf3|Black Kabuto excels^n;at range. Green^n;Stars, Smoke Star^n;and more: a tricky^n;type.
+3c196706|A power type strong^n;in Three-Sword^n;melee. Use Akuma^n;Drive to force your^n;way in!
+a799b3e7|Long reach and big power.^nEach hit is brutal.^nHas the power to turn any fight^naround!
+a79bff7d|Strong long-range fire attacks.^nBurn foes before they get close!
+a7be1c3a|Barriers let you block attacks and^ncounter.^nA sturdy, defensive type.
+a7c2f8f7|Low mobility, but long reach,^nand freezing attacks make it^nbest at mid range!
+a7e55aa8|Fast, with many long-reach^nattacks.^nSome moves hit hard, but overuse^nmakes you sleep. Be careful!
+a7e7582b|A tricky type that shifts between^nforms.^nAn all-rounder at any range!
+a81090f3|Long reach. From the air, string^nattacks hit far.^nKeep foes away; fight from afar.
+a85fe2e0|Slow, but with long reach.^nWeapons let you attack from afar,^nso fight from range.
+a860c39f|Strong attacks that absorb hits^nshine.^nGravity is weak but wide,^neasy to hit!
+a8a9841b|Strong long-reach and ranged moves^nlike Pistol Kiss.^nPetrifying attacks pack real power!
+a8fa4754|Fish-Man Karate packs a punch.^nSlow, but once close, it is^ndeadly!
+a94c29f6|Reach, speed and power: a^nstandard type with it all.^nRanged special gauge attacks are^ngreat!
+a94c2ba1|Long-reach Gum-Gum Fruit attacks^nplus his special Gear ability^nfor speed and power. An easy-to-use^nall-rounder.
+a994edae|Up close, poke with jabs;^nset Weather Eggs for powerful^nattacks!
+aa35db9d|Her sprouted limbs excel at mid^nrange.^nParry rushes with Phalaenopsis.
+aa59158e|Strong up close; an easy standard^ntype.^nClose in with diving attacks from^nthe air!
+aa591bf5|Fast dash, and can even run in^nmidair.^nKeep foes off balance; a speed^ntype.
+aa8177ad|Black Vortex drags foes in close^nfor melee.^nTwo Devil Fruit powers allow^nmany styles!
+aa818044|Long reach and high attack.^nA mobile all-rounder.^nCan turn foes to gold and^nend a fight in one blow!
+aaaa6f1e|Fast and great at close range.^nUse heavy strong attacks to apply^npressure and close in!
+aaacbce8|Strong at range with Black^nKabuto.^nGreen Stars, Smoke Star and more^nmake him a tricky type.
+ab6fc6fb|Three-Sword Style melee: a power^ntype.^nUse Akuma Drive to force your way^nin!
+
+# --- fighter profiles
+5f38f24d|Marine Fleet Admiral and Magu Magu Fruit user. Driven by “Absolute Justice,” he mercilessly crushes all who stray from it.
+5f3b3de3|Whitebeard 2nd Div. Commander, “Fire Fist Ace.” Mera Mera Fruit user, sworn brother of Luffy. Son of Roger, calls Whitebeard “Pops.”
+5f5d5aa0|Barto Club captain. His Bari Bari Fruit makes unbreakable barriers. His crazy acts earn him the name^n;“the pirate we most want gone.” A fanatical Straw Hat Pirates fan.
+5f62375d|The Straw Hat Pirates^n;musician. He died when his Rumbar Pirates were wiped out, but the Yomi Yomi Fruit brought him back as a living skeleton. Goofy, but a gifted musician.
+5f84990e|Beautiful Pirates captain, “Cavendish of the White Horse.” A narcissist who hates anyone who stands out more. When he sleepwalks, his other self Hakuba wakes and runs wild.
+5f869691|The Straw Hat doctor, a reindeer who ate the Hito Hito Fruit.^n;Inspired by Dr. Hiluluk, he trained as a doctor. In battle he uses seven forms.
+5fafcf59|A Warlord of the Sea^n;and former king of Dressrosa. With the Ito Ito Fruit, his strings control people and cut through anything.
+5fff2146|The Straw Hat Pirates^n;shipwright, designer of the Sunny. After a bad accident he rebuilt himself as a cyborg, packing superhuman weapons using Dr. Vegapunk tech.
+60000205|Marine Admiral^n;Real name: Issho.^n;A cane-sword swordsman. Joined the Marines in the World Military Draft after the Paramount War. His Devil Fruit controls gravity.
+6048c281|Empress of Amazon Lily and a Warlord of the Sea. Mero Mero Fruit user. A beauty without equal, she can turn those charmed by her to stone. Always looks down on others.
+609985ba|Sun Pirates captain.^n;aka “Knight of the Sea.”^n;Fish-Man Karate master^n;who values duty over rank. Fish-Man Island folk fondly call him “Boss.”
+60eb685c|CP0 agent. Neko Neko Fruit (Model: Leopard) user. A secret World Government agent since joining CP9 at 13, he uses any means to finish a mission.
+60eb6a07|Straw Hat Pirates captain. A Gum-Gum Fruit user with a stretchy body. His trademark is the straw hat Shanks entrusted to him. He sails the Grand Line, dreaming of being King of the Pirates.
+61342c14|The Straw Hat Pirates^n;navigator, aka the “Cat Burglar.” Loves money and treasure. Dreams of mapping the world firsthand.^n;Studied weather science on Weatheria to hone her skills.
+61d51a03|Straw Hat Pirates archaeologist. Hana Hana Fruit user. Got a doctorate in Ohara at 8. Hunted by the World Government as she can read the forbidden ancient script.
+61f853f4|Revolutionary Army Chief of Staff. Mera Mera Fruit user. Sworn brother of Ace and Luffy. Sunk at sea by a Celestial Dragon as a boy, he was saved by the army.
+61f85a5b|The Straw Hat Pirates^n;cook, “Black Leg Sanji.” He fights only with his legs to protect his cooking hands. Ruthless to men, but such a ladies man he will not hit a woman, even a foe.
+6220b613|Blackbeard Pirates captain. Yami Yami and Gura Gura Fruit user. Ex-Whitebeard crewman who killed a comrade, fled, and rose to Warlord and Emperor.
+6220beaa|Goru Goru Fruit user who rules Gran Tesoro, a state the Marines cannot touch. His gold moves even the World Government.
+6222bdc5|Captain of the^n;Heart Pirates.^n;Ope Ope Fruit user, the “Surgeon of Death.” Reshapes bodies in his ROOM. Luffy often drags him around.
+6249ad84|Kid Pirates captain, the most vicious of the Worst Generation. A Devil Fruit user who controls magnetism. Ruthless to anyone in his way, and bold enough to attack an Emperor.
+624bfb4e|The Straw Hat Pirates^n;sniper, aspiring brave warrior of the sea. The mood maker, close with Luffy and Chopper. His sharpshooting often saves friends.
+630f0561|Straw Hat Pirates swordsman, “Pirate Hunter Zoro.” He aims to be the best swordsman in the world. Calm, tough and trusted by Luffy, but has a hopeless sense of direction.
+
+# --- Grand Online terms of service
+13fc5511|Without agreeing, you^n;cannot play Grand Online.^n;^n;Returning to main menu.^n;
+4f790ffe|“ONE PIECE Great Pirate Colosseum” Online Terms^n;of Service
+67fc0d33|You agreed to the Online Terms^n;of Service.^n;Online services are now available.^n;^n;You can view the Terms^n;anytime on the official site.^n;
+6bac65c5|The following terms set by BANDAI NAMCO Entertainment Inc. (“we”) apply to your use of the online service (“the Service”) of “ONE PIECE Great Pirate Colosseum” (“the Game”). Terms set by first parties such as Nintendo Co., Ltd., including the terms of use for Nintendo Network, also apply.^n;^n;If you are a minor, you must review these Terms with your legal guardian (such as a parent) and get their consent before agreeing to them.
+6bac65c6|The rules and guidelines we post on the official website of the Game [http://opc.bn-ent.net/  ] (“the Official Site”) also form part of these Terms.^n;We may change these Terms at any time without notice. Changes will be announced on the notice screen after starting the Service or on the Official Site.^n;^n;If you keep using the Service after these Terms change, you are deemed to accept the changes.^n;Any fees for connecting to the internet for the Service are your responsibility.
+6bac65c7|1. Ending^n;If you violate these Terms, we may end your contract for the Service or stop or suspend your use of the Service without notice. Whether a violation has occurred is at our discretion.^n;^n;2. Prohibited^n; 1) You must not engage in any of the following:^n;  ・Crimes or acts against public order^n;  ・Violating the property, privacy or other rights of us or others^n;  ・Giving false info or using the Service for bad purposes^n;  ・Obstructing or defaming the Service^n;
+6bac65c8|  ・Reposting, copying, editing, storing or sending the Game or Service content^n;  ・Commercial use of the Game or the Service^n;  ・Acts that may fall under the above^n;^n; 2) Without our consent, you may not transfer to a third^n;   party any rights or obligations you have toward us.^n;^n;3. Disclaimer^n; 1) We do not guarantee the completeness, accuracy, etc. of the information we provide, nor that the Service^n;
+6bac65c9|will be available in every environment, or that your play data will be reflected.^n; 2) We do not guarantee that the Game and the Service are free of defects or errors.^n; 3) We may change, suspend or end the Service, including use of paid content, without notice to you.^n; 4) If you suffer damage from the Service for reasons attributable to us, our liability is limited to the amount you paid us for the Game. This does not apply to damage caused by our intent or gross negligence.^n;
+6bac65ca| 5) Except as above, we bear no responsibility, whatever the cause, for damage to you or third parties relating to the Service, such as the Service being fully or partly unavailable, the contract for it being ended, or it being changed, suspended or ended.^n; 6) We may suspend all or part of the Service in these cases:^n;  ・Natural disasters^n;  ・Social unrest, strikes and the like^n;  ・Accidents such as fire or power outages^n;  ・Other emergencies^n;  ・Emergency maintenance or other needs we see^n;
+6bac65cb| 7) Besides the above, we bear no responsibility for damage to you caused by reasons beyond our control.^n; 8) We are not involved in disputes between you and other users or third parties.^n;^n;4. Rights^n; 1) All rights in the Game and the Service, including copyrights and other IP, belong to us or to licensors.^n; 2) All content provided to you through the Game and the Service is licensed by us to you, under these Terms and for private, non-commercial use within the Game and the Service,^n;
+6bac65cc|on a non-exclusive basis, and may not be used for any other purpose.^n; 3) You grant us, free of charge and without time limit, the right to use worldwide, in all our services and ads, the information you register or post in the Game and the Service (including but not limited to works, materials, messages, photos, images, videos, URLs and names; “User Content”).^n; 4) We may take suitable steps, such as deleting all or part of User Content, in these cases:^n;  ・When content breaking the prohibitions above is posted^n;  ・When a public body or rightful party claims posted^n;
+6bac65cd|information is illegal, against public order, or infringes the rights of others^n;  ・Other cases we deem necessary^n; 5) Even in the cases above, we will not confirm changes or deletions beforehand or afterward, nor explain the reasons or circumstances for them. Except where required by law, we have no duty to monitor, change or delete.^n;^n;5. Law and Jurisdiction^n; 1) The Service and these Terms are governed by and read under the laws of Japan.^n;
+6bac664d| 2) For any lawsuit between you and us over the Service or Terms, the Tokyo District Court is the exclusive first-instance court.^n;^n;6. Privacy Policy^n; We strictly manage the personal information we collect through the Service under our separate “Privacy Policy” (http://www.bandainamcogames.co.jp/info/privacy.php). We use personal information you provide for customer support and for operating the Service.^n;^n;End                    Established: September 21, 2016^n;
+e7dd8ef1|Agree to the terms and go to Grand^n;Online.^n;^n;Are you sure?^n;

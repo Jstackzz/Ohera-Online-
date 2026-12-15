@@ -1,0 +1,144 @@
+From 80990959b77efc4fb9f500f06f034b7c75e328de Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 02:22:18 -0500
+Subject: [PATCH 65/81] OPFG: the online menu greys a lobby w/ no place to
+ watch, and says why a sign-in was refused
+
+- a lobby row of the launcher's has `watchers`, the places left to watch (launcher round 13). a lobby that is not
+  open to play and has 0 of them is grey, its keys line says NO PLACE TO WATCH, and A asks nothing of the
+  launcher. a row w/o the field (an older launcher) is offered and asked as before
+- `account.error`, the server's sentence for a refused sign-in or account name, is shown under the account's box
+  (THE SERVER SAID NO, up to four lines) while nobody is signed in and no search panel is in that place
+---
+ crates/zakuro/src/online.rs | 52 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index a69e7ae..8044e7e 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -523,6 +523,10 @@ impl Menu {
+                 if a {
+                     // an open lobby is joined to play; one w/ two players in it (full, or a match on) to watch
+                     let lobby = &list[self.lobby - 1];
++                    if no_watchers(lobby) {
++                        self.note("THAT LOBBY TAKES NO MORE WATCHERS");
++                        return None;
++                    }
+                     let code = lobby["code"].as_str()?.to_owned();
+                     self.to_watch = lobby["state"].as_str() != Some("open");
+                     if lobby["locked"].as_bool() == Some(true) {
+@@ -690,7 +694,8 @@ impl Menu {
+             Page::Lobbies => {
+                 let list = lobbies(ui);
+                 let mut rows = vec![Row { name: "CREATE LOBBY".to_owned(), value: String::new(), grey: false }];
+-                rows.extend(list.iter().map(|lobby| Row { name: text(lobby, "name"), value: text(lobby, "text"), grey: false }));
++                // (a lobby that can only be watched and has no place left for a watcher is grey)
++                rows.extend(list.iter().map(|lobby| Row { name: text(lobby, "name"), value: text(lobby, "text"), grey: no_watchers(lobby) }));
+                 let cursor = self.lobby.min(rows.len() - 1);
+                 // the rows that fit, the cursor's among them
+                 let first = (cursor + 1).saturating_sub(ROWS);
+@@ -706,6 +711,7 @@ impl Menu {
+                 let keys = match self.lobby.checked_sub(1).and_then(|at| list.get(at)) {
+                     None => "A  CHOOSE     B  BACK",
+                     Some(lobby) if lobby["state"].as_str() == Some("open") => "A  JOIN     B  BACK",
++                    Some(lobby) if no_watchers(lobby) => "NO PLACE TO WATCH     B  BACK",
+                     Some(_) => "A  JOIN TO WATCH     B  BACK",
+                 };
+                 return View { title: "LOBBIES".to_owned(), server: count, rows, cursor: cursor - first, wide: true, foot, keys: keys.to_owned(), ..View::default() };
+@@ -799,6 +805,11 @@ impl Menu {
+             "offline" => vec!["OFFLINE".to_owned(), cut(&text(account, "error"), 30)],
+             _ => vec!["NOT SIGNED IN".to_owned(), "SIGN IN FROM THE LAUNCHER".to_owned()],
+         };
++        // why the player is not signed in, when the launcher's last try was refused: the server's sentence
++        let why = match account["state"].as_str().unwrap_or("signed_out") {
++            "signed_in" | "connecting" | "offline" => Vec::new(),
++            _ => wrap(&text(account, "error"), 30).into_iter().take(4).collect(),
++        };
+         let state = queue["state"].as_str().unwrap_or("idle");
+         let panel = match state {
+             "idle" | "" => Vec::new(),
+@@ -822,6 +833,7 @@ impl Menu {
+             rows,
+             cursor: self.cursor,
+             account: account_lines,
++            why: if panel.is_empty() { why } else { Vec::new() },
+             panel,
+             dots: (self.frame / 20 % 4) as usize,
+             foot: self.foot(),
+@@ -873,6 +885,12 @@ fn cut(line: &str, most: usize) -> String {
+ }
+ 
+ /// a sentence on lines of `most` chars at most, broken at spaces
++/// a lobby that is not open to play (two players are in it) and whose places for watchers are none or all taken.
++/// an older launcher's row says nothing of watchers: such a lobby is asked, and the answer tells
++fn no_watchers(lobby: &Value) -> bool {
++    lobby["state"].as_str() != Some("open") && lobby["watchers"].as_u64() == Some(0)
++}
++
+ fn wrap(sentence: &str, most: usize) -> Vec<String> {
+     let mut lines: Vec<String> = Vec::new();
+     for word in sentence.split_whitespace() {
+@@ -925,6 +943,8 @@ pub struct View {
+     pub account: Vec<String>,
+     /// a waiting panel: its head, then lines; `dots` of three are lit
+     pub panel: Vec<String>,
++    /// in that panel's place when nobody is signed in and the last try was refused: the server's sentence, in lines
++    pub why: Vec<String>,
+     pub dots: usize,
+     /// lines in the middle, for a screen w/ nothing to choose
+     pub middle: Vec<String>,
+@@ -1481,6 +1501,16 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Opt
+         }
+     }
+ 
++    // why the sign-in was refused, in that panel's place
++    if view.panel.is_empty() && !view.why.is_empty() {
++        let y = rows_at + 62.0;
++        canvas.framed(box_at, y, 172.0, 68.0, RED, 0.92);
++        canvas.text_in(box_at + 10.0, y + 12.0, Align2::LEFT_CENTER, "THE SERVER SAID NO", 11.0, GOLD, 152.0);
++        for (index, line) in view.why.iter().take(4).enumerate() {
++            canvas.text_in(box_at + 10.0, y + 26.0 + index as f32 * 10.5, Align2::LEFT_CENTER, line, 8.0, WHITE, 152.0);
++        }
++    }
++
+     // a screen w/ nothing to choose: its lines in the middle
+     for (index, line) in view.middle.iter().enumerate() {
+         let (size, color) = if index == 0 { (15.0, GOLD) } else { (10.0, WHITE) };
+@@ -1721,6 +1751,18 @@ mod tests {
+         tap(&mut menu, DOWN, &ui);
+         assert_eq!(menu.view(Some(&ui), Client::Live).keys, "A  JOIN TO WATCH     B  BACK");
+         assert_eq!(tap(&mut menu, A, &ui), Some(Act::Ask("lobby_join code=ZZ9ZZ watch=1".into())));
++        // the launcher says how many places to watch a lobby has left: w/ none its row is grey and A asks nothing
++        let mut none = ui.clone();
++        let at = lobbies(Some(&none)).iter().position(|lobby| lobby["code"] == "ZZ9ZZ").unwrap();
++        none["lobbies"]["list"][at]["watchers"] = json!(0);
++        let view = menu.view(Some(&none), Client::Live);
++        assert_eq!((view.keys.as_str(), view.rows[view.cursor].grey), ("NO PLACE TO WATCH     B  BACK", true));
++        assert_eq!(tap(&mut menu, A, &none), None);
++        assert_eq!(menu.view(Some(&none), Client::Live).foot, "THAT LOBBY TAKES NO MORE WATCHERS");
++        menu.message = None;
++        none["lobbies"]["list"][at]["watchers"] = json!(4);
++        let view = menu.view(Some(&none), Client::Live);
++        assert_eq!((view.keys.as_str(), view.rows[view.cursor].grey), ("A  JOIN TO WATCH     B  BACK", false));
+         // a room that takes no watchers refuses as a full one does: the note says which
+         let full = lobby_ui(json!({"code": "ZZ9ZZ", "state": "refused", "why": "full"}), Value::Null);
+         menu.tick(Some(&full));
+@@ -1993,7 +2035,13 @@ mod tests {
+     fn nobody_signed_in_greys_the_searches() {
+         let view = Menu::default().view(Some(&json!({})), Client::Live);
+         assert_eq!(view.account, ["NOT SIGNED IN", "SIGN IN FROM THE LAUNCHER"]);
+-        assert!(view.panel.is_empty() && view.server.is_empty());
++        assert!(view.panel.is_empty() && view.server.is_empty() && view.why.is_empty());
++        // the launcher's last try was refused: the server's sentence is under the account's box
++        let refused = json!({"account": {"state": "signed_out", "error": "An account name is 3 to 16 letters (A-Z, no accents), digits, '_' or '-': no spaces or other signs."}});
++        let why = Menu::default().view(Some(&refused), Client::Live).why;
++        assert_eq!(why.len(), 4);
++        assert!(why[0].to_uppercase().starts_with("AN ACCOUNT NAME IS 3 TO 16") && why.iter().all(|line| line.chars().count() <= 30), "{why:?}");
++        assert!(why[3].to_uppercase().ends_with("OTHER SIGNS."), "{why:?}");
+         assert_eq!(view.rows.iter().map(|row| row.grey).collect::<Vec<_>>(), [true, true, true, false, false]);
+         let ui = ui("signed_out", "idle");
+         let mut menu = up();
+-- 
+2.55.0.windows.2
+

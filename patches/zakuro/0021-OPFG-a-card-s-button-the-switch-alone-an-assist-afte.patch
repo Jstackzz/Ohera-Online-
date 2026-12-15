@@ -1,0 +1,595 @@
+From 0ffbd59328c77c6e61a7218eb589e4cf0043782c Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 07:01:15 -0500
+Subject: [PATCH 21/81] OPFG: a card's button: the switch alone, an assist
+ after a quarter circle
+
+A touch button of the settings w/ card = 2 or 3 is that card's button in a
+fight of One Piece. On a card that holds a fighter it switches to it. On a
+card of two assists a quarter circle forward b4 it calls the upper one, a
+quarter circle back the lower one, and alone it does nothing; forward is where
+the player's fighter faces, read from the game. What it comes to is a touch on
+the card's half, so a session's word carries it. Outside a fight being played
+it is a plain touch button.
+
+The HUD draws a line under the assists of one card, and the log says when an
+assist was called, a fighter came in or the team gauge went down.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/src/cards.rs    | 303 ++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/gamepad.rs  |   8 +
+ crates/zakuro/src/hud.rs      |  24 ++-
+ crates/zakuro/src/input.rs    |   5 +
+ crates/zakuro/src/lib.rs      |  40 ++++-
+ crates/zakuro/src/link.rs     |   9 +
+ crates/zakuro/src/settings.rs |  13 ++
+ 7 files changed, 394 insertions(+), 8 deletions(-)
+ create mode 100644 crates/zakuro/src/cards.rs
+
+diff --git a/crates/zakuro/src/cards.rs b/crates/zakuro/src/cards.rs
+new file mode 100644
+index 0000000..cc8604d
+--- /dev/null
++++ b/crates/zakuro/src/cards.rs
+@@ -0,0 +1,303 @@
++//! OPFG: a card of the fight's bottom screen on one button (STATUS.md decision 33 in the OPFG repository). the
++//! second and the third card hold a fighter, or two assists one over the other. a card's button (a touch button
++//! of the settings w/ `card = 2` or `card = 3`) does what the player means w/o a button for each half:
++//!
++//! - the card holds a fighter: the button alone switches to it, as a touch on the card does
++//! - the card holds assists: a quarter circle forward and the button calls the upper one, a quarter circle back
++//!   and the button the lower one. the button alone does nothing
++//!
++//! forward is where the player's fighter faces, read from the game. the game gets a finger on the right half of
++//! the card and nothing else, so the 16-bit word of a netplay session carries it as the touch action it is (the
++//! core's `encode` makes that from the touch), and a recording replays it. the motion's directions go to the game
++//! as they are: the button is no attack button, so the fighter's own quarter-circle move does not come out w/ it
++//!
++//! outside a fight of One Piece 1.1.0 that is being played (another game, a menu, the pause menu) the button is
++//! a plain touch button on its spot
++
++use std::collections::VecDeque;
++use zakuro_core::services::hid::{InputState, PadState};
++
++use crate::hud::{CHAR_SIZE, FIGHT_ON, OBJMGR, OM_CHARS, OM_FIGHTERS, OM_IN_PLAY, OM_PHASE};
++
++/// in a character: 0 faces right, 1 faces left (docs\engine\SCREEN.md section 2)
++const CHAR_FACING: u32 = 0x19C8;
++
++/// the middle of a card's upper and lower half on the bottom screen, the second card and the third (the zones
++/// are in SCREEN.md section 4: touch actions 2 and 4, 3 and 5)
++const UPPER: [(u16, u16); 2] = [(162, 70), (266, 70)];
++const LOWER: [(u16, u16); 2] = [(162, 150), (266, 150)];
++
++/// how many frames of directions are kept: a motion is whole in them
++const KEPT: usize = 24;
++/// the motion's last direction is no older than this when the button goes down
++const FRESH: usize = 10;
++
++/// what of the fight a card's button needs
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Fight {
++    /// fighters in the player's team, 1 to 3: the cards after them hold the assists
++    pub fighters: u32,
++    /// the player's fighter in play faces left
++    pub left: bool,
++}
++
++impl Fight {
++    /// reads it for a team, None when no fight is being fought
++    pub fn read(read: &mut impl FnMut(u32) -> u32, team: u32) -> Option<Fight> {
++        if read(FIGHT_ON) != 1 {
++            return None;
++        }
++        let om = read(OBJMGR);
++        if om == 0 || read(om + OM_PHASE) != 3 {
++            return None;
++        }
++        let chars = read(om + OM_CHARS);
++        if chars == 0 {
++            return None;
++        }
++        let team = team.min(1);
++        let fighters = read(om + OM_FIGHTERS + team * 4).clamp(1, 3);
++        let in_play = (read(om + OM_IN_PLAY + team) & 0xFF).min(fighters - 1);
++        let left = read(chars + (team * 5 + in_play) * CHAR_SIZE + CHAR_FACING) == 1;
++        Some(Fight { fighters, left })
++    }
++}
++
++#[derive(Default)]
++pub struct Cards {
++    /// where the pad pointed in the last frames, the newest last, as the keys of a number pad (5 nowhere)
++    ways: VecDeque<u8>,
++    /// the cards' buttons held in the frame b4, bit 0 the second card's
++    held: u8,
++    /// what each held button touches
++    touch: [Option<(u16, u16)>; 2],
++    /// the card whose button went down last
++    newest: usize,
++}
++
++impl Cards {
++    /// a frame's input, b4 the game gets it. `held`: the cards' buttons that are down, bit 0 the second card's and
++    /// bit 1 the third's. `fight`: None outside a fight being played
++    /// gives what a button that went down in this frame came to, for the log
++    pub fn frame(&mut self, input: &mut InputState, held: u8, fight: Option<Fight>) -> Option<Press> {
++        let mut press = None;
++        self.ways.push_back(way(input));
++        if self.ways.len() > KEPT {
++            self.ways.pop_front();
++        }
++        let pressed = held & !self.held;
++        self.held = held;
++        for card in 0..2 {
++            let bit = 1 << card;
++            if held & bit == 0 {
++                self.touch[card] = None;
++            } else if pressed & bit != 0 {
++                self.newest = card;
++                let (what, touch) = match fight {
++                    None => (What::Touch, Some(UPPER[card])),
++                    // either half of a fighter's card switches to it
++                    Some(fight) if fight.fighters as usize >= card + 2 => (What::Fighter, Some(UPPER[card])),
++                    Some(fight) => match self.motion(fight.left) {
++                        Some(Half::Upper) => (What::Assist(Half::Upper), Some(UPPER[card])),
++                        Some(Half::Lower) => (What::Assist(Half::Lower), Some(LOWER[card])),
++                        None => (What::Nothing, None),
++                    },
++                };
++                self.touch[card] = touch;
++                press = Some(Press { card: card as u8 + 2, what, fight });
++            }
++        }
++        if held != 0 {
++            // a card's button decides alone what is touched while it is down
++            input.touch = self.touch[self.newest].or(self.touch[1 - self.newest]);
++        }
++        press
++    }
++
++    /// the quarter circle the pad made last, if one ended a moment ago: forward is the upper half, back the lower
++    fn motion(&self, left: bool) -> Option<Half> {
++        let (forward, back) = if left { ([2, 1, 4], [2, 3, 6]) } else { ([2, 3, 6], [2, 1, 4]) };
++        match (self.ended(forward), self.ended(back)) {
++            (Some(upper), Some(lower)) => Some(if upper < lower { Half::Upper } else { Half::Lower }),
++            (Some(_), None) => Some(Half::Upper),
++            (None, Some(_)) => Some(Half::Lower),
++            (None, None) => None,
++        }
++    }
++
++    /// how many frames ago the pad came to the last of three directions, having gone through the other two in
++    /// their order b4 that
++    fn ended(&self, steps: [u8; 3]) -> Option<usize> {
++        let ways: Vec<u8> = self.ways.iter().rev().copied().collect();
++        let last = ways.iter().take(FRESH).position(|&way| way == steps[2])?;
++        let middle = last + ways[last..].iter().position(|&way| way == steps[1])?;
++        ways[middle..].iter().position(|&way| way == steps[0])?;
++        Some(last)
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum Half {
++    Upper,
++    Lower,
++}
++
++/// what a card's button came to when it went down
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Press {
++    /// 2 or 3
++    pub card: u8,
++    pub what: What,
++    pub fight: Option<Fight>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum What {
++    /// no fight being played: a touch on the button's spot
++    Touch,
++    /// the card holds a fighter: the switch to it
++    Fighter,
++    /// the card holds assists and a quarter circle came b4 the button: forward the upper one, back the lower
++    Assist(Half),
++    /// the card holds assists and no motion came b4 the button
++    Nothing,
++}
++
++impl std::fmt::Display for Press {
++    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
++        write!(f, "the button of card {}: ", self.card)?;
++        match self.what {
++            What::Touch => write!(f, "a touch on its spot (no fight being played)")?,
++            What::Fighter => write!(f, "the switch to its fighter")?,
++            What::Assist(Half::Upper) => write!(f, "after a quarter circle forward, the upper assist")?,
++            What::Assist(Half::Lower) => write!(f, "after a quarter circle back, the lower assist")?,
++            What::Nothing => write!(f, "alone on a card of assists, nothing")?,
++        }
++        match self.fight {
++            Some(fight) => write!(f, " ({} fighters, facing {})", fight.fighters, if fight.left { "left" } else { "right" }),
++            None => Ok(()),
++        }
++    }
++}
++
++/// where the d pad or the circle pad points, as a key of the number pad. the game's own order: left b4 right, down
++/// b4 up
++fn way(input: &InputState) -> u8 {
++    let held = |buttons: PadState| input.buttons.intersects(buttons);
++    let left = held(PadState::LEFT | PadState::CIRCLE_LEFT) || input.circle_x < -0.5;
++    let right = held(PadState::RIGHT | PadState::CIRCLE_RIGHT) || input.circle_x > 0.5;
++    let down = held(PadState::DOWN | PadState::CIRCLE_DOWN) || input.circle_y < -0.5;
++    let up = held(PadState::UP | PadState::CIRCLE_UP) || input.circle_y > 0.5;
++    let column = if left { 0 } else if right { 2 } else { 1 };
++    let row = if down { 1 } else if up { 7 } else { 4 };
++    row + column
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// plays the directions a frame each (as number pad keys) w/ no button held, then presses the card's button in
++    /// the next frame w/ the last direction still held, and gives what the game is touched w/
++    fn after(ways: &[u8], card: u8, fight: Option<Fight>) -> Option<(u16, u16)> {
++        let mut cards = Cards::default();
++        let input = |way: u8| {
++            let mut buttons = PadState::empty();
++            buttons.set(PadState::LEFT, way % 3 == 1);
++            buttons.set(PadState::RIGHT, way % 3 == 0);
++            buttons.set(PadState::DOWN, way <= 3);
++            buttons.set(PadState::UP, way >= 7);
++            InputState { buttons, ..InputState::default() }
++        };
++        for &way in ways {
++            cards.frame(&mut input(way), 0, fight);
++        }
++        let mut pressed = input(*ways.last().unwrap_or(&5));
++        cards.frame(&mut pressed, 1 << (card - 2), fight);
++        pressed.touch
++    }
++
++    const TWO_AND_TWO: Option<Fight> = Some(Fight { fighters: 2, left: false });
++    const ONE_AND_FOUR: Option<Fight> = Some(Fight { fighters: 1, left: false });
++
++    #[test]
++    fn a_quarter_circle_forward_calls_the_upper_assist_and_back_the_lower() {
++        assert_eq!(after(&[5, 2, 2, 3, 3, 6, 6], 3, TWO_AND_TWO), Some(UPPER[1]));
++        assert_eq!(after(&[5, 2, 2, 1, 1, 4, 4], 3, TWO_AND_TWO), Some(LOWER[1]));
++        assert_eq!(after(&[5, 2, 3, 6], 2, ONE_AND_FOUR), Some(UPPER[0]));
++        assert_eq!(after(&[5, 2, 1, 4], 2, ONE_AND_FOUR), Some(LOWER[0]));
++        assert_eq!(after(&[2, 3, 6, 5, 5, 5], 3, TWO_AND_TWO), Some(UPPER[1]), "the pad let go a moment b4 the button");
++    }
++
++    #[test]
++    fn forward_is_where_the_fighter_faces() {
++        let facing_left = Some(Fight { fighters: 2, left: true });
++        assert_eq!(after(&[5, 2, 1, 4], 3, facing_left), Some(UPPER[1]));
++        assert_eq!(after(&[5, 2, 3, 6], 3, facing_left), Some(LOWER[1]));
++    }
++
++    #[test]
++    fn the_button_alone_does_nothing_on_an_assist_card() {
++        assert_eq!(after(&[5, 5, 5], 3, TWO_AND_TWO), None);
++        assert_eq!(after(&[6, 6, 6], 3, TWO_AND_TWO), None, "forward held is no motion");
++        assert_eq!(after(&[2, 6], 3, TWO_AND_TWO), None, "down and then forward w/o the corner between");
++        let mut old = vec![2, 3, 6];
++        old.extend([5; FRESH + 1]);
++        assert_eq!(after(&old, 3, TWO_AND_TWO), None, "a motion from too long ago");
++    }
++
++    #[test]
++    fn a_card_that_holds_a_fighter_switches_on_the_button_alone() {
++        assert_eq!(after(&[5, 5], 2, TWO_AND_TWO), Some(UPPER[0]));
++        assert_eq!(after(&[5, 2, 1, 4], 2, TWO_AND_TWO), Some(UPPER[0]), "a motion changes nothing there");
++        assert_eq!(after(&[5], 3, Some(Fight { fighters: 3, left: false })), Some(UPPER[1]));
++    }
++
++    #[test]
++    fn the_newer_of_two_motions_counts_and_the_touch_lasts_while_the_button_is_held() {
++        assert_eq!(after(&[2, 1, 4, 5, 2, 3, 6], 3, TWO_AND_TWO), Some(UPPER[1]));
++        assert_eq!(after(&[2, 3, 6, 5, 2, 1, 4], 3, TWO_AND_TWO), Some(LOWER[1]));
++        let mut cards = Cards::default();
++        for way in [PadState::DOWN, PadState::DOWN | PadState::RIGHT, PadState::RIGHT] {
++            cards.frame(&mut InputState { buttons: way, ..InputState::default() }, 0, TWO_AND_TWO);
++        }
++        let mut input = InputState::default();
++        cards.frame(&mut input, 2, TWO_AND_TWO);
++        assert_eq!(input.touch, Some(UPPER[1]));
++        // held on w/ the pad elsewhere: still the same half, and nothing new is called
++        let mut input = InputState { buttons: PadState::LEFT, touch: Some((1, 1)), ..InputState::default() };
++        cards.frame(&mut input, 2, TWO_AND_TWO);
++        assert_eq!(input.touch, Some(UPPER[1]));
++        let mut input = InputState { touch: Some((1, 1)), ..InputState::default() };
++        cards.frame(&mut input, 0, TWO_AND_TWO);
++        assert_eq!(input.touch, Some((1, 1)), "no card's button down: the touch is whoever's it is");
++    }
++
++    #[test]
++    fn outside_a_fight_the_button_is_a_plain_touch() {
++        assert_eq!(after(&[5], 2, None), Some(UPPER[0]));
++        assert_eq!(after(&[5], 3, None), Some(UPPER[1]));
++    }
++
++    #[test]
++    fn the_fight_is_read_for_the_players_team() {
++        let (om, chars) = (0x0810_0000u32, 0x0900_0000u32);
++        let mut words = std::collections::HashMap::from([
++            (FIGHT_ON, 1),
++            (OBJMGR, om),
++            (om + OM_PHASE, 3),
++            (om + OM_CHARS, chars),
++            (om + OM_FIGHTERS, 2),
++            (om + OM_FIGHTERS + 4, 1),
++            // team 0's second fighter is in play and faces left; team 1's only one faces right
++            (om + OM_IN_PLAY, 0x0001),
++            (chars + CHAR_SIZE + CHAR_FACING, 1),
++        ]);
++        let mut read = |addr: u32| words.get(&addr).copied().unwrap_or(0);
++        assert_eq!(Fight::read(&mut read, 0), Some(Fight { fighters: 2, left: true }));
++        assert_eq!(Fight::read(&mut read, 1), Some(Fight { fighters: 1, left: false }));
++        words.insert(om + OM_PHASE, 2);
++        let mut read = |addr: u32| words.get(&addr).copied().unwrap_or(0);
++        assert_eq!(Fight::read(&mut read, 0), None, "the intro is no fighting");
++    }
++}
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 6ce1799..1b7ebdb 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -87,6 +87,14 @@ impl Gamepads {
+             })
+     }
+ 
++    /// OPFG: the cards whose button a controller holds down now, a bit a card (TouchButton::card_bit)
++    pub fn cards(&self) -> u8 {
++        self.touch_buttons
++            .iter()
++            .filter(|touch| touch.card_bit() != 0 && touch.button.is_some_and(|button| self.holding(button)))
++            .fold(0, |cards, touch| cards | touch.card_bit())
++    }
++
+     /// what the controllers hold down, over what the keyboard does
+     pub fn apply(&self, mut state: InputState) -> InputState {
+         let reports = self.pro.reports();
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+index 4563729..3142bdc 100644
+--- a/crates/zakuro/src/hud.rs
++++ b/crates/zakuro/src/hud.rs
+@@ -4,18 +4,18 @@
+ //! after a frame (docs\engine\SCREEN.md in the OPFG repository has every address and how it was checked)
+ 
+ /// 1 while the fight's objects exist
+-const FIGHT_ON: u32 = 0x0068_4E34;
++pub(crate) const FIGHT_ON: u32 = 0x0068_4E34;
+ /// the game's pointer to the fight's object manager
+-const OBJMGR: u32 = 0x0052_419C;
++pub(crate) const OBJMGR: u32 = 0x0052_419C;
+ /// in the object manager: the pointer to the characters, ten of 0xF3E0 bytes, five a team: fighters, then assists
+-const OM_CHARS: u32 = 0x5_6D8C;
+-const CHAR_SIZE: u32 = 0xF3E0;
++pub(crate) const OM_CHARS: u32 = 0x5_6D8C;
++pub(crate) const CHAR_SIZE: u32 = 0xF3E0;
+ /// the fight's phase: 0 start, 2 intro, 3 fighting
+-const OM_PHASE: u32 = 0x5_6DB4;
++pub(crate) const OM_PHASE: u32 = 0x5_6DB4;
+ /// the fighter in play, a byte a team
+-const OM_IN_PLAY: u32 = 0x5_7DEC;
++pub(crate) const OM_IN_PLAY: u32 = 0x5_7DEC;
+ /// how many fighters and how many assists, a word a team each
+-const OM_FIGHTERS: u32 = 0x5_7DF0;
++pub(crate) const OM_FIGHTERS: u32 = 0x5_7DF0;
+ const OM_ASSISTS: u32 = 0x5_7DF8;
+ /// a member's wait and the length of that wait, 16 bits a member, five members a team
+ const OM_WAIT: u32 = 0x5_7E18;
+@@ -147,6 +147,7 @@ impl Hud {
+         let mut shapes = Vec::new();
+         for (side, team) in self.teams.iter().enumerate() {
+             let mut row = Vec::new();
++            let mut assists = Vec::new();
+             let mut x = EDGE;
+             for slot in &team.slots {
+                 match *slot {
+@@ -181,10 +182,18 @@ impl Hud {
+                         for tick in 0..cost.min(5) {
+                             row.push(shape(x + tick as f32 * 2.0, TOP, 1.0, 2.0, TICK));
+                         }
++                        assists.push(x);
+                         x += ASSIST + GAP;
+                     }
+                 }
+             }
++            // the assists of one card share a line under them: one button calls both, the first w/ a quarter
++            // circle forward and the second w/ one back (cards.rs)
++            for card in assists.chunks(2) {
++                let width = card[card.len() - 1] + ASSIST - card[0];
++                row.push(shape(card[0] - 1.0, TOP + ASSIST + 1.0, width + 2.0, 3.0, BACK));
++                row.push(shape(card[0], TOP + ASSIST + 2.0, width, 1.0, CARD));
++            }
+             // the team gauge under the row
+             let width = GAUGE as f32 * (PIP.0 + 1.0) - 1.0;
+             row.push(shape(EDGE - 1.0, GAUGE_TOP - 1.0, width + 2.0, PIP.1 + 2.0, BACK));
+@@ -216,6 +225,7 @@ const PIP: (f32, f32) = (4.0, 3.0);
+ const GAUGE_TOP: f32 = TOP + 13.0;
+ 
+ const BACK: [u8; 4] = [0, 0, 0, 150];
++const CARD: [u8; 4] = [235, 235, 235, 220];
+ const MARK: [u8; 4] = [255, 220, 60, 255];
+ const IN_PLAY: [u8; 4] = [240, 240, 240, 255];
+ const BENCH: [u8; 4] = [125, 130, 145, 255];
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index 55a41e7..0676a78 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -32,6 +32,11 @@ impl Keyboard {
+         self.release();
+     }
+ 
++    /// OPFG: the cards whose button is a key held now, a bit a card (TouchButton::card_bit)
++    pub fn cards(&self) -> u8 {
++        self.touch_held.iter().zip(&self.touch_buttons).filter(|(held, _)| **held).fold(0, |cards, (_, touch)| cards | touch.card_bit())
++    }
++
+     /// the keys that touch a spot of the bottom screen from now on
+     pub fn set_touch_buttons(&mut self, touch_buttons: Vec<TouchButton>) {
+         self.touch_held = vec![false; touch_buttons.len()];
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b564771..408601e 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -3,6 +3,7 @@
+ 
+ mod audio;
+ mod camera;
++mod cards;
+ mod cli;
+ mod gamepad;
+ mod gui;
+@@ -119,6 +120,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         scene: scene::Scene::default(),
+         showing: scene::Showing::default(),
+         hud: None,
++        cards: cards::Cards::default(),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+         options,
+@@ -451,6 +453,8 @@ struct App {
+     showing: scene::Showing,
+     /// OPFG: our fight HUD as of the last frame, while a fight is on and the bottom screen's cards do not show
+     hud: Option<hud::Hud>,
++    /// OPFG: the cards' buttons of a fight, and the motions made b4 them
++    cards: cards::Cards,
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
+@@ -1098,10 +1102,31 @@ impl App {
+         // our HUD stands in for the cards of the bottom screen: only where the arrangement leaves that screen out
+         let cards_hidden = showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
+         let was_on = self.hud.is_some();
+-        self.hud = match &mut self.game {
++        let hud = match &mut self.game {
+             Some(game) if cards_hidden => hud::Hud::read(&mut |addr| game.system.memory.peek32(addr)),
+             _ => None,
+         };
++        // an assist called or a fighter that came in since the frame b4, for the log (a test reads it)
++        if let (Some(was), Some(now)) = (&self.hud, &hud) {
++            for (side, (was, now_team)) in was.teams.iter().zip(&now.teams).enumerate() {
++                if now_team.gauge < was.gauge {
++                    log::info!(target: "opfg::hud", "side {side}: the gauge {} -> {}", was.gauge, now_team.gauge);
++                }
++                for (slot, (was, now)) in was.slots.iter().zip(&now_team.slots).enumerate() {
++                    match (was, now) {
++                        (
++                            hud::Slot::Assist { state: hud::Assist::Ready | hud::Assist::NoGauge, .. },
++                            hud::Slot::Assist { state: hud::Assist::Out | hud::Assist::Waiting(_), .. },
++                        ) => log::info!(target: "opfg::hud", "side {side}: the assist of slot {slot} was called (the gauge {} of {})", now_team.gauge, hud::GAUGE),
++                        (hud::Slot::Fighter { in_play: false, .. }, hud::Slot::Fighter { in_play: true, .. }) => {
++                            log::info!(target: "opfg::hud", "side {side}: the fighter of slot {slot} is in play")
++                        }
++                        _ => {}
++                    }
++                }
++            }
++        }
++        self.hud = hud;
+         if was_on != self.hud.is_some() {
+             log::info!(target: "opfg::hud", "our fight HUD is {}", if was_on { "off" } else { "on" });
+         }
+@@ -1571,6 +1596,19 @@ impl App {
+         if let Some(link) = &mut self.link {
+             link.input(&mut input);
+         }
++        // OPFG: a card's button: alone it switches to the card's fighter, after a quarter circle it calls one of the
++        // card's two assists (decision 33). what it comes to is a touch, so a session's word and a recording carry it
++        if game.replay.is_none() {
++            let pads = if self.options.focus_pad && !self.focused { 0 } else { self.gamepads.cards() };
++            let team = self.link.as_ref().map_or(0, |link| link.local_team());
++            let fight = match self.showing {
++                scene::Showing::Fight { paused: false } => cards::Fight::read(&mut |addr| game.system.memory.peek32(addr), team),
++                _ => None,
++            };
++            if let Some(press) = self.cards.frame(&mut input, self.keyboard.cards() | pads, fight) {
++                log::info!(target: "opfg::cards", "{press}");
++            }
++        }
+         // OPFG: the title screen takes START or a touch and nothing else: the confirm button is START there, so that
+         // nobody has to touch the screen or know which button the 3DS calls START
+         if self.showing == (scene::Showing::Opening { waiting: true }) && input.buttons.contains(zakuro_core::services::hid::PadState::A) {
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index a8588b4..ed15afb 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -212,6 +212,8 @@ pub struct GameLink {
+     keys: Option<(u64, Vec<Press>)>,
+     /// the game has to boot again, the app does it
+     pub reboot: bool,
++    /// the side the local player has in the session begun last
++    side: u8,
+     /// the launcher said quit
+     pub quit: bool,
+ }
+@@ -250,6 +252,7 @@ impl GameLink {
+             second_boot: false,
+             keys: None,
+             reboot: false,
++            side: 0,
+             quit: false,
+         };
+         // a command left from a game b4 isn't for this one
+@@ -435,6 +438,11 @@ impl GameLink {
+     /// the player's buttons for this frame, as the game gets them: a test's presses in their place. on the stage select
+     /// (the team is picked) only the cursor moves, and A is kept from the game: it says the stage is chosen, the match
+     /// starts from this screen. after that nothing gets through till the match starts
++    /// the team the local player plays: the session's side while one is on, else the first
++    pub fn local_team(&self) -> u32 {
++        if self.at == At::Session { self.side as u32 } else { 0 }
++    }
++
+     pub fn input(&mut self, input: &mut InputState) {
+         if let Some((frame, presses)) = &mut self.keys {
+             *input = held(presses, *frame);
+@@ -701,6 +709,7 @@ impl GameLink {
+             })
+         })();
+         self.pick_until = None;
++        self.side = side;
+         let Some(setup) = setup else {
+             self.at = At::Ready;
+             return self.say("error bad command start");
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 5fcc9f8..be1395d 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -525,6 +525,10 @@ pub struct TouchButton {
+     /// where on the bottom screen, in its 320x240 pixels
+     pub x: u16,
+     pub y: u16,
++    /// OPFG: 2 or 3 makes the key and the controller button of this entry (not the stick's push) the button of
++    /// that card in a fight of One Piece: alone it switches to the card's fighter, w/ a quarter circle forward or
++    /// back it calls the card's upper or lower assist (cards.rs). anywhere else it touches the spot as usual
++    pub card: Option<u8>,
+ }
+ 
+ impl TouchButton {
+@@ -532,6 +536,15 @@ impl TouchButton {
+     pub fn at(&self) -> (u16, u16) {
+         (self.x.min(319), self.y.min(239))
+     }
++
++    /// the bit of the card this entry's key and button are the button of: 1 the second card, 2 the third, 0 none
++    pub fn card_bit(&self) -> u8 {
++        match self.card {
++            Some(2) => 1,
++            Some(3) => 2,
++            _ => 0,
++        }
++    }
+ }
+ 
+ /// what a game has of its own over the general settings, each one left out follows them
+-- 
+2.55.0.windows.2
+

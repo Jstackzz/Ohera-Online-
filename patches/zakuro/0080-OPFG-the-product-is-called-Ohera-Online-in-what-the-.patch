@@ -1,0 +1,101 @@
+From 99b5d29730f51b6ada2cb4a8a5419904954233f3 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 13:31:51 -0500
+Subject: [PATCH 80/81] OPFG: the product is called Ohera Online in what the
+ game says
+
+---
+ crates/zakuro-core/src/rollback/net.rs | 4 ++--
+ crates/zakuro/src/alone.rs             | 8 ++++----
+ crates/zakuro/src/lib.rs               | 2 +-
+ crates/zakuro/src/online.rs            | 6 +++---
+ 4 files changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 8d09279..ba9fb59 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -597,7 +597,7 @@ fn other_mods(mine: &[(String, u64)], theirs: &[(String, u64)]) -> bool {
+ /// state on differently, and a file of the mods folder is read later. `cross`: the teams make it a cross battle
+ fn no_match(mine: &[(String, u64)], theirs: &[(String, u64)], cross: bool) -> Option<&'static str> {
+     if other("app", mine, theirs) {
+-        return Some("the other player has another version of OPFG Online: both need the same one");
++        return Some("the other player has another version of Ohera Online: both need the same one");
+     }
+     if other_mods(mine, theirs) {
+         return Some("the other side has other mods (the files in the mods folder)");
+@@ -2407,7 +2407,7 @@ mod tests {
+         assert!(no_match(&files(7), &files(0), true).unwrap().contains("Dragon Ball's"));
+         assert_eq!(no_match(&files(7), &files(7), true), None);
+         assert!(what_differs(&files(7), &files(0)).unwrap().starts_with("another start state"));
+-        assert!(no_match(&app(1, 5), &app(2, 6), false).unwrap().contains("another version of OPFG Online"));
++        assert!(no_match(&app(1, 5), &app(2, 6), false).unwrap().contains("another version of Ohera Online"));
+         assert!(no_match(&app(1, 5), &app(1, 6), false).unwrap().contains("other mods"));
+         let other = |named: &[(&str, u64)]| what_differs(&mine.named, &about(named).named).unwrap();
+         assert_eq!(other(&[("mods", 6), ("3d", 0), ("save", 9)]), "other mods (the files in the mods folder)");
+diff --git a/crates/zakuro/src/alone.rs b/crates/zakuro/src/alone.rs
+index 5a7cbbb..8f3637f 100644
+--- a/crates/zakuro/src/alone.rs
++++ b/crates/zakuro/src/alone.rs
+@@ -276,9 +276,9 @@ mod tests {
+         assert_eq!(alone(now).coming(), Coming::Starting);
+         std::fs::write(folder.join("online.txt"), "ready\n").unwrap();
+         assert_eq!(alone(now).coming(), Coming::Ready);
+-        std::fs::write(folder.join("online.txt"), "error busy text=OPFG%20Online%20is%20open%3A%20close%20this%20game.\n").unwrap();
+-        assert_eq!(alone(now).coming(), Coming::Failed("OPFG Online is open: close this game.".to_owned()));
+-        assert_eq!(alone(now).client(), (Client::Refused, "OPFG Online is open: close this game.".to_owned()));
++        std::fs::write(folder.join("online.txt"), "error busy text=Ohera%20Online%20is%20open%3A%20close%20this%20game.\n").unwrap();
++        assert_eq!(alone(now).coming(), Coming::Failed("Ohera Online is open: close this game.".to_owned()));
++        assert_eq!(alone(now).client(), (Client::Refused, "Ohera Online is open: close this game.".to_owned()));
+         let late = Alone { session: folder.join("none"), started: now - NO_START, own: None, failed: None, seen: Default::default() };
+         assert_eq!(late.coming(), Coming::Failed("The online client did not start.".to_owned()));
+         assert!(!late.lives());
+@@ -291,7 +291,7 @@ mod tests {
+     #[test]
+     fn a_long_sentence_takes_two_lines() {
+         assert_eq!(two_lines("The online client did not start."), ("THE ONLINE CLIENT DID NOT START.".to_owned(), String::new()));
+-        assert_eq!(two_lines("OPFG Online is open: close this game and choose PLAY there."), ("OPFG ONLINE IS OPEN:".to_owned(), "CLOSE THIS GAME AND CHOOSE PLAY THERE.".to_owned()));
++        assert_eq!(two_lines("Ohera Online is open: close this game and choose PLAY there."), ("OHERA ONLINE IS OPEN:".to_owned(), "CLOSE THIS GAME AND CHOOSE PLAY THERE.".to_owned()));
+         let (first, second) = two_lines("The settings file of the launcher cannot be read by this client");
+         assert!(first.len().abs_diff(second.len()) < 12, "{first} / {second}");
+     }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e3109d9..446f5e6 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -885,7 +885,7 @@ impl App {
+         if config.update.is_none() && config.recompiled.is_some() {
+             let program = zakuro_fs::Title::load(path).map(|title| title.program_id()).ok();
+             if let Some((_, name)) = UPDATED.iter().find(|(id, _)| Some(*id) == program) {
+-                return Err(format!("{name} is missing: it belongs beside {}. Build the game again in OPFG Online, with the update's file.", path.display()));
++                return Err(format!("{name} is missing: it belongs beside {}. Build the game again in Ohera Online, with the update's file.", path.display()));
+             }
+         }
+         // a recording starts the clock at a known time, for playing it back
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index a52118f..ec69698 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -367,7 +367,7 @@ impl Menu {
+                         "mods" => self.note("THAT LOBBY PLAYS WITH OTHER MODS"),
+                         "state" => self.note("THAT LOBBY'S GAME FILES ARE NOT YOURS"),
+                         "roster" => self.note("THAT LOBBY NEEDS DRAGON BALL'S FIGHTERS"),
+-                        "update" => self.note("THAT LOBBY NEEDS A NEWER OPFG ONLINE"),
++                        "update" => self.note("THAT LOBBY NEEDS A NEWER OHERA ONLINE"),
+                         // the launcher says why in the message that came w/ the answer
+                         _ if self.message.as_ref().is_some_and(|(_, left)| *left == MESSAGE) && ui.is_some_and(|ui| ui["message"]["kind"] == "error") => {}
+                         _ => self.note("THE LOBBY COULD NOT BE JOINED"),
+@@ -730,8 +730,8 @@ impl Menu {
+         let title = "GRAND ONLINE".to_owned();
+         let middle = |first: &str, second: &str| View { title: title.clone(), middle: vec![first.to_owned(), second.to_owned()], keys: "B  BACK".to_owned(), ..View::default() };
+         let ui = match (client, ui) {
+-            (Client::Alone, _) => return middle("ONLINE PLAY NEEDS THE LAUNCHER", "START OPFG ONLINE AND CHOOSE PLAY."),
+-            (Client::Coming, _) => return middle("CONNECTING TO OPFG ONLINE", ""),
++            (Client::Alone, _) => return middle("ONLINE PLAY NEEDS THE LAUNCHER", "START OHERA ONLINE AND CHOOSE PLAY."),
++            (Client::Coming, _) => return middle("CONNECTING TO OHERA ONLINE", ""),
+             (Client::Refused, _) => {
+                 let (first, second) = crate::alone::two_lines(&self.refused);
+                 return middle(&first, &second);
+-- 
+2.55.0.windows.2
+

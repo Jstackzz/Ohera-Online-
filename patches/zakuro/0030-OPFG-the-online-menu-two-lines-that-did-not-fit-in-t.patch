@@ -1,0 +1,46 @@
+From 94862a189952c88055aa610dee0b9097f4411c63 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 23:54:19 -0500
+Subject: [PATCH 30/81] OPFG: the online menu: two lines that did not fit in
+ the game's letters
+
+the note on LOBBIES is shorter, and the line that calls for a pick has no dots
+beside it (it is a call, not a wait), so neither is cut.
+---
+ crates/zakuro/src/online.rs | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 3b1df8f..fdfa119 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -257,7 +257,7 @@ impl Menu {
+                             return Some(Act::Queue(if kind == "CASUAL" { "casual" } else { "ranked" }));
+                         }
+                     }
+-                    "LOBBIES" => self.note("LOBBIES ARE NOT IN THE GAME YET: USE THE LAUNCHER"),
++                    "LOBBIES" => self.note("LOBBIES ARE IN THE LAUNCHER FOR NOW"),
+                     "SETTINGS" => {
+                         if settings(ui).is_empty() {
+                             self.note("THE LAUNCHER SENT NO SETTINGS");
+@@ -489,7 +489,7 @@ impl Select {
+             }
+         };
+         // the dots are for a wait
+-        let dots = if line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
++        let dots = if picking || line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
+         Select { line: cut(&line, 32), dots, message, found }
+     }
+ }
+@@ -790,7 +790,7 @@ mod tests {
+         // lobbies aren't there yet: a note, no ask
+         assert_eq!(tap(&mut menu, DOWN, &ui), None);
+         assert_eq!(tap(&mut menu, A, &ui), None);
+-        assert!(menu.view(Some(&ui), Client::Live).foot.starts_with("LOBBIES ARE NOT IN THE GAME YET"));
++        assert!(menu.view(Some(&ui), Client::Live).foot.starts_with("LOBBIES ARE IN THE LAUNCHER"));
+         // down twice more is BACK, and one more is around to the first row
+         tap(&mut menu, DOWN, &ui);
+         tap(&mut menu, DOWN, &ui);
+-- 
+2.55.0.windows.2
+

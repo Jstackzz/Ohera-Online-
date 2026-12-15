@@ -1,0 +1,120 @@
+# DRAGON BALL Z Extreme Butoden JP 1.6.0: layout text boxes still Japanese after the USA layouts, their LocalizeID
+# labels and the message-table match (dbz_english.py). Mostly the arcs new in 1.6.0, which have no USA layout.
+# Key: <layout file>:<pane>|<English>; a part's pane is <part>/<pane>. The English is one of:
+#   @<label>   the USA release's English for that message label
+#   #<id>      the USA release's English for that string id (hex), where the label is not known
+#   text       our English, only where the USA release has none; \n is a line break
+# Applied only where the box holds Japanese. Our words follow the USA release's terms.
+
+# Battle Mode's two buttons (1.6.0)
+FBT_menu_l.bflyt:Parts_00/TextBox_00|Free Battle
+FBT_menu_l.bflyt:Parts_02/TextBox_00|#86ee2f00
+# main menu: the Extras description (the USA layout has no such box; the string is in the USA table)
+mainmenu_u.bflyt:TextBox_08|#e57f2fc5
+# versus top menu and its online menu (1.6.0)
+VSBattle_top_menu_l.bflyt:head/TextBox_00|@ModeName_05
+VSBattle_top_menu_l.bflyt:button_00/TextBox_00|Local Battle
+VSBattle_top_menu_l.bflyt:button_01/TextBox_00|Internet Battle
+VSBattle_online_menu_l.bflyt:head/TextBox_00|Internet Battle
+VSBattle_online_menu_l.bflyt:button_00/TextBox_00|@VS_ROOM_CREATE
+VSBattle_online_menu_l.bflyt:button_01/TextBox_00|@VS_ROOM_SEARCH
+# Extras: data link menu (1.6.0)
+EXT_menu_Rendou_l.bflyt:head/TextBox_00|Data Link
+EXT_menu_Rendou_l.bflyt:Parts_00/TextBox_00|Save Data
+EXT_menu_Rendou_l.bflyt:Parts_01/TextBox_00|QR Code
+EXT_menu_Rendou_l.bflyt:Parts_02/TextBox_00|@EXTRA_DataSelect_03
+# Adventure: the mission check's second pair of buttons and the replay button (the USA layout labels only the first)
+ADV_Check_l.bflyt:Parts_02/TextBox_00|@MAKAMAP_START
+ADV_Check_l.bflyt:Parts_03/TextBox_00|@MAKAMAP_CANCEL
+ADV_Check_l.bflyt:Parts_04/TextBox_00|Watch the Story Again
+# results of Extreme World Tournament / Extreme Survival and of an online battle: the program sets the earned
+# points label from the message table, the total label stays the layout's; our English as in dbz.txt
+TEN_kaiwa_u.bflyt:text_nowpt_text|Extreme Points Earned
+TEN_kaiwa_u.bflyt:text_totalpt|Total Extreme Points
+VSBattle_online_result_l.bflyt:TextBox_00|Extreme Points Earned
+VSBattle_online_result_l.bflyt:TextBox_01|Total Extreme Points
+# main menu: Extreme Survival's description (the mode is new in 1.6.0; the USA menu has no such row)
+mainmenu_u.bflyt:TextBox_02|@GAMEMODE_02
+mainmenu_u.bflyt:TextBox_04|Battle strong opponents one after another\nfor as long as you can last.
+
+# --- round 17 (2026-12-15): the record screen as 1.6.0 laid it out (seen in the game). Kei, Cho, Oku and Man are the
+# Japanese counting words between groups of four digits: a comma stands for each
+TKB_senseki_l.bflyt:ex_pt|Extreme Points
+TKB_senseki_l.bflyt:TextBox_04|Extreme Survival: Best Streak
+TKB_senseki_l.bflyt:VS_Total_01|W
+TKB_senseki_l.bflyt:TextBox_03|VS Battle Record (Local)
+TKB_senseki_l.bflyt:TextBox_01|VS Battle Record (Internet)
+TKB_senseki_l.bflyt:BP_Kei|,
+TKB_senseki_l.bflyt:BP_Cho|,
+TKB_senseki_l.bflyt:BP_Oku|,
+TKB_senseki_l.bflyt:BP_Man|,
+GC_card_l.bflyt:BP_Kei|,
+GC_card_l.bflyt:BP_Cho|,
+GC_card_l.bflyt:BP_Oku|,
+GC_card_l.bflyt:BP_Man|,
+
+# --- the same round: boxes no run has reached (a locked mode, or two players), from the layout files
+GC_card_l.bflyt:Count|x
+GC_card_l.bflyt:time_Sec|s
+card.bflyt:Count|x
+card.bflyt:time_Sec|s
+ADV_CLEAR_u.bflyt:TextBox_00|Area cleared!\nA new area is open.
+slot.bflyt:Text_have_00|Owned:
+main.bflyt:have|Owned:
+TEN_kaiwa_u.bflyt:text_Round|Round 0
+TEN_kaiwa_u.bflyt:text_lose|Out in Round 0
+TEN_kaiwa_u.bflyt:text_streak_text|Win Streak
+TEN_kaiwa_u.bflyt:text_streak_num|999 W
+StageSelect_u.bflyt:1P|Player 1
+StageSelect_u.bflyt:2P|Player 2
+StageSelect_u.bflyt:TextBox_16|Universe Tournament
+StageSelect_u.bflyt:TextBox_op01|Sabaody Archipelago
+StageSelect_u.bflyt:TextBox_op02|Skypiea
+StageSelect_u.bflyt:TextBox_op03|Zou
+VS_u.bflyt:Survival|Extreme Survival
+VSBattle_kensaku_l.bflyt:TextBox_00|Battle Code
+VSBattle_taiki_u.bflyt:TextBox_01|Battle Code
+VSBattle_taiki_l.bflyt:Parts_00/TextBox_00|\nWaiting for an opponent
+VSBattle_online_taiki_u.bflyt:TextBox_00|-Room Settings-
+VSBattle_online_taiki_u.bflyt:TextBox_01|Battle Code
+VSBattle_online_sakusei_l.bflyt:Item_RoomTypeText|Cross Battle
+VSBattle_online_sakusei_l.bflyt:head/TextBox_00|Room Settings
+VSBattle_online_sakusei_l.bflyt:item_RoomType/ItemName|Battle Type
+VSBattle_online_sakusei_l.bflyt:item_Password/ItemName|Battle Code
+VSBattle_online_sakusei_l.bflyt:kettei/TextBox_01|OK
+VSBattle_online_search_l.bflyt:TextBox_00|Search For
+VSBattle_online_search_l.bflyt:Item_RoomTypeText|Cross Battle
+VSBattle_online_search_l.bflyt:ItemPasswordText_00|To find one room,\nenter its Battle Code.
+VSBattle_online_search_l.bflyt:head/TextBox_00|Search Settings
+VSBattle_online_search_l.bflyt:item_RoomType/ItemName|Battle Type
+VSBattle_online_search_l.bflyt:item_Password/ItemName|Battle Code
+VSBattle_online_search_l.bflyt:kettei/TextBox_01|OK
+vscreate_item_num.bflyt:ItemName|Friends Only
+vscreate_item_text.bflyt:ItemName|Friends Only
+vscreate_item_input.bflyt:ItemName|Password
+sousa_touroku.bflyt:TextBox_00|Create
+VSBattle_online_sakusei_l.bflyt:kettei/TextBox_00|OK
+VSBattle_online_sakusei_l.bflyt:modoru/TextBox_00|Back
+VSBattle_online_sakusei_l.bflyt:torikesi/TextBox_00|Cancel
+VSBattle_online_sakusei_l.bflyt:modoru/TextBox_01|Back
+VSBattle_online_sakusei_l.bflyt:torikesi/TextBox_01|Cancel
+VSBattle_online_search_l.bflyt:kettei/TextBox_00|OK
+VSBattle_online_search_l.bflyt:modoru/TextBox_00|Back
+VSBattle_online_search_l.bflyt:torikesi/TextBox_00|Cancel
+VSBattle_online_search_l.bflyt:modoru/TextBox_01|Back
+VSBattle_online_search_l.bflyt:torikesi/TextBox_01|Cancel
+
+# --- the staff roll's boxes the USA list does not have (the Japanese opening song and two companies). The names are
+# read by us: the arranger's reading is the usual one, not checked against a source
+STF_l.bflyt:Parts_00/NAME|Yukinojo Mori
+STF_l.bflyt:Parts_00/SUB|Lyrics
+STF_l.bflyt:Parts_01/NAME|Takafumi Iwasaki
+STF_l.bflyt:Parts_01/SUB|Music
+STF_l.bflyt:Parts_02/NAME|Hiromasa Kagoshima
+STF_l.bflyt:Parts_02/SUB|Arrangement
+STF_l.bflyt:Parts_03/NAME|Takayoshi Tanimoto
+STF_l.bflyt:Parts_03/SUB|Vocals
+STF_l.bflyt:Parts_42/NAME|Hangzhou Shengchao Software Co., Ltd.
+STF_u.bflyt:Parts_96/NAME|Bandai Namco Entertainment Inc.
+STF_u.bflyt:TextBox_02|Opening Theme
+STF_u.bflyt:TextBox_03|"Kuu-Zen-Zetsu-Go"

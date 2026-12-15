@@ -1,0 +1,30 @@
+From 2cb2aa1153f186123b1fd9448f9cce977d9a9480 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 18:46:03 -0500
+Subject: [PATCH 06/81] OPFG: the session layer from netplay\session of the
+ repository this tree sits in
+
+---
+ Cargo.toml | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index de795c7..604d8d0 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -28,8 +28,10 @@ thiserror = "2"
+ bitflags = { version = "2", features = ["serde"] }
+ serde = { version = "1", features = ["derive"] }
+ recomp-abi = { git = "https://github.com/fearkov/3dsrecomp" }
+-# OPFG Rollback's session layer, kept in the OPFG repository (netplay\session); the path is this machine's layout
+-opfg-session = { path = "../../../opfg-wt/rollback/netplay/session" }
++# OPFG Rollback's session layer, kept in the OPFG repository (netplay\session). This tree is external\zakuro of that
++# repository, so the path holds in any checkout. A worktree elsewhere can name its own copy without changing this
++# line: `paths = ["<its netplay/session>"]` in its .cargo/config.toml.
++opfg-session = { path = "../../netplay/session" }
+ rayon = "1"
+ memmap2 = "0.9"
+ bytemuck = { version = "1", features = ["derive"] }
+-- 
+2.55.0.windows.2
+

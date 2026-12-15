@@ -1,0 +1,5 @@
+# Strings shown in boxes that break a long line between any two letters ("straw ha / t"): the build breaks ours
+# between words first, with the game's ^n;. Format: <game>|<id, or @<table>:<section>>|<width>, the width in
+# One Piece's LayoutFont advance at size 1 (the box breaks where a line passes it; measured in the game).
+# Gallery, characters (seen 2026-12-10: lines up to 14.0 fit, 14.1 and up break).
+op|@descriptions.txt:fighter profiles|13.9

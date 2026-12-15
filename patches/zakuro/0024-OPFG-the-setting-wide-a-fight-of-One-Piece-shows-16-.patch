@@ -1,0 +1,291 @@
+From d085785dba408b5d8f174f0262bcce56f3acdfb8 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 11:06:39 -0500
+Subject: [PATCH 24/81] OPFG: the setting wide: a fight of One Piece shows
+ 16:9, the menus and the pause as b4
+
+off by default. w/ wide = true the fight's own scene (while its objects exist and the pause menu is not up)
+is drawn w/ the wider view of the GPU crate and the top screen shows 16:9; the shape in the window follows
+the view one frame later, as the picture does. the window is sized for 16:9. our HUD lies on the middle
+400, in line w/ the game's bars. the picture only: the game computes as b4
+---
+ crates/zakuro/src/hud.rs      | 16 +++++++
+ crates/zakuro/src/lib.rs      | 86 +++++++++++++++++++++++++++++++----
+ crates/zakuro/src/scene.rs    | 18 ++++++++
+ crates/zakuro/src/settings.rs |  4 ++
+ 4 files changed, 114 insertions(+), 10 deletions(-)
+
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+index 8e3bffa..1162257 100644
+--- a/crates/zakuro/src/hud.rs
++++ b/crates/zakuro/src/hud.rs
+@@ -41,6 +41,14 @@ pub const GAUGE: i32 = 7;
+ /// the top screen, which the shapes are laid out on
+ pub const SCREEN: (f32, f32) = (400.0, 240.0);
+ 
++/// where the HUD's 400 x 240 lie on the top screen as it shows in the window (its left edge and its width and
++/// height there): the left edge of them and a unit's size. on a screen shown wider than the console's they are
++/// its middle, in line w/ the game's own bars, and keep their shape
++pub fn place(left: f32, width: f32, height: f32) -> (f32, f32) {
++    let unit = height / SCREEN.1;
++    (left + (width - SCREEN.0 * unit) / 2.0, unit)
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum Slot {
+     Fighter {
+@@ -351,6 +359,14 @@ mod tests {
+         Hud::read(&mut |addr| words.get(&addr).copied().unwrap_or(0))
+     }
+ 
++    #[test]
++    fn the_hud_lies_on_the_middle_400_of_a_wider_top_screen() {
++        // the console's shape, three times its size, 40 pixels into the window
++        assert_eq!(place(40.0, 1200.0, 720.0), (40.0, 3.0));
++        // 16:9 over the whole window: the same size, and the same place as the game's bars
++        assert_eq!(place(0.0, 1280.0, 720.0), (40.0, 3.0));
++    }
++
+     #[test]
+     fn nothing_outside_the_fighting() {
+         let mut words = fight([(&[10000], &[], 0, 7), (&[10000], &[], 0, 7)]);
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 3232b74..69efdf1 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -125,6 +125,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         cards: cards::Cards::default(),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
++        wide_set: settings.wide,
++        wide_on: false,
++        wide_shown: false,
+         options,
+         active: settings.clone(),
+         settings,
+@@ -462,6 +465,12 @@ struct App {
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
++    /// OPFG: the setting `wide` as the window was sized by it
++    wide_set: bool,
++    /// OPFG: the game draws the top screen's scene 16:9 from its next frame on (a fight w/ the setting `wide`)
++    wide_on: bool,
++    /// OPFG: the picture in the window was drawn so: it is the frame b4, so this follows `wide_on` a frame later
++    wide_shown: bool,
+     /// the left button is down, and where the pointer is, in window pixels
+     mouse_down: bool,
+     /// where the pointer was when the right button went down, it tilts the console while held
+@@ -588,7 +597,7 @@ impl ApplicationHandler for App {
+                 log::info!("presenting with the {} backend", backend.name());
+                 backend.set_layout(self.screen_layout());
+                 backend.set_orientation(self.orientation.screen_orientation());
+-                backend.set_top_width(self.active.top_shape.width());
++                backend.set_top_width(shown_width(self.active.top_shape, self.wide_shown));
+                 backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+                 backend.set_stereo(self.active.stereo());
+                 self.gui = Some(Gui::new(&window));
+@@ -729,6 +738,7 @@ impl App {
+     fn play(&mut self, path: &Path) -> Result<(), String> {
+         // the old game and what it holds on the GPU go first, its sound too, and the overlay's line about it
+         self.game = None;
++        self.wide_off();
+         self.overlay_corner = None;
+         if let Some(audio) = &self.audio {
+             audio.clear();
+@@ -847,6 +857,7 @@ impl App {
+         self.showing = scene::Showing::default();
+         self.hud = None;
+         self.game = None;
++        self.wide_off();
+         self.overlay_corner = None;
+         if let Some(room) = &self.room {
+             room.playing("");
+@@ -952,7 +963,7 @@ impl App {
+     fn touch(&mut self) {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+-        let (_, bottom) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++        let (_, bottom) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+         // w/ the top screen alone there's nothing to touch
+         let Some(bottom) = bottom else {
+             self.keyboard.touch(None);
+@@ -1103,6 +1114,12 @@ impl App {
+             Some(game) => self.scene.showing(&mut game.system),
+             None => scene::Showing::default(),
+         };
++        // the wide view: the fight's own scene, while its objects exist
++        let fight_on = match &mut self.game {
++            Some(game) => game.system.memory.peek32(hud::FIGHT_ON) == 1,
++            None => false,
++        };
++        self.set_wide(self.active.wide && scene::wide(showing, fight_on));
+         // our HUD stands in for the cards of the bottom screen: only where the arrangement leaves that screen out
+         let cards_hidden = showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
+         let was_on = self.hud.is_some();
+@@ -1160,15 +1177,51 @@ impl App {
+         }
+     }
+ 
++    /// OPFG: how wide the top screen shows right now: 16:9 while the picture in the window is a fight's wide one
++    fn top_width(&self) -> f32 {
++        shown_width(self.top_shape, self.wide_shown)
++    }
++
++    /// OPFG: the wide view on or off for the frames the game draws from now on (zakuro-gpu's `set_top_view`: the
++    /// picture only, the game computes as b4). called after every frame: the picture in the window is that frame's,
++    /// drawn w/ what was asked b4 it, so the top screen's shape in the window follows one frame later and no
++    /// picture is ever shown in the other's shape
++    fn set_wide(&mut self, on: bool) {
++        if self.wide_shown != self.wide_on {
++            self.wide_shown = self.wide_on;
++            let width = shown_width(self.active.top_shape, self.wide_shown);
++            if let Some(backend) = &mut self.backend {
++                backend.set_top_width(width);
++            }
++        }
++        if on != self.wide_on {
++            self.wide_on = on;
++            zakuro_gpu::raster::set_top_view(if on { WIDE } else { 400.0 });
++            log::info!(target: "opfg::scene", "the wide view is {}", if on { "on" } else { "off" });
++        }
++    }
++
++    /// OPFG: no game: the console's own view at once
++    fn wide_off(&mut self) {
++        self.set_wide(false);
++        self.set_wide(false);
++    }
++
+     /// puts the screens' arrangement and the window scale to use, sizing the window to them
+     fn apply_layout(&mut self) {
+         if let Some(backend) = &mut self.backend {
+-            backend.set_top_width(self.active.top_shape.width());
++            backend.set_top_width(shown_width(self.active.top_shape, self.wide_shown));
+             backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+             backend.set_stereo(self.active.stereo());
+         }
+         let scale = if self.options.scale.is_none() { self.active.scale.max(1) } else { self.scale };
+-        if scale != self.scale || self.active.layout != self.layout || self.active.orientation != self.orientation || self.active.top_shape != self.top_shape {
++        if scale != self.scale
++            || self.active.layout != self.layout
++            || self.active.orientation != self.orientation
++            || self.active.top_shape != self.top_shape
++            || self.active.wide != self.wide_set
++        {
++            self.wide_set = self.active.wide;
+             self.scale = scale;
+             self.layout = self.active.layout;
+             self.orientation = self.active.orientation;
+@@ -1191,8 +1244,9 @@ impl App {
+ 
+     /// the window size that fits the screens at the chosen scale
+     fn window_size(&self) -> winit::dpi::Size {
+-        // the arrangement chosen gives the window its shape, not the one that follows the game this frame
+-        let (width, height) = self.layout.screens().size(self.top_shape.width());
++        // the arrangement chosen gives the window its shape, not the one that follows the game this frame.
++        // OPFG: w/ the setting `wide` that is the fight's 16:9, so that a fight fills it
++        let (width, height) = self.layout.screens().size(shown_width(self.top_shape, self.wide_set));
+         let (width, height) = match self.orientation.screen_orientation().is_portrait() {
+             true => (height, width),
+             false => (width, height)
+@@ -1867,7 +1921,7 @@ impl App {
+         // OPFG: our fight HUD, its boxes laid on the top screen where that is in the window
+         let hud = self.hud.as_ref().filter(|_| self.game.is_some()).zip(self.window.as_ref()).and_then(|(hud, window)| {
+             let size = window.inner_size();
+-            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             // the boxes are laid out for the screen upright
+             // the side played here: the first one, in a session the session's
+             let local = self.link.as_ref().map_or(0, |link| link.local_team()) as usize;
+@@ -1900,10 +1954,11 @@ impl App {
+                     if let Some((shapes, top)) = &hud {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+-                        let (sx, sy) = (top.width / hud::SCREEN.0, top.height / hud::SCREEN.1);
++                        // the middle 400 of a top screen shown wide, where the game's own bars are
++                        let (left, unit) = hud::place(top.x, top.width, top.height);
+                         for shape in shapes {
+-                            let min = egui::pos2((top.x + shape.x * sx).round() / points, (top.y + shape.y * sy).round() / points);
+-                            let max = egui::pos2((top.x + (shape.x + shape.w) * sx).round() / points, (top.y + (shape.y + shape.h) * sy).round() / points);
++                            let min = egui::pos2((left + shape.x * unit).round() / points, (top.y + shape.y * unit).round() / points);
++                            let max = egui::pos2((left + (shape.x + shape.w) * unit).round() / points, (top.y + (shape.y + shape.h) * unit).round() / points);
+                             let rect = egui::Rect::from_min_max(min, max);
+                             // the member's face where the game has the picture, else the plain box
+                             match shape.face.and_then(|face| Some((faces.texture(ui.ctx(), face.id, face.side)?, face.tint))) {
+@@ -2060,3 +2115,14 @@ mod tests {
+         assert!(!skips_showing(false, true, true, 0), "paused");
+     }
+ }
++
++/// OPFG: the top screen's width at its height of 240 while a fight shows wide: 16:9
++const WIDE: f32 = 240.0 * 16.0 / 9.0;
++
++/// OPFG: how wide the top screen shows: the shape chosen, and at least 16:9 while the picture is a wide one
++fn shown_width(shape: settings::TopShape, wide: bool) -> f32 {
++    match wide {
++        true => shape.width().max(WIDE),
++        false => shape.width(),
++    }
++}
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 6fefef9..1bf8cd7 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -65,6 +65,13 @@ impl Showing {
+     }
+ }
+ 
++/// the wide view (the setting `wide`) is for the fight's own scene: from the frame its objects exist, which is in
++/// the black of its loading, to the frame they are gone, in the black after it. not on the VERSUS screen b4 it
++/// (no objects yet), and not while the pause menu is up: the top screen then shows the list of moves, made for 400
++pub fn wide(showing: Showing, fight_on: bool) -> bool {
++    showing == (Showing::Fight { paused: false }) && fight_on
++}
++
+ /// reads what a known game shows
+ #[derive(Default)]
+ pub struct Scene {
+@@ -168,6 +175,17 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_wide_view_is_for_the_fight_itself() {
++        assert!(wide(Showing::Fight { paused: false }, true));
++        // the VERSUS screen and the loading b4 the fight's objects exist; the pause menu; the menus
++        assert!(!wide(Showing::Fight { paused: false }, false));
++        assert!(!wide(Showing::Fight { paused: true }, true));
++        assert!(!wide(Showing::Menu, true));
++        assert!(!wide(Showing::MainMenu, false));
++        assert!(!wide(Showing::Opening { waiting: true }, false));
++    }
++
+     #[test]
+     fn the_scene_is_the_last_task_of_the_scenes_priority() {
+         let words = tasks(&[(0x0050_1BB4, 0x0100_1000), (0x0050_2AA8, SCENE), (BATTLE, SCENE), (0x0050_2054, 0x0800_0001), (0x0050_23B4, 0x3000_0000)]);
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index be1395d..d56b129 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -607,6 +607,9 @@ pub struct Settings {
+     /// how wide the top screen shows
+     #[serde(deserialize_with = "or_default")]
+     pub top_shape: TopShape,
++    /// OPFG: a fight of One Piece shows 16:9, more of its scene at the sides and nothing stretched (the menus and
++    /// the pause stay as they are). the picture only: the game computes as b4, so two players of a match can differ
++    pub wide: bool,
+     /// how the 3D shows
+     #[serde(deserialize_with = "or_default")]
+     pub stereo: Stereo3d,
+@@ -664,6 +667,7 @@ impl Default for Settings {
+             filter: Filter::Smooth,
+             integer_scale: false,
+             top_shape: TopShape::Console,
++            wide: false,
+             stereo: Stereo3d::Off,
+             depth_3d: 50,
+             swap_eyes: false,
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,145 @@
+From 9516efbb7e79c6e556ce2d16cdf21765107e8b96 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 00:59:47 -0500
+Subject: [PATCH 43/81] OPFG: the game says what the launcher pairs on: state=
+ and mods= on its hold lines
+
+every ready and away line of the status ends w/ state=<16 hex>, the start state's hash as a session's
+greeting compares it (taken once right after the start state is loaded, kept beside the states as
+start-<key>.token), and mods=<16 hex>, the mods folder's hash of the greeting (none w/o mods). docs\LAUNCHER.md
+4.4 of the OPFG repository: two players are paired exactly when build id and start state are equal
+---
+ crates/zakuro/src/link.rs | 46 ++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 41 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index a0d3512..ec22d67 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -235,6 +235,12 @@ pub struct GameLink {
+     dir: PathBuf,
+     /// what the states were made from: the library's build, this program, the mods
+     key: String,
++    /// what every hold line of the status ends w/ (docs\LAUNCHER.md 4.4 of the OPFG repository): ` state=` the
++    /// start state's hash as a session's greeting has it and ` mods=` the mods folder's, by which the launcher
++    /// pairs only players whose games can play each other
++    pairing: String,
++    /// the mods folder's hash, the greeting's (0 w/o mods)
++    mods: u64,
+     said: String,
+     polled: Instant,
+     script: Option<Script>,
+@@ -364,7 +370,7 @@ impl GameLink {
+     /// the player left the online menu of a game that started its own client: the link goes, the client stays
+     pub fn away(&mut self) {
+         self.online = false;
+-        self.say("away");
++        self.say(&format!("away{}", self.pairing));
+     }
+ 
+     fn linked(cmd: PathBuf, status: PathBuf, net_log: Option<String>, instance: u32, menus: bool, open: bool) -> GameLink {
+@@ -375,6 +381,8 @@ impl GameLink {
+             instance,
+             dir: PathBuf::new(),
+             key: String::new(),
++            pairing: String::new(),
++            mods: 0,
+             said: String::new(),
+             polled: Instant::now(),
+             script: None,
+@@ -451,6 +459,7 @@ impl GameLink {
+         let kept = std::env::var_os("OPFG_NETPLAY_DIR").filter(|dir| !dir.is_empty()).map_or_else(|| data_dir.join("netplay"), PathBuf::from);
+         self.dir = kept.join(format!("{id:016X}"));
+         self.key = key(system, data_dir, program, game, id);
++        self.mods = zakuro_core::rollback::mods_hash(&zakuro_core::mods::dir(data_dir, id));
+         let user = self.dir.join(if self.instance > 1 { format!("user-{}", self.instance) } else { "user".into() });
+         system.services.fs.user_dir = user.clone();
+         if self.second_boot {
+@@ -464,6 +473,7 @@ impl GameLink {
+         }
+         if self.made() {
+             self.restore_save(system);
++            self.learn(system);
+             match self.load(system, "hold") {
+                 Ok(()) => return self.ready(system, false),
+                 Err(error) => log::warn!(target: "opfg::link", "the hold state did not load ({error}): making the states again"),
+@@ -483,7 +493,7 @@ impl GameLink {
+             if name.contains(&self.key) {
+                 continue;
+             }
+-            if name.ends_with(".state") || name.ends_with(".sum") {
++            if name.ends_with(".state") || name.ends_with(".sum") || name.ends_with(".token") {
+                 let _ = std::fs::remove_file(old.path());
+             } else if name.starts_with("save-") {
+                 let _ = std::fs::remove_dir_all(old.path());
+@@ -554,6 +564,29 @@ impl GameLink {
+         }
+     }
+ 
++    /// what the launcher pairs on, for the status: the start state's hash is the one number that says whether
++    /// two games can play each other (the greeting of a session compares it), the same for every start on the
++    /// same build, files, save and mods. it is taken once, right after the start state is loaded, and kept beside
++    /// the states. the caller loads the state the game goes on from
++    fn learn(&mut self, system: &mut System) {
++        let file = self.dir.join(format!("start-{}.token", self.key));
++        let kept = std::fs::read_to_string(&file).ok().and_then(|text| u64::from_str_radix(text.trim(), 16).ok());
++        let state = kept.or_else(|| {
++            self.load(system, "start").ok()?;
++            let hash = system.hash_mapped().0;
++            if let Err(error) = std::fs::write(&file, format!("{hash:016x}\n")) {
++                log::warn!(target: "opfg::link", "could not keep {}, {error}", file.display());
++            }
++            Some(hash)
++        });
++        let mods = if self.mods == 0 { "none".to_owned() } else { format!("{:016x}", self.mods) };
++        self.pairing = match state {
++            Some(state) => format!(" state={state:016x} mods={mods}"),
++            None => format!(" mods={mods}"),
++        };
++        log::info!(target: "opfg::link", "for the launcher's pairing:{}", self.pairing);
++    }
++
+     fn load(&self, system: &mut System, name: &str) -> Result<(), String> {
+         let bytes = std::fs::read(self.state(name)).map_err(|error| error.to_string())?;
+         system.load_state(&bytes)
+@@ -628,6 +661,7 @@ impl GameLink {
+                         log::error!(target: "opfg::link", "could not keep the save in {}, {error}", kept.display());
+                     }
+                     let _ = std::fs::write(self.kept_sum(), sum_dir(&kept));
++                    self.learn(system);
+                     match self.load(system, "hold") {
+                         Ok(()) => self.ready(system, false),
+                         Err(error) => {
+@@ -724,9 +758,10 @@ impl GameLink {
+             (true, false) => "ready at=select",
+             (false, _) => self.hold_line(),
+         };
++        // every hold line ends w/ what the launcher pairs on
+         match &self.answered {
+-            Some(choice) if base != "away" => self.say(&format!("{base} choice={choice}")),
+-            _ => self.say(base),
++            Some(choice) if base != "away" => self.say(&format!("{base} choice={choice}{}", self.pairing)),
++            _ => self.say(&format!("{base}{}", self.pairing)),
+         }
+     }
+ 
+@@ -1074,6 +1109,7 @@ impl GameLink {
+             if self.made() {
+                 self.waiting = None;
+                 self.restore_save(system);
++                self.learn(system);
+                 match self.load(system, "hold") {
+                     Ok(()) => self.ready(system, false),
+                     Err(error) => self.say(&format!("error {}", plain(&error))),
+@@ -1131,7 +1167,7 @@ impl GameLink {
+                 // not from a player who is elsewhere in the game: the status says `away` again
+                 ("start" | "hold", Some(_)) if self.menus && self.at == At::Ready && !self.select && !self.online => {
+                     self.said.clear();
+-                    self.say("away");
++                    self.say(&format!("away{}", self.pairing));
+                 }
+                 // already on the character select or the stage select and still picking: the pick under way stays
+                 ("hold", Some(_)) if self.at == At::Ready && self.select && self.staged.is_none() => {}
+-- 
+2.55.0.windows.2
+

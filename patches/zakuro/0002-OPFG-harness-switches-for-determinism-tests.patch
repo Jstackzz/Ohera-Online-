@@ -1,0 +1,431 @@
+From 0a9e9b1210dda398f21302d0aab9a6bb12ae554e Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 10:31:19 -0500
+Subject: [PATCH 02/81] OPFG: harness switches for determinism tests
+
+boot.rs: ZAKURO_RECORD (inputs as the frontend records them), ZAKURO_PLAY (a seeded made up player for a fight),
+ZAKURO_HASH / ZAKURO_HASH_REGIONS / ZAKURO_WATCH (a line of state hashes per frame), ZAKURO_POKE, ZAKURO_MAPS,
+and pointer chains in ZAKURO_DUMP_MEM. core: rollback.rs with the state hash.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/examples/boot.rs | 239 +++++++++++++++++++++++++++-
+ crates/zakuro-core/src/lib.rs       |   1 +
+ crates/zakuro-core/src/rollback.rs  |  93 +++++++++++
+ 3 files changed, 327 insertions(+), 6 deletions(-)
+ create mode 100644 crates/zakuro-core/src/rollback.rs
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 2dba0a4..51e23f2 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -176,6 +176,65 @@ fn main() {
+     let wav = std::env::var("ZAKURO_WAV").ok();
+     let mut audio: Vec<[i16; 2]> = Vec::new();
+ 
++    // OPFG: what determinism and rollback tests need of a run
++    // ZAKURO_RECORD=file writes every frame's input down as the frontend does, for ZAKURO_REPLAY
++    let mut recorder = std::env::var_os("ZAKURO_RECORD").map(|file| {
++        zakuro_core::replay::Recorder::create(std::path::Path::new(&file), system.boot_clock()).unwrap_or_else(|error| {
++            eprintln!("could not write {}: {error}", file.to_string_lossy());
++            std::process::exit(1);
++        })
++    });
++    // ZAKURO_PLAY=`seed:from[:until]` plays a fight w/ made up inputs from a frame on, the same ones for a seed
++    let mut player = std::env::var("ZAKURO_PLAY").ok().and_then(|spec| Player::parse(&spec));
++    // ZAKURO_HASH=file writes a line per frame, the frame, the hash of all writable memory and of each ZAKURO_HASH_REGIONS range,
++    // from frame ZAKURO_HASH_FROM on
++    // ZAKURO_HASH_REGIONS=`name=addr:len;...`, addr a number or a chain `a>b>c` standing for read32(read32(a)+b)+c
++    // ZAKURO_WATCH=`name=addr;...` (same chains) adds the 32 bit words there to each line
++    let hash_from: u64 = std::env::var("ZAKURO_HASH_FROM").ok().and_then(|f| f.parse().ok()).unwrap_or(0);
++    let regions: Vec<(String, Chain, u32)> = std::env::var("ZAKURO_HASH_REGIONS")
++        .map(|spec| {
++            spec.split(';')
++                .filter_map(|region| {
++                    let (name, range) = region.split_once('=')?;
++                    let (addr, len) = range.split_once(':')?;
++                    Some((name.trim().to_owned(), Chain::parse(addr)?, number(len)?))
++                })
++                .collect()
++        })
++        .unwrap_or_default();
++    let watches: Vec<(String, Chain)> = std::env::var("ZAKURO_WATCH")
++        .map(|spec| {
++            spec.split(';')
++                .filter_map(|watch| watch.split_once('='))
++                .filter_map(|(name, addr)| Some((name.trim().to_owned(), Chain::parse(addr)?)))
++                .collect()
++        })
++        .unwrap_or_default();
++    // ZAKURO_POKE=`frame:addr:value[:bytes];...` writes a value (4 bytes unless said) into memory b4 that frame runs, addr a chain too
++    let pokes: Vec<(u64, Chain, u32, u32)> = std::env::var("ZAKURO_POKE")
++        .map(|spec| {
++            spec.split(';')
++                .filter_map(|poke| {
++                    let mut parts = poke.split(':');
++                    let frame = parts.next()?.trim().parse().ok()?;
++                    let addr = Chain::parse(parts.next()?)?;
++                    let value = number(parts.next()?)?;
++                    Some((frame, addr, value, parts.next().and_then(number).unwrap_or(4)))
++                })
++                .collect()
++        })
++        .unwrap_or_default();
++    let mut hashes = std::env::var_os("ZAKURO_HASH").map(|file| {
++        use std::io::Write;
++        let mut out = std::io::BufWriter::new(std::fs::File::create(&file).unwrap_or_else(|error| {
++            eprintln!("could not write {}: {error}", file.to_string_lossy());
++            std::process::exit(1);
++        }));
++        let names: Vec<&str> = regions.iter().map(|(name, ..)| name.as_str()).chain(watches.iter().map(|(name, _)| name.as_str())).collect();
++        let _ = writeln!(out, "frame all {}", names.join(" "));
++        out
++    });
++
+     // reads both screens after every frame like a window showing them does, to time a run like one
+     // ZAKURO_PRESENT=1, or ZAKURO_PRESENT=direct for a presenter sharing the renderer's device
+     let present = std::env::var("ZAKURO_PRESENT").is_ok();
+@@ -268,6 +327,8 @@ fn main() {
+         let mashing = mash_buttons && (script.is_empty() || mash_until.is_some_and(|until| frame < until));
+         if let Some(replay) = &mut replay {
+             system.set_input(replay.input(frame));
++        } else if let Some(input) = player.as_mut().and_then(|player| player.input(frame)) {
++            system.set_input(input);
+         } else if !script.is_empty() && !mashing {
+             let held = || script.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
+             let buttons = held().fold(PadState::empty(), |held, (_, buttons, _)| held | *buttons);
+@@ -308,6 +369,15 @@ fn main() {
+                 ..InputState::default()
+             });
+         }
++        if let Some(recorder) = &mut recorder {
++            recorder.record(system.input());
++        }
++        for (_, addr, value, bytes) in pokes.iter().filter(|(at, ..)| *at == frame) {
++            match addr.resolve(&mut system) {
++                Some(at) => system.memory.write_bytes(at, &value.to_le_bytes()[..(*bytes as usize).min(4)]),
++                None => println!("frame {frame}: nowhere to poke {}", addr.name()),
++            }
++        }
+         mic_frame.store(frame, std::sync::atomic::Ordering::Relaxed);
+         let frame_start = std::time::Instant::now();
+         let faults = system.memory.fault_summary().len();
+@@ -335,6 +405,20 @@ fn main() {
+         if wav.is_some() {
+             audio.extend(sound);
+         }
++        if let Some(out) = hashes.as_mut().filter(|_| executed >= hash_from) {
++            use std::io::Write;
++            let (all, _) = system.hash_mapped();
++            let mut line = format!("{executed} {all:016x}");
++            for (_, chain, len) in &regions {
++                let hash = chain.resolve(&mut system).map_or(0, |addr| system.hash_range(addr, *len));
++                line += &format!(" {hash:016x}");
++            }
++            for (_, chain) in &watches {
++                let word = chain.resolve(&mut system).map_or(0, |addr| system.memory.peek32(addr));
++                line += &format!(" {word:08x}");
++            }
++            let _ = writeln!(out, "{line}");
++        }
+         if dump_at.contains(&executed) {
+             if let Some(right) = system.read_right_eye_scaled() {
+                 save_picture(&right, &temp(&format!("zakuro-top-right-{executed}.ppm")));
+@@ -360,13 +444,14 @@ fn main() {
+                     spec.split(';')
+                         .filter_map(|range| {
+                             let (addr, len) = range.split_once(',')?;
+-                            Some((u32::from_str_radix(addr.trim_start_matches("0x"), 16).ok()?, len.parse::<usize>().ok()?))
++                            Some((Chain::parse(addr)?, number(len)? as usize))
+                         })
+                         .collect::<Vec<_>>()
+                 }) {
++                    let Some(at) = addr.resolve(&mut system) else { continue };
+                     let mut bytes = vec![0u8; len];
+-                    system.memory.read_bytes(addr, &mut bytes);
+-                    let _ = std::fs::write(temp(&format!("zakuro-dump-0x{addr:08X}-{executed}.bin")), &bytes);
++                    system.memory.read_bytes(at, &mut bytes);
++                    let _ = std::fs::write(temp(&format!("zakuro-dump-{}-{executed}.bin", addr.name())), &bytes);
+                 }
+             }
+         }
+@@ -450,16 +535,27 @@ fn main() {
+             let (Some(addr), Some(len)) = (parts.next(), parts.next()) else {
+                 continue;
+             };
+-            let addr = u32::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap();
+-            let len: usize = len.parse().unwrap();
++            let Some(chain) = Chain::parse(addr) else { continue };
++            let Some(addr) = chain.resolve(&mut system) else { continue };
++            let Some(len) = number(len).map(|len| len as usize) else { continue };
+             let mut bytes = vec![0u8; len];
+             system.memory.read_bytes(addr, &mut bytes);
+-            let path = temp(&format!("zakuro-dump-0x{addr:08X}.bin"));
++            let path = temp(&format!("zakuro-dump-{}.bin", chain.name()));
+             std::fs::write(&path, &bytes).unwrap();
+             println!("dumped 0x{addr:08X}..+0x{len:X} -> {path}");
+         }
+     }
+ 
++    // ZAKURO_MAPS=1 lists the memory map
++    if std::env::var("ZAKURO_MAPS").is_ok() {
++        println!("mappings:");
++        for mapping in system.memory.mappings() {
++            println!(
++                "  0x{:08X} +0x{:08X} -> 0x{:08X} {:?} {:?}",
++                mapping.base, mapping.size, mapping.paddr, mapping.permission, mapping.state
++            );
++        }
++    }
+     println!("handles:       {}", system.kernel.handles.len());
+     if std::env::var("ZAKURO_HANDLES").is_ok() {
+         let mut handles: Vec<_> = system.kernel.handles.iter().collect();
+@@ -746,3 +842,134 @@ impl zakuro_core::microphone::Microphone for Between {
+         }
+     }
+ }
++
++/// a number, decimal or 0x hex
++fn number(text: &str) -> Option<u32> {
++    let text = text.trim();
++    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
++        Some(hex) => u32::from_str_radix(hex, 16).ok(),
++        None => text.parse().ok(),
++    }
++}
++
++/// an address worked out in the running game, `a>b>c` is read32(read32(a)+b)+c, a number alone is itself
++struct Chain(Vec<u32>);
++
++impl Chain {
++    fn parse(text: &str) -> Option<Chain> {
++        text.split('>').map(number).collect::<Option<Vec<u32>>>().filter(|steps| !steps.is_empty()).map(Chain)
++    }
++
++    /// none while a pointer on the way is null
++    fn resolve(&self, system: &mut zakuro_core::System) -> Option<u32> {
++        let mut addr = self.0[0];
++        for offset in &self.0[1..] {
++            let pointer = system.memory.peek32(addr);
++            if pointer == 0 {
++                return None;
++            }
++            addr = pointer.wrapping_add(*offset);
++        }
++        Some(addr)
++    }
++
++    /// for a file name
++    fn name(&self) -> String {
++        self.0.iter().map(|step| format!("0x{step:08X}")).collect::<Vec<_>>().join("-")
++    }
++}
++
++/// a made up player for a fight, directions held for a while, buttons tapped and now and then a touch on one of the five
++/// zones of the bottom screen, all from a seed
++struct Player {
++    state: u64,
++    from: u64,
++    until: u64,
++    direction: PadState,
++    direction_left: u32,
++    buttons: [(PadState, u32, u32); 6],
++    touch: Option<(u16, u16)>,
++    touch_left: u32,
++}
++
++impl Player {
++    fn parse(spec: &str) -> Option<Player> {
++        let mut parts = spec.split(':');
++        let seed: u64 = parts.next()?.trim().parse().ok()?;
++        let from = parts.next()?.trim().parse().ok()?;
++        let until = parts.next().and_then(|until| until.trim().parse().ok()).unwrap_or(u64::MAX);
++        Some(Player {
++            state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
++            from,
++            until,
++            direction: PadState::empty(),
++            direction_left: 0,
++            // each button w/ the chance in 1000 of a press starting on a frame it's up
++            buttons: [
++                (PadState::Y, 0, 70),
++                (PadState::X, 0, 60),
++                (PadState::A, 0, 50),
++                (PadState::B, 0, 40),
++                (PadState::L, 0, 12),
++                (PadState::R, 0, 12),
++            ],
++            touch: None,
++            touch_left: 0,
++        })
++    }
++
++    fn next(&mut self, below: u32) -> u32 {
++        // xorshift64*
++        self.state ^= self.state >> 12;
++        self.state ^= self.state << 25;
++        self.state ^= self.state >> 27;
++        ((self.state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as u32) % below
++    }
++
++    /// the frame's input, none outside the frames it plays
++    fn input(&mut self, frame: u64) -> Option<InputState> {
++        if frame < self.from || frame >= self.until {
++            return None;
++        }
++        if self.direction_left == 0 {
++            const DIRECTIONS: [PadState; 12] = [
++                PadState::empty(),
++                PadState::empty(),
++                PadState::RIGHT,
++                PadState::RIGHT,
++                PadState::RIGHT,
++                PadState::LEFT,
++                PadState::LEFT,
++                PadState::DOWN,
++                PadState::UP,
++                PadState::UP.union(PadState::RIGHT),
++                PadState::DOWN.union(PadState::RIGHT),
++                PadState::DOWN.union(PadState::LEFT),
++            ];
++            self.direction = DIRECTIONS[self.next(12) as usize];
++            self.direction_left = 2 + self.next(28);
++        }
++        self.direction_left -= 1;
++        let mut buttons = self.direction;
++        for index in 0..self.buttons.len() {
++            let (button, left, chance) = self.buttons[index];
++            if left > 0 {
++                buttons |= button;
++                self.buttons[index].1 = left - 1;
++            } else if self.next(1000) < chance {
++                self.buttons[index].1 = 1 + self.next(8);
++            }
++        }
++        if self.touch_left > 0 {
++            self.touch_left -= 1;
++        } else {
++            self.touch = None;
++            if self.next(150) == 0 {
++                const ZONES: [(u16, u16); 5] = [(58, 110), (162, 70), (162, 150), (266, 70), (266, 150)];
++                self.touch = Some(ZONES[self.next(5) as usize]);
++                self.touch_left = 3;
++            }
++        }
++        Some(InputState { buttons, touch: self.touch, ..InputState::default() })
++    }
++}
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 5f4504b..e612f08 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -14,6 +14,7 @@ pub mod memory;
+ pub mod microphone;
+ pub mod mods;
+ pub mod replay;
++pub mod rollback;
+ pub mod room;
+ pub mod recompiled;
+ pub mod services;
+diff --git a/crates/zakuro-core/src/rollback.rs b/crates/zakuro-core/src/rollback.rs
+new file mode 100644
+index 0000000..a78ca20
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback.rs
+@@ -0,0 +1,93 @@
++//! what rollback netplay needs of the console: a fast hash of state, checkpoints kept in memory and frames run again w/o showing anything
++//! (OPFG Rollback's addition, not upstream's)
++
++/// a fast 64 bit hash of bytes, the same on every machine (little endian words, no host specifics)
++/// four lanes of multiply and fold, not for anything adversarial
++pub fn hash64(bytes: &[u8]) -> u64 {
++    const K: [u64; 4] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9, 0x27D4_EB2F_1656_67C5];
++    #[inline(always)]
++    fn fold(a: u64, b: u64) -> u64 {
++        let wide = (a as u128).wrapping_mul(b as u128);
++        (wide as u64) ^ ((wide >> 64) as u64)
++    }
++    let mut lanes = [K[0] ^ bytes.len() as u64, K[1], K[2], K[3]];
++    let mut chunks = bytes.chunks_exact(32);
++    for chunk in &mut chunks {
++        for lane in 0..4 {
++            let word = u64::from_le_bytes(chunk[lane * 8..lane * 8 + 8].try_into().unwrap());
++            lanes[lane] = fold(lanes[lane] ^ word, K[lane]);
++        }
++    }
++    let mut tail = [0u8; 32];
++    let rest = chunks.remainder();
++    tail[..rest.len()].copy_from_slice(rest);
++    for lane in 0..4 {
++        let word = u64::from_le_bytes(tail[lane * 8..lane * 8 + 8].try_into().unwrap());
++        lanes[lane] = fold(lanes[lane] ^ word, K[(lane + 1) % 4]);
++    }
++    fold(fold(lanes[0], lanes[1] | 1) ^ lanes[2], lanes[3] | 1)
++}
++
++/// hashes of several things one after another as one
++pub fn combine(hash: u64, next: u64) -> u64 {
++    (hash.rotate_left(27) ^ next).wrapping_mul(0x9E37_79B9_7F4A_7C15)
++}
++
++impl crate::System {
++    /// the console clock the run started at, millis since 1900, what a recording of its inputs needs to play back
++    pub fn boot_clock(&self) -> u64 {
++        self.boot_clock
++    }
++
++    /// what the buttons, circle pad and touch screen are set to, see set_input
++    pub fn input(&self) -> crate::services::hid::InputState {
++        self.services.hid.input
++    }
++
++    /// the hash of guest memory at a virtual range, unmapped bytes read as the bus gives them
++    pub fn hash_range(&mut self, addr: u32, len: u32) -> u64 {
++        let mut bytes = vec![0u8; len as usize];
++        self.memory.read_bytes(addr, &mut bytes);
++        hash64(&bytes)
++    }
++
++    /// the hash of every writable mapping of the process, in address order, and how many bytes that was
++    /// what the GPU alone writes (VRAM) is left out
++    pub fn hash_mapped(&mut self) -> (u64, u64) {
++        use zakuro_common::memory_map::{VRAM_SIZE, VRAM_VADDR};
++        let mappings: Vec<_> = self
++            .memory
++            .mappings()
++            .filter(|mapping| mapping.permission.contains(crate::memory::Permission::WRITE))
++            .filter(|mapping| !(VRAM_VADDR..VRAM_VADDR + VRAM_SIZE).contains(&mapping.base))
++            .map(|mapping| (mapping.base, mapping.paddr, mapping.size))
++            .collect();
++        let (mut hash, mut total) = (0u64, 0u64);
++        for (base, paddr, size) in mappings {
++            let part = match self.memory.phys.host_slice_mut(paddr, size) {
++                Some(bytes) => hash64(bytes),
++                None => self.hash_range(base, size),
++            };
++            hash = combine(combine(hash, base as u64), part);
++            total += size as u64;
++        }
++        (hash, total)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_hash_sees_every_byte() {
++        let mut bytes = vec![0u8; 4096 + 5];
++        let empty = hash64(&bytes);
++        for at in [0, 7, 31, 32, 4095, 4096, 4100] {
++            bytes[at] ^= 1;
++            assert_ne!(hash64(&bytes), empty, "byte {at}");
++            bytes[at] ^= 1;
++        }
++        assert_ne!(hash64(&bytes[..4096]), hash64(&bytes[..4097]));
++    }
++}
+-- 
+2.55.0.windows.2
+

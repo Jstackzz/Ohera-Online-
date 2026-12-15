@@ -1,0 +1,201 @@
+From 17ecde50596f38a5f58b0f88487e344734673c3d Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 17:56:01 -0500
+Subject: [PATCH 56/81] OPFG: the gallery's characters and the item shop as
+ rows of ours beside the picture
+
+One Piece's Extras scene on its page of the gallery's characters, and its item
+shop, are listed scenes now: the game's bottom panel is no longer drawn over
+the top screen there, which shows what the row under the cursor is about (the
+character's picture and text; the item's picture, description, count and
+price). Our rows are read from the game's objects (docs\engine\MENUS.md
+section 5 in the OPFG repository: seen to hold on a real game), the names from
+the game's own table, the shop's head says the player's points. The game's
+message box is drawn for a listed scene of One Piece too.
+
+Dragon Ball's online menu is headed ONLINE (Grand Online is One Piece's row).
+---
+ crates/zakuro/src/lib.rs    |  11 +++-
+ crates/zakuro/src/scene.rs  |   4 ++
+ crates/zakuro/src/select.rs | 107 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 120 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 053c9ca..897f6cb 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1223,7 +1223,7 @@ impl App {
+             Some(game) => {
+                 let moved = self.scene.bottom_on_top(&mut game.system, over);
+                 let asked = match () {
+-                    _ if (over || paused) && self.scene.known() => select::asked(&mut |addr| game.system.memory.peek32(addr)),
++                    _ if (over || paused || (showing == scene::Showing::Listed && self.layout == Screens::Follow)) && self.scene.known() => select::asked(&mut |addr| game.system.memory.peek32(addr)),
+                     _ if (over || paused || showing == scene::Showing::Listed) && self.layout == Screens::Follow && self.scene.dragon_ball() => select::asked_dragon_ball(&mut |addr| game.system.memory.peek32(addr)).or_else(|| self.scene.note().filter(|_| over).map(select::noted)),
+                     _ => None,
+                 };
+@@ -2393,7 +2393,14 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             let shown = ((frames - online::COMES_AFTER) as f32 / online::COMES_IN as f32).min(1.0);
+             let (ui, client) = (self.link.as_ref().and_then(|link| link.ui()), self.online_client());
+-            top.filter(|_| self.orientation == Orientation::North).map(|top| (self.online_menu.view(ui, client), top, shown))
++            top.filter(|_| self.orientation == Orientation::North).map(|top| {
++                let mut view = self.online_menu.view(ui, client);
++                // (Grand Online is One Piece's own name for its row)
++                if self.scene.dragon_ball() {
++                    view.title = "ONLINE".to_owned();
++                }
++                (view, top, shown)
++            })
+         });
+         // OPFG: the search's line and the box of a match found, over the character select of a search
+         let online_select = self.link.as_ref().filter(|link| (link.online_select() || link.connecting().is_some()) && self.game.is_some()).zip(self.window.as_ref()).and_then(|(link, window)| {
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index aef9e6a..f2508ad 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -329,6 +329,10 @@ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing
+         CHARACTER_SELECT => Showing::Select,
+         STAGE_SELECT => Showing::Stage,
+         RESULT => Showing::Result,
++        // the gallery's list of characters and the item shop: rows of ours beside the top screen, which shows what
++        // the row is about
++        crate::select::OP_EXTRAS if crate::select::gallery_characters(read) => Showing::Listed,
++        crate::select::OP_SHOP => Showing::Listed,
+         _ => Showing::Menu,
+     }
+ }
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index adac5cd..71a4cf5 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -295,6 +295,38 @@ fn code(read: &mut impl FnMut(u32) -> u32, addr: u32) -> String {
+     (0..8).map(|at| byte(read, addr + at) as u8).take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').map(char::from).collect()
+ }
+ 
++/// One Piece's Extras scene and its item shop. their lists are on the bottom screen and the top screen shows what
++/// the row under the cursor is about (a character's picture and text, an item's description), so those two are
++/// rows of ours beside the top screen, not the game's panel over it (docs\engine\MENUS.md section 5 in the OPFG
++/// repository has the objects)
++pub const OP_EXTRAS: u32 = 0x0050_1C00;
++pub const OP_SHOP: u32 = 0x0050_2A6C;
++/// the Extras object, the byte that says which of its pages is up, and the gallery's character list: its records
++/// (cost, a byte, the member's id; cost 0 is an empty row), how many, the first one shown and the cursor's row of
++/// the five on the screen
++const OP_EXTRAS_OBJECT: u32 = 0x0052_70A8;
++const OP_EXTRAS_PAGE: u32 = 0x243;
++const OP_GALLERY_CHARACTERS: u32 = 0xB;
++const OP_GALLERY_LIST: u32 = 0x2BC;
++const OP_GALLERY_COUNT: u32 = 0x250;
++const OP_GALLERY_SCROLL: u32 = 0x254;
++const OP_GALLERY_CURSOR: u32 = 0x258;
++/// the shop's object: its records (the item's id, how many the player owns), how many, the button the cursor is
++/// on (the five rows shown are buttons 0x17 to 0x1B), the first row shown and the player's points
++const OP_SHOP_OBJECT: u32 = 0x0052_69E4;
++const OP_SHOP_LIST: u32 = 0x244;
++const OP_SHOP_COUNT: u32 = 0x24C;
++const OP_SHOP_CURSOR: u32 = 0x242;
++const OP_SHOP_FIRST_ROW: u32 = 0x17;
++const OP_SHOP_SCROLL: u32 = 0x250;
++const OP_SHOP_POINTS: u32 = 0x264;
++
++/// the Extras scene shows the gallery's list of characters
++pub fn gallery_characters(read: &mut impl FnMut(u32) -> u32) -> bool {
++    let extras = read(OP_EXTRAS_OBJECT);
++    extras != 0 && byte(read, extras + OP_EXTRAS_PAGE) == OP_GALLERY_CHARACTERS
++}
++
+ impl Rows {
+     /// the list of the scene of that class; `stages`: how many stages the game's table names
+     pub fn read(class: u32, stages: usize, read: &mut impl FnMut(u32) -> u32) -> Option<Rows> {
+@@ -341,6 +373,40 @@ impl Rows {
+                 let rows = (first..count.min(first + DB_SHOWN)).map(|at| Line { ours: "", label: format!("Stage_Name{:02}", at + 1), mark: String::new(), dim: false }).collect();
+                 Some(Rows { head: "STAGE".to_owned(), rows, count, first, cursor, keys: "A CHOOSE    B BACK", tab: None })
+             }
++            OP_EXTRAS if gallery_characters(read) => {
++                let extras = read(OP_EXTRAS_OBJECT);
++                let list = Some(read(extras + OP_GALLERY_LIST)).filter(|&list| list != 0)?;
++                let count = Some(read(extras + OP_GALLERY_COUNT) as usize).filter(|count| (1..=200).contains(count))?;
++                let cursor = (read(extras + OP_GALLERY_SCROLL) as i32 + byte(read, extras + OP_GALLERY_CURSOR) as u8 as i8 as i32).clamp(0, count as i32 - 1) as usize;
++                let first = cursor.saturating_sub(DB_SHOWN / 2).min(count.saturating_sub(DB_SHOWN));
++                let rows = (first..count.min(first + DB_SHOWN))
++                    .map(|at| {
++                        let record = read(list + at as u32 * 4);
++                        let (cost, id) = (record & 0xFF, record >> 16);
++                        let label = crate::faces::name(id).filter(|_| cost != 0).map_or(String::new(), |name| format!("Chara_Name{}", name.to_ascii_uppercase()));
++                        Line { ours: if label.is_empty() { "-" } else { "" }, label, mark: if cost == 0 { String::new() } else { format!("GP {cost}") }, dim: cost == 0 }
++                    })
++                    .collect();
++                Some(Rows { head: "GALLERY".to_owned(), rows, count, first, cursor, keys: "A VIEW    B BACK", tab: None })
++            }
++            OP_SHOP => {
++                let shop = Some(read(OP_SHOP_OBJECT)).filter(|&shop| shop != 0)?;
++                let list = Some(read(shop + OP_SHOP_LIST)).filter(|&list| list != 0)?;
++                let count = Some(read(shop + OP_SHOP_COUNT) as usize).filter(|count| (1..=400).contains(count))?;
++                let row = byte(read, shop + OP_SHOP_CURSOR).saturating_sub(OP_SHOP_FIRST_ROW).min(4);
++                let cursor = (read(shop + OP_SHOP_SCROLL) as u16 as i16 as i32 + row as i32).clamp(0, count as i32 - 1) as usize;
++                let first = cursor.saturating_sub(DB_SHOWN / 2).min(count.saturating_sub(DB_SHOWN));
++                let rows = (first..count.min(first + DB_SHOWN))
++                    .map(|at| {
++                        let record = read(list + at as u32 * 4);
++                        let (id, owned) = (record & 0xFFFF, record >> 16 & 0xFF);
++                        // the game makes the label of an item's name from its id that way
++                        let label = if id & 0x1000 == 0 { format!("EV_ITEM_{:03}", id + 1) } else { format!("BT_ITEM_{:03}", (id & 0xFFF) + 1) };
++                        Line { ours: "", label, mark: if owned == 0 { String::new() } else { format!("x {owned}") }, dim: false }
++                    })
++                    .collect();
++                Some(Rows { head: format!("ITEM SHOP    {} P", read(shop + OP_SHOP_POINTS)), rows, count, first, cursor, keys: "A BUY    B BACK", tab: None })
++            }
+             _ => None,
+         }
+     }
+@@ -1006,6 +1072,47 @@ mod tests {
+         assert_eq!(Pause::read(&mut memory.read()).unwrap().entries(), &[0, 0, PAUSE_ON]);
+     }
+ 
++    #[test]
++    fn one_piece_s_gallery_and_shop_as_rows() {
++        use std::collections::HashMap;
++        let mut memory: HashMap<u32, u32> = HashMap::new();
++        // the Extras object on the gallery's list of characters: 12 rows, scrolled by 6, the cursor on the third shown
++        let (extras, list) = (0x0810_0000, 0x0820_0000);
++        memory.insert(OP_EXTRAS_OBJECT, extras);
++        memory.insert(extras + (OP_EXTRAS_PAGE & !3), OP_GALLERY_CHARACTERS << 24);
++        assert!(gallery_characters(&mut |addr| memory.get(&addr).copied().unwrap_or(0)));
++        memory.insert(extras + OP_GALLERY_LIST, list);
++        memory.insert(extras + OP_GALLERY_COUNT, 12);
++        memory.insert(extras + OP_GALLERY_SCROLL, 6);
++        memory.insert(extras + OP_GALLERY_CURSOR, 2);
++        for at in 0..12 {
++            // (the first fighters' ids; the last row is an empty one)
++            memory.insert(list + at * 4, if at == 11 { 0 } else { (500 + at) << 16 | (at + 1) });
++        }
++        let rows = Rows::read(OP_EXTRAS, 15, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap();
++        assert_eq!((rows.head.as_str(), rows.count, rows.cursor, rows.first, rows.rows.len()), ("GALLERY", 12, 8, 4, 8));
++        assert_eq!((rows.rows[0].label.as_str(), rows.rows[0].mark.as_str()), (format!("Chara_Name{}", crate::faces::name(504).unwrap().to_ascii_uppercase()).as_str(), "GP 5"));
++        assert_eq!((rows.rows[7].ours, rows.rows[7].dim), ("-", true));
++        // another page of Extras has no rows of ours
++        memory.insert(extras + (OP_EXTRAS_PAGE & !3), 0x12 << 24);
++        assert!(Rows::read(OP_EXTRAS, 15, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).is_none());
++        // the shop: 50 items, the cursor on the second button w/ the list scrolled by 3, 2 of that item owned
++        let (shop, items) = (0x0830_0000, 0x0840_0000);
++        memory.insert(OP_SHOP_OBJECT, shop);
++        memory.insert(shop + OP_SHOP_LIST, items);
++        memory.insert(shop + OP_SHOP_COUNT, 50);
++        memory.insert(shop + (OP_SHOP_CURSOR & !3), (OP_SHOP_FIRST_ROW + 1) << 16);
++        memory.insert(shop + OP_SHOP_SCROLL, 3);
++        memory.insert(shop + OP_SHOP_POINTS, 1200);
++        for at in 0..50 {
++            memory.insert(items + at * 4, if at == 4 { 2 << 16 | at } else { at });
++        }
++        let rows = Rows::read(OP_SHOP, 15, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap();
++        assert_eq!((rows.head.as_str(), rows.count, rows.cursor, rows.first), ("ITEM SHOP    1200 P", 50, 4, 0));
++        assert_eq!((rows.rows[4].label.as_str(), rows.rows[4].mark.as_str(), rows.rows[0].mark.as_str()), ("EV_ITEM_005", "x 2", ""));
++        assert_eq!(List::Rows(rows).to_string(), "ITEM SHOP    1200 P, 50 rows, the cursor on row 4 (EV_ITEM_005)");
++    }
++
+     #[test]
+     fn dragon_ball_s_menus_as_rows() {
+         use std::collections::HashMap;
+-- 
+2.55.0.windows.2
+

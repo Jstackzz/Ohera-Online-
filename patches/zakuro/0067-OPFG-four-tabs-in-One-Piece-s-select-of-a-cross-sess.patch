@@ -1,0 +1,395 @@
+From f172a9a7342c6a605e3683f02439aa7c27fdbb94 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 03:50:08 -0500
+Subject: [PATCH 67/81] OPFG: four tabs in One Piece's select of a cross
+ session, Dragon Ball's assists picked
+
+A cross session's select (OPFG_CROSS) has four tabs in place of one long list: FIGHTERS and ASSISTS as the game has them, then DB FIGHTERS and DB ASSISTS. L and R are the game's own between its two tabs; the app changes whose rows are in the game's list when the game comes back to its fighters' tab (R) or goes to its assists' (L). With nobody picked the game opens no assists' tab, so L and R are kept from it and go between the two games' fighters. A Dragon Ball assist's row is 1000 and its id (an assist to the game's code); the session carries its own id. Dragon Ball's 122 assists are two pages of the list's 102 rows, which the cost's filter goes through. An assist's face is drawn on its plate.
+---
+ crates/zakuro/examples/online_picture.rs |   2 +
+ crates/zakuro/src/faces.rs               |  16 ++-
+ crates/zakuro/src/link.rs                | 119 ++++++++++++++++++++---
+ crates/zakuro/src/select.rs              |  85 +++++++++++++---
+ 4 files changed, 194 insertions(+), 28 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 984c2a3..bce5829 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -92,6 +92,8 @@ fn main() {
+                 .collect();
+             zakuro::select::List::Members(zakuro::select::Members {
+                 guests: [0; 3],
++                guest_assists: [0; 6],
++                cross: None,
+                 assists: kind == "assists",
+                 filter: number("filter") as u32,
+                 count: named("count").map_or(rows.len(), |_| number("count") as usize),
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+index f9875c2..c6eb3fe 100644
+--- a/crates/zakuro/src/faces.rs
++++ b/crates/zakuro/src/faces.rs
+@@ -47,8 +47,21 @@ const FIRST_ASSIST: u32 = 523;
+ /// session carries). its pictures and its name are the fighter's
+ const EX: std::ops::Range<u32> = 200..225;
+ 
++fn plain_listed(id: u32) -> u32 {
++    if LISTED.contains(&id) { id - 1000 } else { id }
++}
++
++/// a Dragon Ball assist as a row of One Piece's select of a cross session: 1000 and its id
++const LISTED: std::ops::Range<u32> = 1025..1155;
++
+ fn plain(id: u32) -> u32 {
+-    if EX.contains(&id) { id - EX.start } else { id }
++    if EX.contains(&id) {
++        id - EX.start
++    } else if LISTED.contains(&id) {
++        id - 1000
++    } else {
++        id
++    }
+ }
+ 
+ /// the game's name of a fighter or an assist
+@@ -76,6 +89,7 @@ fn key(id: u32, side: usize) -> (u32, usize) {
+ 
+ /// an assist, of either game: its picture is a card, the same on both sides
+ pub fn assist(id: u32) -> bool {
++    let id = plain_listed(id);
+     !(id < FIRST_GUEST_ASSIST || EX.contains(&id) || (FIRST_FIGHTER..FIRST_ASSIST).contains(&id))
+ }
+ 
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 3e019a2..831fd3a 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -439,6 +439,17 @@ pub struct GameLink {
+     /// the cards' buttons of that script, and what it holds of them in this frame
+     key_cards: Vec<(u64, u8)>,
+     carded: u8,
++    /// a cross session's select has four tabs, the game's two for each game's members: whose rows are up (Dragon
++    /// Ball's or not), the game's tab byte of the last frame, and whether the last of L and R pressed was R
++    cross_side: bool,
++    cross_tab: u8,
++    cross_right: bool,
++    /// the game opens its assists' tab only once a fighter is picked (it says so in a box). till then L and R go
++    /// between the two games' fighters and never reach the game: nobody is picked on the fighters' tab; such a
++    /// press is held; and the rows are to change in the next frame
++    cross_free: bool,
++    cross_kept: bool,
++    cross_flip: bool,
+     /// the game has to boot again, the app does it
+     pub reboot: bool,
+     /// the side the local player has in the session begun last
+@@ -571,6 +582,12 @@ impl GameLink {
+             keys: None,
+             key_cards: Vec::new(),
+             carded: 0,
++            cross_side: false,
++            cross_tab: 0,
++            cross_right: true,
++            cross_free: false,
++            cross_kept: false,
++            cross_flip: false,
+             reboot: false,
+             side: 0,
+             quit: false,
+@@ -874,6 +891,19 @@ impl GameLink {
+                 self.keys = None;
+             }
+         }
++        if !input.buttons.intersects(PadState::L | PadState::R) {
++            self.cross_kept = false;
++        } else if self.cross_free && !self.cross_kept {
++            (self.cross_kept, self.cross_flip) = (true, true);
++        }
++        if self.cross_kept {
++            input.buttons.remove(PadState::L | PadState::R);
++        }
++        if input.buttons.contains(PadState::R) {
++            self.cross_right = true;
++        } else if input.buttons.contains(PadState::L) {
++            self.cross_right = false;
++        }
+         if self.picked && matches!(self.at, At::Ready | At::Picking) {
+             if self.staged.is_some() || self.confirm {
+                 *input = InputState::default();
+@@ -1304,7 +1334,9 @@ impl GameLink {
+         let (_, team) = system.session_pick().filter(|(count, _)| *count > self.picks)?;
+         match self.of.committed {
+             Some(at) => Self::committed(system, at),
+-            None => Some(team),
++            // (a Dragon Ball assist picked in One Piece's select of a cross session: the game's commit has it as
++            // the row's id, 1000 and its own, and a session carries its own)
++            None => Some(Team { assists: team.assists.map(|id| if (GUEST_ASSIST..0xFFFF).contains(&id) { id - GUEST_ASSIST } else { id }), ..team }),
+         }
+     }
+ 
+@@ -1317,27 +1349,76 @@ impl GameLink {
+     /// cost on a fighter's plate, the stage select's six stages). the game makes the list anew when the tab or
+     /// the cost's filter changes, w/ its own 23 only: the rows are put back the frame after. the byte is 0 in a
+     /// fight and while states are made, so it is in no state two games compare
+-    fn cross_select(&self, system: &mut System) {
++    fn cross_select(&mut self, system: &mut System) {
+         let Some(flag) = self.of.cross_select.filter(|_| self.cross) else { return };
+         let on = self.select && self.script.is_none() && matches!(self.at, At::Ready | At::Picking);
+-        if (system.memory.peek32(flag) & 0xFF != 0) != on {
+-            system.memory.write_bytes(flag, &[u8::from(on)]);
+-        }
+         let charsel = system.memory.peek32(self.of.charsel);
+         let plates = if on && charsel != 0 { system.memory.peek32(charsel + CHARSEL_PLATES) } else { 0 };
++        if plates == 0 {
++            (self.cross_side, self.cross_tab, self.cross_free, self.cross_flip) = (false, 0, false, false);
++        }
++        // (the byte after the flag: whose rows are up, for the list's drawing and the library)
++        let says = [u8::from(on), u8::from(self.cross_side)];
++        if system.memory.peek32(flag) & 0xFFFF != u32::from(u16::from_le_bytes(says)) && plates == 0 {
++            system.memory.write_bytes(flag, &says);
++        }
+         if plates == 0 {
+             return;
+         }
+         let mut head = [0u8; 8];
+         system.memory.read_bytes(plates, &mut head);
+-        if head[PLATES_TAB] == 1 && head[0] == OWN_FIGHTERS {
+-            let rows: Vec<u8> = (0..GUEST_FIGHTERS).flat_map(|id| [99, 0, (GUEST + id) as u8, 0]).collect();
+-            system.memory.write_bytes(plates + PLATES_LIST + u32::from(OWN_FIGHTERS) * 4, &rows);
+-            for row in 0..u32::from(OWN_FIGHTERS) {
+-                system.memory.write_bytes(plates + PLATES_LIST + row * 4, &[99]);
++        // the four tabs: One Piece's fighters and assists, Dragon Ball's fighters and assists. L and R are the
++        // game's own, which go between its two tabs: w/ R the other game's rows come when the game is back on its
++        // fighters' tab, w/ L when it goes to its assists' tab
++        let tab = head[PLATES_TAB];
++        if self.cross_tab != 0 && tab != self.cross_tab && (tab == 1) == self.cross_right {
++            self.cross_side = !self.cross_side;
++            log::info!(target: "opfg::link", "a cross session's select: {} rows", if self.cross_side { "Dragon Ball's" } else { "One Piece's" });
++        }
++        self.cross_tab = tab;
++        // w/ nobody picked the game opens no assists' tab: L and R were kept from it (`input`), and the other game's
++        // fighters come at once, the cursor on the first of them
++        let mut pick = [0u8; 10];
++        system.memory.read_bytes(charsel + CHARSEL_PICK, &mut pick);
++        let fighter = pick.chunks(2).map(|id| u16::from_le_bytes([id[0], id[1]])).any(|id| id < FIRST_ASSIST);
++        let mut step = [0u8; 1];
++        system.memory.read_bytes(charsel + self.of.step, &mut step);
++        self.cross_free = tab == 1 && !fighter && step[0] == 1;
++        if std::mem::take(&mut self.cross_flip) && tab == 1 {
++            self.cross_side = !self.cross_side;
++            system.memory.write_bytes(plates + PLATES_SCROLL, &[0]);
++            system.memory.write_bytes(charsel + CHARSEL_CURSOR, &[CURSOR_FIRST]);
++            log::info!(target: "opfg::link", "a cross session's select: {} fighters, nobody picked yet", if self.cross_side { "Dragon Ball's" } else { "One Piece's" });
++        }
++        system.memory.write_bytes(flag, &[1, u8::from(self.cross_side)]);
++        // the game makes its list anew w/ its own members when the tab or the cost's filter changes: the rows are
++        // put right the frame after. every fighter of a cross battle costs 99
++        let mut first = [0u8; 4];
++        system.memory.read_bytes(plates + PLATES_LIST, &mut first);
++        match (tab == 1, self.cross_side) {
++            (true, false) if first[0] != 99 => {
++                for row in 0..u32::from(head[0]) {
++                    system.memory.write_bytes(plates + PLATES_LIST + row * 4, &[99]);
++                }
++            }
++            (true, true) if u16::from_le_bytes([first[2], first[3]]) != GUEST => {
++                let rows: Vec<u8> = (0..GUEST_FIGHTERS).flat_map(|id| [99, 0, (GUEST + id) as u8, 0]).collect();
++                system.memory.write_bytes(plates + PLATES_LIST, &rows);
++                system.memory.write_bytes(plates, &[GUEST_FIGHTERS as u8]);
++                log::info!(target: "opfg::link", "a cross session's select: Dragon Ball's {GUEST_FIGHTERS} fighters are listed");
+             }
+-            system.memory.write_bytes(plates, &[OWN_FIGHTERS + GUEST_FIGHTERS as u8]);
+-            log::info!(target: "opfg::link", "a cross session's select: Dragon Ball's {GUEST_FIGHTERS} fighters are listed after One Piece's {OWN_FIGHTERS}");
++            (false, true) if u16::from_le_bytes([first[2], first[3]]) < GUEST_ASSIST => {
++                // the list's room is the 102 rows of One Piece's assists (other things of the select follow it), and
++                // Dragon Ball has 128: two pages, which the cost's filter (Left and Right) goes through
++                let all: Vec<u16> = (25..155u16).filter(|&id| crate::faces::name(u32::from(id)).is_some()).collect();
++                let pages: Vec<&[u16]> = all.chunks(GUEST_PAGE).collect();
++                let ids = pages[usize::from(head[PLATES_FILTER]) % pages.len()];
++                let rows: Vec<u8> = ids.iter().flat_map(|id| { let [low, high] = (GUEST_ASSIST + id).to_le_bytes(); [1, 0, low, high] }).collect();
++                system.memory.write_bytes(plates + PLATES_LIST, &rows);
++                system.memory.write_bytes(plates, &[ids.len() as u8]);
++                log::info!(target: "opfg::link", "a cross session's select: {} of Dragon Ball's {} assists are listed, from {}", ids.len(), all.len(), ids[0]);
++            }
++            _ => {}
+         }
+     }
+ 
+@@ -1839,8 +1920,9 @@ fn team_of(ids: &[u16]) -> Option<Team> {
+     for (slot, id) in team.fighters.iter_mut().zip(ids().filter(|&id| id < FIRST_ASSIST)) {
+         *slot = id;
+     }
++    // (a Dragon Ball assist picked in One Piece's select is 1000 and its id there; a session carries the id)
+     for (slot, id) in team.assists.iter_mut().zip(ids().filter(|&id| id >= FIRST_ASSIST)) {
+-        *slot = id;
++        *slot = if id >= GUEST_ASSIST { id - GUEST_ASSIST } else { id };
+     }
+     (team.fighters[0] != 0xFFFF).then_some(team)
+ }
+@@ -1874,8 +1956,17 @@ fn dragon_ball_team(slots: &[i16]) -> Option<Team> {
+ const CHARSEL_PLATES: u32 = 0x240;
+ const PLATES_TAB: usize = 7;
+ const PLATES_LIST: u32 = 0x20;
+-const OWN_FIGHTERS: u8 = 23;
+ const GUEST_FIGHTERS: u16 = 25;
++/// the list's first row on the screen, and the select's cursor: the row of those on the screen and 0x11
++const PLATES_SCROLL: u32 = 2;
++const CHARSEL_CURSOR: u32 = 0x249;
++const CURSOR_FIRST: u8 = 0x11;
++/// a Dragon Ball assist (0x19 to 0x9A) as a row of One Piece's select: 1000 and its id, an assist to the game's
++/// code, which takes every id from 523 for one
++const GUEST_ASSIST: u16 = 1000;
++/// how many of them a page of the list has, and the list's filter by cost (0 all, 1 to 7), which picks the page
++const GUEST_PAGE: usize = 102;
++const PLATES_FILTER: usize = 5;
+ 
+ /// a Dragon Ball fighter in One Piece's program: 200 and its id
+ const GUEST: u16 = 200;
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index d8278a6..bb7328c 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -31,6 +31,12 @@ const CURSOR: u32 = 0x249;
+ const CURSOR_FIRST: u32 = 0x11;
+ /// the pick, five s16 ids, 0xFFFF none (seen)
+ const PICK: u32 = 0x250;
++/// an assist's plate is the half of a column: how far the second is below the first, and the face drawn on one
++const ASSIST_PLATE: f32 = 79.5;
++const ASSIST_FACE: f32 = 58.0;
++/// the app's own bytes in One Piece's memory (the unused end of the BSS's last page): 1 while a cross session's
++/// select is up, and after it 1 while Dragon Ball's rows are
++const CROSS_SELECT: u32 = 0x0070_AFF0;
+ /// in the lists' data: the nine plates' ids, halves of words, 0 an empty one (docs\engine\TEAMS.md section 1 in the
+ /// OPFG repository). and a Dragon Ball fighter's id on One Piece's select of a cross session
+ const PLATE_IDS: u32 = 0x0C;
+@@ -138,6 +144,12 @@ pub struct Members {
+     /// the three columns' fighters where they are Dragon Ball's (200 and the id, a cross session's; else 0): the
+     /// game leaves such a plate empty, and this program draws the fighter's card on it
+     pub guests: [u32; 3],
++    /// and the six assists' plates (two a column: of the second, the third, the first) that hold a Dragon Ball
++    /// assist: the row's id, 1000 and its own
++    pub guest_assists: [u32; 6],
++    /// a cross session's select, which has four tabs: Some(true) while Dragon Ball's rows are up, Some(false) w/
++    /// One Piece's. None: the game's two tabs
++    pub cross: Option<bool>,
+ }
+ 
+ /// a message box of the game's
+@@ -607,11 +619,19 @@ impl Members {
+             let at = plates + PLATE_IDS + column * 2;
+             Some(read(at & !3) >> ((at & 3) * 8) & 0xFFFF).filter(|id| GUESTS.contains(id)).unwrap_or(0)
+         });
++        let guest_assists = [3u32, 4, 5, 6, 7, 8].map(|plate| {
++            let at = plates + PLATE_IDS + plate * 2;
++            Some(read(at & !3) >> ((at & 3) * 8) & 0xFFFF).filter(|id| (1025..1155).contains(id)).unwrap_or(0)
++        });
++        // (the app's two bytes in the game's memory, link.rs: a cross session's select is up, and whose rows)
++        let cross = Some(read(CROSS_SELECT)).filter(|said| said & 0xFF == 1).map(|said| said >> 8 & 0xFF == 1);
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let cursor = byte(charsel + CURSOR).checked_sub(CURSOR_FIRST).map(|row| row as usize).filter(|&row| row < rows.len());
+         Some(Members {
+             message,
+             guests,
++            guest_assists,
++            cross,
+             assists: byte(plates + TAB) == TAB_ASSISTS,
+             filter: byte(plates + FILTER).min(7),
+             count,
+@@ -665,9 +685,11 @@ impl std::fmt::Display for List {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         match self {
+             List::Members(members) => {
+-                write!(f, "{}", if members.assists { "assists" } else { "fighters" })?;
+-                if members.assists && members.filter > 0 {
+-                    write!(f, " of GP {}", members.filter)?;
++                write!(f, "{}{}", if members.cross == Some(true) { "Dragon Ball's " } else { "" }, if members.assists { "assists" } else { "fighters" })?;
++                match (members.assists, members.cross == Some(true)) {
++                    (true, false) if members.filter > 0 => write!(f, " of GP {}", members.filter)?,
++                    (true, true) => write!(f, ", page {}", members.filter % 2 + 1)?,
++                    _ => {}
+                 }
+                 write!(f, ", {} rows from {}", members.count, members.first)?;
+                 match members.cursor.and_then(|row| members.rows.get(row)) {
+@@ -769,13 +791,30 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         List::Members(members) => {
+             // the two tabs, L and R beside them as the game's own tabs have them
+             let half = (right - left - 6.0) / 2.0;
+-            for (index, (name, key)) in [("FIGHTERS", "L"), ("ASSISTS", "R")].into_iter().enumerate() {
+-                let x = left + index as f32 * (half + 6.0);
+-                let on = (index == 1) == members.assists;
+-                canvas.framed(x, head, half, 22.0, if on { GOLD } else { RED }, 1.0);
+-                canvas.text(x + half / 2.0, head + 11.5, Align2::CENTER_CENTER, name, 11.0, if on { INK } else { GREY });
+-                let at = if index == 0 { x + 9.0 } else { x + half - 9.0 };
+-                canvas.text(at, head + 11.5, Align2::CENTER_CENTER, key, 8.0, if on { GOLD_DARK } else { GREY });
++            match members.cross {
++                None => {
++                    for (index, (name, key)) in [("FIGHTERS", "L"), ("ASSISTS", "R")].into_iter().enumerate() {
++                        let x = left + index as f32 * (half + 6.0);
++                        let on = (index == 1) == members.assists;
++                        canvas.framed(x, head, half, 22.0, if on { GOLD } else { RED }, 1.0);
++                        canvas.text(x + half / 2.0, head + 11.5, Align2::CENTER_CENTER, name, 11.0, if on { INK } else { GREY });
++                        let at = if index == 0 { x + 9.0 } else { x + half - 9.0 };
++                        canvas.text(at, head + 11.5, Align2::CENTER_CENTER, key, 8.0, if on { GOLD_DARK } else { GREY });
++                    }
++                }
++                // a cross session: four tabs in two lines, each game's fighters and assists; L and R go through them
++                Some(guests) => {
++                    let names = [("FIGHTERS", false, false), ("ASSISTS", true, false), ("DB FIGHTERS", false, true), ("DB ASSISTS", true, true)];
++                    let (inner, wide) = (left + 11.0, (right - left - 22.0 - 4.0) / 2.0);
++                    for (index, (name, assists, theirs)) in names.into_iter().enumerate() {
++                        let (x, y) = (inner + (index % 2) as f32 * (wide + 4.0), head - 3.0 + (index / 2) as f32 * 13.5);
++                        let on = assists == members.assists && theirs == guests;
++                        canvas.framed(x, y, wide, 11.5, if on { GOLD } else { RED }, 1.0);
++                        canvas.text(x + wide / 2.0, y + 6.0, Align2::CENTER_CENTER, name, 8.5, if on { INK } else { GREY });
++                    }
++                    canvas.text(left + 4.0, head + 9.5, Align2::CENTER_CENTER, "L", 9.0, GOLD);
++                    canvas.text(right - 4.0, head + 9.5, Align2::CENTER_CENTER, "R", 9.0, GOLD);
++                }
+             }
+             for (place, row) in members.rows.iter().enumerate() {
+                 let y = ROWS_TOP + place as f32 * ROW;
+@@ -793,7 +832,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 let name = names.and_then(|names| names.member(row.id)).or(crate::faces::name(row.id)).unwrap_or("?");
+                 let ink = if on { INK } else { WHITE };
+                 fitted(&canvas, left + ROW - 2.0, y + 17.0, Align2::LEFT_CENTER, name, 12.0, ink, right - left - ROW - 12.0);
+-                if row.cost != NO_PRICE {
++                if row.cost != NO_PRICE && row.id < 1000 {
+                     canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
+                 }
+             }
+@@ -805,11 +844,31 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                     painter.image(texture, canvas.rect(first + column as f32 * step, y, width, height), part, Color32::WHITE);
+                 }
+             }
++            // a Dragon Ball assist's plate, the half of a column, where the game has no picture either: its face
++            for (place, &id) in members.guest_assists.iter().enumerate() {
++                let (first, step, top, width, _) = PLATE;
++                let (column, half) = ([1.0, 2.0, 0.0][place / 2], (place % 2) as f32);
++                if let Some(texture) = Some(id).filter(|&id| id != 0).and_then(|id| face(id, 0)) {
++                    let at = canvas.rect(first + column * step + width - ASSIST_FACE - 3.0, top - 2.0 + half * ASSIST_PLATE + 4.0, ASSIST_FACE, ASSIST_FACE);
++                    painter.image(texture, at, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
++                }
++            }
+             if members.rows.is_empty() {
+                 canvas.text(LEFT + WIDTH / 2.0, ROWS_TOP + ROW * 2.5, Align2::CENTER_CENTER, "NOTHING HERE", 11.0, GREY);
+             }
+-            // the assists' filter, Left and Right
+-            if members.assists {
++            // Dragon Ball's assists are more than the game's list has room for: two pages, Left and Right
++            if members.assists && members.cross == Some(true) {
++                let y = ROWS_TOP + SHOWN as f32 * ROW + 2.0;
++                let all = (25..155).filter(|&id| crate::faces::name(id).is_some()).count();
++                for (index, name) in ["1 - 102".to_owned(), format!("103 - {all}")].iter().enumerate() {
++                    let (x, wide) = (left + 34.0 + index as f32 * 62.0, 58.0);
++                    let on = index as u32 == members.filter % 2;
++                    canvas.fill(x, y, wide, 14.0, 1.5, if on { GOLD } else { RED }, 1.0);
++                    canvas.text(x + wide / 2.0, y + 7.5, Align2::CENTER_CENTER, name, 8.5, if on { INK } else { GREY });
++                }
++                canvas.text(left + 15.0, y + 7.5, Align2::CENTER_CENTER, "PAGE", 8.5, GOLD);
++            } else if members.assists {
++                // the assists' filter, Left and Right
+                 let y = ROWS_TOP + SHOWN as f32 * ROW + 2.0;
+                 for (index, name) in ["ALL", "1", "2", "3", "4", "5", "6", "7"].into_iter().enumerate() {
+                     let (x, wide) = if index == 0 { (left + 20.0, 28.0) } else { (left + 30.0 + index as f32 * 21.0, 19.0) };
+-- 
+2.55.0.windows.2
+

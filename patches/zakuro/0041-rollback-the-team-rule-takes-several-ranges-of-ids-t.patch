@@ -1,0 +1,138 @@
+From b95b073b5aea1bc63a30f67ec2bb93c3697f8282 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 00:07:23 -0500
+Subject: [PATCH 41/81] rollback: the team rule takes several ranges of ids to
+ a name
+
+opfg_ids may name up to eight ranges a kind (assists=25..49,51..104,...), so a library whose table has
+empty places (Dragon Ball's assists: 49, 50, 104, 110, 122, 123, 126, 134) can leave them out; a team
+holding one is refused on both sides before a frame runs, instead of a load that waits for ever. One
+Piece's default ids are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/net.rs | 73 +++++++++++++++++++-------
+ 1 file changed, 53 insertions(+), 20 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index f1e30e7..3621a98 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -75,43 +75,69 @@ const SLACK: u32 = 30;
+ const HASHES: usize = 1024;
+ /// no fighter, no assist
+ const NOBODY: u16 = 0xFFFF;
+-/// the ids of a program's own fighters, of its assists, and of the other game's fighters as guests, each from..to
+-/// (to not included). The library names its own (`opfg_ids`, `fighters=500..523;assists=523..625;guests=200..300`);
+-/// One Piece's are the default, for a library that names none
++/// up to eight ranges of ids, each from..to (to not included): `from..to,from..to,...`
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Ranges {
++    ranges: [(u16, u16); 8],
++    len: u8,
++}
++
++impl Ranges {
++    pub const fn one(from: u16, to: u16) -> Ranges {
++        let mut ranges = [(0, 0); 8];
++        ranges[0] = (from, to);
++        Ranges { ranges, len: 1 }
++    }
++
++    pub fn has(&self, id: u16) -> bool {
++        self.ranges[..self.len as usize].iter().any(|&(from, to)| (from..to).contains(&id))
++    }
++
++    fn parse(text: &str) -> Option<Ranges> {
++        let mut out = Ranges { ranges: [(0, 0); 8], len: 0 };
++        for range in text.split(',') {
++            let (from, to) = range.split_once("..")?;
++            *out.ranges.get_mut(out.len as usize)? = (from.trim().parse().ok()?, to.trim().parse().ok()?);
++            out.len += 1;
++        }
++        Some(out)
++    }
++}
++
++/// the ids of a program's own fighters, of its assists, and of the other game's fighters as guests, each a few
++/// ranges (a table with empty places in it, as Dragon Ball's assists, leaves those out). The library names its
++/// own (`opfg_ids`, `fighters=500..523;assists=523..625;guests=200..300`); One Piece's are the default, for a
++/// library that names none
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub struct Ids {
+-    pub fighters: (u16, u16),
+-    pub assists: (u16, u16),
+-    pub guests: (u16, u16),
++    pub fighters: Ranges,
++    pub assists: Ranges,
++    pub guests: Ranges,
+ }
+ 
+ impl Default for Ids {
+     fn default() -> Ids {
+-        Ids { fighters: (500, 523), assists: (523, 625), guests: (200, 300) }
++        Ids { fighters: Ranges::one(500, 523), assists: Ranges::one(523, 625), guests: Ranges::one(200, 300) }
+     }
+ }
+ 
+ impl Ids {
+-    /// `name=from..to;...`, the names the library leaves out keep the default; None for a text it cannot read
++    /// `name=from..to[,from..to...];...`, the names the library leaves out keep the default; None for a text it
++    /// cannot read or more than eight ranges to a name
+     pub fn parse(text: &str) -> Option<Ids> {
+         let mut ids = Ids::default();
+         for part in text.split(';').map(str::trim).filter(|part| !part.is_empty()) {
+-            let (name, range) = part.split_once('=')?;
+-            let (from, to) = range.split_once("..")?;
+-            let range = (from.trim().parse().ok()?, to.trim().parse().ok()?);
++            let (name, ranges) = part.split_once('=')?;
++            let ranges = Ranges::parse(ranges)?;
+             match name.trim() {
+-                "fighters" => ids.fighters = range,
+-                "assists" => ids.assists = range,
+-                "guests" => ids.guests = range,
++                "fighters" => ids.fighters = ranges,
++                "assists" => ids.assists = ranges,
++                "guests" => ids.guests = ranges,
+                 _ => return None,
+             }
+         }
+         Some(ids)
+     }
+-
+-    fn has(range: (u16, u16), id: u16) -> bool {
+-        (range.0..range.1).contains(&id)
+-    }
+ }
+ 
+ /// a team as the game's own network header carries it: ids of 500 and up are this game's fighters and assists,
+@@ -160,10 +186,10 @@ impl Team {
+         if fighters == 0 {
+             return Err("no fighter".into());
+         }
+-        if let Some(id) = self.fighters[..fighters].iter().find(|&&id| !(Ids::has(ids.fighters, id) || Ids::has(ids.guests, id))) {
++        if let Some(id) = self.fighters[..fighters].iter().find(|&&id| !(ids.fighters.has(id) || ids.guests.has(id))) {
+             return Err(format!("{id} is not a fighter"));
+         }
+-        if let Some(id) = self.assists[..assists].iter().find(|&&id| !Ids::has(ids.assists, id)) {
++        if let Some(id) = self.assists[..assists].iter().find(|&&id| !ids.assists.has(id)) {
+             return Err(format!("{id} is not an assist"));
+         }
+         let all: Vec<u16> = self.fighters[..fighters].iter().chain(&self.assists[..assists]).copied().collect();
+@@ -2296,6 +2322,13 @@ mod tests {
+         assert!(Team::parse("500+501/523").unwrap().check().is_ok());
+         assert_eq!(Ids::parse(""), Some(Ids::default()));
+         assert_eq!(Ids::parse("fighters=0..25;people=1..2"), None);
++        // a table with empty places: Dragon Ball's assists without 49, 50, 104, 110, 122, 123, 126, 134
++        let gaps = Ids::parse("fighters=0..25;assists=25..49,51..104,105..110,111..122,124..126,127..134,135..155").unwrap();
++        assert!(Team::parse("0/25+48+51+154").unwrap().check_ids(&gaps).is_ok());
++        for empty in [49, 50, 104, 110, 122, 123, 126, 134, 155] {
++            assert_eq!(Team::parse(&format!("0/{empty}")).unwrap().check_ids(&gaps), Err(format!("{empty} is not an assist")));
++        }
++        assert_eq!(Ids::parse("assists=1..2,3..4,5..6,7..8,9..10,11..12,13..14,15..16,17..18"), None);
+     }
+ 
+     #[test]
+-- 
+2.55.0.windows.2
+

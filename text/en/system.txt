@@ -1,0 +1,77 @@
+# One Piece: Great Pirate Colosseum 1.1.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# System messages (save data, network, demo and bonus links): our English only.
+# Format: <string id>|<English>; \n is a line break, ^n; and ^n are the game's own line breaks.
+
+# --- save data
+03c30bf4|Quit Build a Pirate Crew\nwithout saving.\n(The edited crew will not be saved.)\nAre you sure?
+f2f00b97|Save to this slot.\nAre you sure?
+79379fe6|Select a slot to save to
+4e0dd3b5|Save Data
+57bd36cc|Return to the main menu^nUnsaved changes will be lost^nAre you sure?
+c9096f0d|This will erase all the data^nyou have played so far^nAre you sure?
+c0c34cd1|Erase the save data in this slot^n;and start a new game.^n;Are you sure?
+317b83bc|No SD card is inserted.^n;Turn off the system and^n;insert an SD card.
+f2d812e7|Deleting...
+e7fdcb80|If you delete the update data while newly added^n;characters are in a team,^n;the game may not work properly.^n;If so, download the update data again^n;or register the members again.
+
+# --- network
+0a3575e4|Battle nearby players over local wireless
+18dea1fe|Battle players far away over the Internet
+1933583e|Internet Battle
+3013b7c8|Local Battle
+be74df81|Internet Play
+f4fe7faf|Local Play
+9ca9a312|Grand Online
+c2e5104d|Grand Online Record (Internet)
+213e8aea|From here on, Bounty only increases^n;in Grand Online.^n;
+49aba0e0|Grand Online play data is^n;uploaded when a battle ends.^n;^n;
+89a99ae6|Grand Online is now unlocked.^n;
+642c26ce|Uploading...
+be75e7af|Could not join this room.
+819a53fe|Failed to connect to the network.
+9c385279|The connection was lost or^n;the room owner^n;is not responding.
+588e6f02|This will quit the software and^n;connect to Nintendo eShop.^n;Are you sure?^n;
+4256b636|Link data with the demo or enter a download code
+34dd0ee8|You can play together with:^n;^n;- ONE PIECE Great Pirate Colosseum Ver.1.1.0^n;- DRAGON BALL Z Extreme Butoden Ver.1.6.0^n;^n;You cannot play with players^n;on a different version.^n;^n;The version is shown on the title screen.^n;
+
+# --- block list
+e5d1b2e8|Block
+2b5b0b40|Delete Block List
+83fe3a77|Add the opponent to^n;the block list.
+e489caa6|Added the opponent to^n;the block list.
+1571bfc7|Failed to add to^n;the block list.
+ca17a111|Delete the block list.^n;Are you sure?
+7ea955fc|Block list deleted.
+2823803d|Failed to delete the block list.
+
+# --- demo data and bonuses (left from the Dragon Ball data, shown in One Piece too)
+cad24aba|Data played in the demo can be carried^n;over to the full version:^n;^n;《 Data Carried Over 》^n;- Records (battles, wins, losses, draws)^n;- Bounty (up to 30,000,000 Berries)^n;- Points (up to 3000 points)^n;^n;
+d3f05098|Data played in the demo can be carried^n;over to the full version:^n;^n;《 Data Carried Over 》^n;- Records (battles, wins, losses, draws)^n;- Bounty (up to 30,000,000 Berries)^n;- Points (up to 3000 points)^n;^n;
+705073c4|No demo save data was found.^n;Starting without the demo's Records, Bounty, Points.^n;To switch to the SD card with the demo data,^n;turn the system off without choosing OK.^n;
+87bcd4d4|Records, Bounty and Points were carried over from the demo.^n;To carry over characters, start the game^n;and choose Link Data under Extra.^n;
+a031c614|Demo save data found.^n;Carry over Records, Bounty^n;and Points?
+886527f0|Demo save data found.^nCarry over the data?
+b9bcee58|Failed to carry over the data.^n;Quit the game and check that^n;the demo data is all right.^n;
+1d347023|Demo save data found.^nReceive the bonus?
+1e1b3704|Could not access^nthe demo save data.
+4059beea|No demo save data was found.^nCheck that the demo save data^nwas made correctly.
+13d6517a|This demo save data cannot^nreceive the bonus.^nUnlock^nVegeta (SSGSS)^nin the demo.
+a8529783|Link with the demo save data^nto receive a bonus.^nReceive the bonus?
+d66e9a46|The demo bonus has already been received.
+3eeafebb|The DRAGON BALL HEROES^nULTIMATE MISSION 2^nbonus has already been received.
+83fb02d7|The demo and^nDRAGON BALL HEROES^nULTIMATE MISSION 2^nbonuses have already been received.
+55ed073f|No DRAGON BALL HEROES^nULTIMATE MISSION 2^nadd-on data was found.^nCheck that the^nDRAGON BALL HEROES^nULTIMATE MISSION 2^nadd-on data was made correctly.
+a61c5d09|Could not access the^nDRAGON BALL HEROES^nULTIMATE MISSION 2^nadd-on data.
+a90625a0|DRAGON BALL HEROES^nULTIMATE MISSION 2^nadd-on data found.^nReceive the bonus?
+b2eda804|The DRAGON BALL HEROES^nULTIMATE MISSION 2^nadd-on data is damaged.
+4e0dd3b6|QR Code
+7684b337|QR Code read!
+635f55ba|This QR Code has already been used.
+852a4b4f|This is not a Dis-Cross QR Code.
+5218e639|The most QR Codes have been read.^nNo more QR Codes can be read^nwith this save data.
+d9dfedc8|Could not read the QR Code.^nFit the QR Code inside the red frame in the center.
+f4ea054f|Fit the QR Code inside^nthe red frame in the center.^nPress A to read it.^nPress B to go back.
+# pause dialogs: the official line had ^n; and a line break together, a blank line that put the question over OK
+dfcb82a2|Your progress will not be saved.^n;Return to title screen?
+ec359ee2|Your progress will not be saved.^n;Return to main menu?
+f300f260|Your progress will not be saved.^n;End battle?

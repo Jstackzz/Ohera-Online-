@@ -1,0 +1,291 @@
+From 71e8fd2e5e823f13931312bbd7fba6bd460cb06e Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 11:35:16 -0500
+Subject: [PATCH 77/81] OPFG: a cross battle takes any team, and an unknown
+ roster is refused
+
+---
+ crates/zakuro/examples/online_picture.rs |  1 -
+ crates/zakuro/src/link.rs                | 83 ++++++++++--------------
+ crates/zakuro/src/online.rs              | 15 +++--
+ crates/zakuro/src/select.rs              | 12 ----
+ 4 files changed, 42 insertions(+), 69 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 7705fb0..00fd389 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -94,7 +94,6 @@ fn main() {
+                 guests: [0; 3],
+                 guest_assists: [0; 6],
+                 cross: named("tabs").map(|side| side == "db"),
+-                refused: named("box") == Some("whole"),
+                 assists: kind == "assists",
+                 filter: number("filter") as u32,
+                 count: named("count").map_or(rows.len(), |_| number("count") as usize),
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index a051138..c0c3cc6 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -454,13 +454,9 @@ pub struct GameLink {
+     cross_flip: bool,
+     /// Dragon Ball's costs are in the game's memory for this select
+     cross_costs: bool,
+-    /// the roster the launcher or the online menu named for the select (`op`, `cross`, `mixed`); none: the switch
+-    /// OPFG_CROSS alone says. w/ `cross` a team is whole, all of one game: `cross_mixed` while the slots hold both
+-    /// games' members, `cross_asked` while the game's question stands, `cross_refused` since START was refused
++    /// the roster the launcher or the online menu named for the select (`known_roster`); none: the switch OPFG_CROSS
++    /// alone says
+     roster: Option<String>,
+-    cross_mixed: bool,
+-    cross_asked: bool,
+-    cross_refused: Option<Instant>,
+     /// the game has to boot again, the app does it
+     pub reboot: bool,
+     /// the side the local player has in the session begun last
+@@ -602,9 +598,6 @@ impl GameLink {
+             cross_flip: false,
+             cross_costs: false,
+             roster: None,
+-            cross_mixed: false,
+-            cross_asked: false,
+-            cross_refused: None,
+             reboot: false,
+             side: 0,
+             quit: false,
+@@ -938,21 +931,6 @@ impl GameLink {
+         if self.cross_side {
+             input.buttons.remove(PadState::X | PadState::Y);
+         }
+-        // whole teams only (the roster `cross`): START is not taken w/ a mixed team, nor the Yes to the game's
+-        // question when the columns are full; the app says why
+-        if self.cross_mixed {
+-            let yes = self.cross_asked && input.buttons.contains(PadState::A);
+-            if yes || input.buttons.contains(PadState::START) {
+-                if !self.cross_refused.is_some_and(|since| since.elapsed() < Duration::from_millis(2500)) {
+-                    log::info!(target: "opfg::link", "a mixed team is refused: the roster is cross, whole teams only");
+-                }
+-                self.cross_refused = Some(Instant::now());
+-            }
+-            input.buttons.remove(PadState::START);
+-            if self.cross_asked {
+-                input.buttons.remove(PadState::A);
+-            }
+-        }
+         if input.buttons.contains(PadState::R) {
+             self.cross_right = true;
+         } else if input.buttons.contains(PadState::L) {
+@@ -1277,24 +1255,24 @@ impl GameLink {
+     /// a search from the online menu: the ask goes out, and the game goes to its character select, where the
+     /// player picks while the search runs (decision 18 of the OPFG repository)
+     pub fn queue(&mut self, system: &mut System, kind: &str, roster: Option<&str>) {
+-        if let Some(roster) = roster {
+-            self.set_roster(roster);
++        if roster.is_some_and(|roster| !self.set_roster(roster)) {
++            return;
+         }
+         self.ask(&queue_ask(kind, roster));
+         self.to_select(system);
+     }
+ 
+-    /// the roster of the select that comes next: `op` is the game's own two tabs, `cross` the four tabs w/ whole
+-    /// teams only (all One Piece or all Dragon Ball), `mixed` the four tabs w/ any team
+-    fn set_roster(&mut self, roster: &str) {
+-        self.cross = roster != "op";
++    /// the roster of the select that comes next: `op` is the game's own two tabs, `cross` the four tabs w/ any team
++    /// of both games' members. false: a word that is neither, and nothing is changed
++    fn set_roster(&mut self, roster: &str) -> bool {
++        if !known_roster(roster) {
++            log::warn!(target: "opfg::link", "an unknown roster is refused: {roster}");
++            return false;
++        }
++        self.cross = roster == "cross";
+         self.roster = Some(roster.to_owned());
+         log::info!(target: "opfg::link", "the roster is {roster}: cross battles are {}", if self.cross { "on" } else { "off" });
+-    }
+-
+-    /// a sentence of ours over the cross select: a mixed team is not taken where teams are whole
+-    pub fn cross_refusal(&self) -> bool {
+-        self.cross_mixed && (self.cross_asked || self.cross_refused.is_some_and(|since| since.elapsed() < Duration::from_millis(2500)))
++        true
+     }
+ 
+     /// Ready in a lobby's room (docs\LAUNCHER.md 4.5 of the OPFG repository): the ask goes out, and the game goes
+@@ -1302,7 +1280,9 @@ impl GameLink {
+     pub fn lobby_ready(&mut self, system: &mut System) {
+         // the room's roster, when the launcher names one
+         if let Some(roster) = self.ui().and_then(|ui| ui["lobby"]["roster"].as_str().map(str::to_owned)) {
+-            self.set_roster(&roster);
++            if !self.set_roster(&roster) {
++                return;
++            }
+         }
+         self.ask(READY_ASK);
+         self.to_select(system);
+@@ -1446,7 +1426,6 @@ impl GameLink {
+         let plates = if on && charsel != 0 { system.memory.peek32(charsel + CHARSEL_PLATES) } else { 0 };
+         if plates == 0 {
+             (self.cross_side, self.cross_tab, self.cross_free, self.cross_flip, self.cross_costs) = (false, 0, false, false, false);
+-            (self.cross_mixed, self.cross_asked, self.cross_refused) = (false, false, None);
+             let says = [u8::from(on), 0, 0];
+             if system.memory.peek32(flag) & 0xFF_FFFF != u32::from(says[0]) {
+                 system.memory.write_bytes(flag, &says);
+@@ -1475,14 +1454,6 @@ impl GameLink {
+         let mut step = [0u8; 1];
+         system.memory.read_bytes(charsel + self.of.step, &mut step);
+         self.cross_free = tab == 1 && !fighter && step[0] == 1;
+-        // w/ the roster `cross` a team is whole: the slots hold both games' members (a Dragon Ball fighter is 200 to
+-        // 224 here and its assist under 200, One Piece's are 500 and up), and the game's question stands (step 5)
+-        self.cross_asked = step[0] == 5;
+-        self.cross_mixed = self.roster.as_deref() == Some("cross")
+-            && self.slots(system).is_some_and(|team| {
+-                let ids = || team.fighters.iter().chain(&team.assists).copied().filter(|&id| id != 0xFFFF);
+-                ids().any(|id| id < 500) && ids().any(|id| id >= 500)
+-            });
+         flip |= std::mem::take(&mut self.cross_flip) && tab == 1;
+         if flip {
+             // the game makes its list anew at its next update, as after its own change of tab (the last tab's
+@@ -1496,7 +1467,7 @@ impl GameLink {
+             }
+             log::info!(target: "opfg::link", "a cross session's select: {} rows", if self.cross_side { "Dragon Ball's" } else { "One Piece's" });
+         }
+-        system.memory.write_bytes(flag, &[1, u8::from(self.cross_side), u8::from(self.cross_refusal())]);
++        system.memory.write_bytes(flag, &[1, u8::from(self.cross_side), 0]);
+         // every fighter of a cross battle costs 99: One Piece's rows as the game listed them
+         let mut first = [0u8; 4];
+         system.memory.read_bytes(plates + PLATES_LIST, &mut first);
+@@ -1587,11 +1558,18 @@ impl GameLink {
+             let verb = tokens.next().unwrap_or("");
+             let keys: Vec<(String, String)> = tokens.filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), decode(value))).collect();
+             // which members the select offers is the launcher's to say, a search or a lobby at a time: `roster=op` is
+-            // the game's own, `cross` and `mixed` the select of four tabs (w/o the key the switch OPFG_CROSS stands).
+-            // a select that is up keeps what it was opened w/
+-            if matches!(verb, "hold" | "start") && !(self.at == At::Ready && self.select) {
++            // the game's own, `cross` the select of four tabs (w/o the key the switch OPFG_CROSS stands). a select that
++            // is up keeps what it was opened w/. an unknown word is refused, and the whole command w/ it
++            if matches!(verb, "hold" | "start") {
+                 if let Some((_, roster)) = keys.iter().find(|(key, _)| key == "roster") {
+-                    self.set_roster(roster);
++                    if !known_roster(roster) {
++                        log::warn!(target: "opfg::link", "an unknown roster is refused: {roster}");
++                        self.say(&format!("error unknown roster {}", plain(roster)));
++                        return;
++                    }
++                    if !(self.at == At::Ready && self.select) {
++                        self.set_roster(roster);
++                    }
+                 }
+             }
+             match (verb, system.as_deref_mut()) {
+@@ -2094,6 +2072,11 @@ const GUEST: u16 = 200;
+ /// Ready in a lobby's room, for `ask.txt`
+ pub const READY_ASK: &str = "lobby_act what=ready";
+ 
++/// the rosters of a select: One Piece's own members, or both games' in any mix (a cross battle)
++pub fn known_roster(word: &str) -> bool {
++    matches!(word, "op" | "cross")
++}
++
+ /// a search for `ask.txt`; its roster is named when the launcher offers rosters
+ pub fn queue_ask(kind: &str, roster: Option<&str>) -> String {
+     format!("queue kind={kind} mode=battle{}", roster.map_or(String::new(), |roster| format!(" roster={roster}")))
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 46ea18f..accfae3 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -488,7 +488,7 @@ impl Menu {
+                             self.note("SIGN IN FROM THE LAUNCHER FIRST");
+                         } else if searching(ui) {
+                             self.note("A SEARCH IS RUNNING ALREADY");
+-                        } else if kind == "CASUAL" && self.roster(ui).is_some_and(|roster| roster["grey"].as_bool() == Some(true)) {
++                        } else if kind == "CASUAL" && self.roster(ui).is_some_and(|roster| roster["grey"].as_bool() == Some(true) || !roster["key"].as_str().is_some_and(crate::link::known_roster)) {
+                             let why = self.roster(ui).map(|roster| text(roster, "why")).filter(|why| !why.is_empty());
+                             self.note(why.as_deref().unwrap_or("THAT ROSTER CANNOT BE PLAYED NOW"));
+                         } else {
+@@ -2134,7 +2134,6 @@ mod tests {
+         ui["roster"] = json!({"value": "op", "values": [
+             {"key": "op", "name": "One Piece"},
+             {"key": "cross", "name": "Cross Battle"},
+-            {"key": "mixed", "name": "Mixed Teams", "grey": true, "why": "The server has no mixed teams"},
+         ]});
+         let mut menu = up();
+         assert_eq!(menu.view(Some(&ui), Client::Live).rows[0].name, "CASUAL");
+@@ -2144,16 +2143,20 @@ mod tests {
+         assert_eq!((view.rows[0].name.as_str(), view.rows[0].grey, view.keys.as_str()), ("CASUAL: CROSS BATTLE", false, "<  >  ROSTER     A  SEARCH     B  BACK"));
+         assert_eq!(tap(&mut menu, A, &ui), Some(Act::Queue("casual", Some("cross".to_owned()))));
+         // a roster that cannot be played now is grey, and A says why
+-        assert_eq!(tap(&mut menu, RIGHT, &ui), None);
++        ui["roster"]["values"][1] = json!({"key": "cross", "name": "Cross Battle", "grey": true, "why": "Dragon Ball's fighters are not here"});
+         let view = menu.view(Some(&ui), Client::Live);
+-        assert_eq!((view.rows[0].name.as_str(), view.rows[0].grey), ("CASUAL: MIXED TEAMS", true));
++        assert_eq!((view.rows[0].name.as_str(), view.rows[0].grey), ("CASUAL: CROSS BATTLE", true));
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).foot, "DRAGON BALL'S FIGHTERS ARE NOT HERE");
++        // a word the game does not know is no roster, whatever the launcher says
++        ui["roster"]["values"][1] = json!({"key": "mixed", "name": "Mixed Teams"});
+         assert_eq!(tap(&mut menu, A, &ui), None);
+-        assert_eq!(menu.view(Some(&ui), Client::Live).foot, "THE SERVER HAS NO MIXED TEAMS");
++        assert_eq!(menu.view(Some(&ui), Client::Live).foot, "THAT ROSTER CANNOT BE PLAYED NOW");
+         // around, and to the left
+         assert_eq!(tap(&mut menu, RIGHT, &ui), None);
+         assert_eq!(menu.view(Some(&ui), Client::Live).rows[0].name, "CASUAL");
+         assert_eq!(tap(&mut menu, LEFT, &ui), None);
+-        assert_eq!(menu.view(Some(&ui), Client::Live).rows[0].name, "CASUAL: MIXED TEAMS");
++        assert_eq!(menu.view(Some(&ui), Client::Live).rows[0].name, "CASUAL: MIXED TEAMS", "the last one");
+         // RANKED is One Piece's own whatever CASUAL shows
+         assert_eq!(tap(&mut menu, DOWN, &ui), None);
+         assert_eq!(tap(&mut menu, A, &ui), Some(Act::Queue("ranked", Some("op".to_owned()))));
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index e0f1aca..43307ed 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -85,8 +85,6 @@ const ASSISTS_FROM: u32 = 523;
+ /// not seen: an OK box w/ a fighter picked can only be the Grand Power's
+ const NO_FIGHTER: &str = "CHARSELECT_RESULT_NOPLAYER";
+ const OVER_POWER: &str = "CHARSELECT_RESULT_GPOVER";
+-/// our sentence where a cross battle's teams are whole (the launcher's roster `cross`)
+-const WHOLE_TEAMS: &str = "WHOLE TEAMS ONLY:^nALL ONE PIECE OR^nALL DRAGON BALL";
+ const CLEAR_ALL: &str = "CHARSELECT_RESULT_ALLCLEAR";
+ /// which list the select shows: 1 the members, 0x10 the player's crews after a touch on Crew (seen: w/ the crews
+ /// up the cursor's byte is 0x62 and one more a row, and `ROWS` is 3)
+@@ -152,8 +150,6 @@ pub struct Members {
+     /// a cross session's select, which has four tabs: Some(true) while Dragon Ball's rows are up, Some(false) w/
+     /// One Piece's. None: the game's two tabs
+     pub cross: Option<bool>,
+-    /// the app refuses the team as it stands (a mixed one where teams are whole) and says so
+-    pub refused: bool,
+ }
+ 
+ /// a message box of the game's
+@@ -630,8 +626,6 @@ impl Members {
+         // (the app's two bytes in the game's memory, link.rs: a cross session's select is up, and whose rows)
+         // (whose rows: as the rows themselves say, since the game's list follows the byte a frame later)
+         let cross = Some(read(CROSS_SELECT)).filter(|said| said & 0xFF == 1).map(|said| rows.first().map_or(said >> 8 & 0xFF == 1, |row| GUESTS.contains(&row.id) || row.id >= 1000));
+-        // (its third byte: the app refuses a mixed team where teams are whole, and says so)
+-        let refused = read(CROSS_SELECT) & 0xFF_00FF == 0x01_0001;
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let cursor = byte(charsel + CURSOR).checked_sub(CURSOR_FIRST).map(|row| row as usize).filter(|&row| row < rows.len());
+         Some(Members {
+@@ -639,7 +633,6 @@ impl Members {
+             guests,
+             guest_assists,
+             cross,
+-            refused,
+             assists: byte(plates + TAB) == TAB_ASSISTS,
+             filter: byte(plates + FILTER).min(7),
+             count,
+@@ -1017,11 +1010,6 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         let sentence = names.and_then(|names| names.labelled(message.label)).unwrap_or("");
+         boxed(&canvas, LEFT, ROWS_TOP + SHOWN as f32 * ROW / 2.0, sentence, message.yes, false);
+     }
+-    // a sentence of ours: a cross battle's teams are whole (the launcher's roster `cross`)
+-    if let List::Members(Members { refused: true, .. }) = list {
+-        canvas.fill(LEFT + 5.0, ROWS_TOP - 2.0, WIDTH - 10.0, SHOWN as f32 * ROW, 0.0, INK, 0.7);
+-        boxed(&canvas, LEFT, ROWS_TOP + SHOWN as f32 * ROW / 2.0, WHOLE_TEAMS, None, false);
+-    }
+ }
+ 
+ /// a message box, `WIDTH` wide from `left` and around the height `middle`: its sentence, its choices as the game
+-- 
+2.55.0.windows.2
+

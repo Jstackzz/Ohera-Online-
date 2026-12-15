@@ -1,0 +1,107 @@
+From f9d327380d7d4c7ee157a2a83617c3f57b1dfffd Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 08:04:47 -0500
+Subject: [PATCH 76/81] OPFG: the app's own version in the pairing line, and
+ the status after B on the select
+
+The hold lines end with app=<the app's hash> beside state= and mods=: the launcher puts it into the key the server pairs on,
+so two versions of the app are never matched only to refuse each other.
+
+B on a character select the launcher had sent the game to leads to the main menu, and the status went on saying
+ready at=select. Now the main menu ends the select: away, or ready without the menu contract.
+---
+ crates/zakuro/src/contract.rs |  2 +-
+ crates/zakuro/src/lib.rs      |  3 +++
+ crates/zakuro/src/link.rs     | 21 +++++++++++++++++++++
+ 3 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/contract.rs b/crates/zakuro/src/contract.rs
+index 5f6c70d..7f4f931 100644
+--- a/crates/zakuro/src/contract.rs
++++ b/crates/zakuro/src/contract.rs
+@@ -222,7 +222,7 @@ fn the_status_lines_are_the_contract_s() {
+             assert!(link["status"][line].is_object(), "the status {line:?} is not in contract/link.json");
+         }
+     }
+-    for key in ["at", "picked", "choice", "roster", "state", "mods", "cross"] {
++    for key in ["at", "picked", "choice", "roster", "state", "mods", "app", "cross"] {
+         assert!(link["status"]["ready"][key].is_object(), "ready's {key} is not in contract/link.json");
+         assert!(game.contains(&format!("{key}=")), "link.rs writes no {key}=");
+     }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 6814adb..345bfe3 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1480,6 +1480,9 @@ impl App {
+         let up = self.online.is_some();
+         if let Some(link) = &mut self.link {
+             link.online(up);
++            if menu {
++                link.at_main_menu();
++            }
+         }
+         self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
+         if up || self.link.as_ref().is_some_and(|link| link.online_select() || link.connecting().is_some() || link.after().is_some()) {
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index d778021..a051138 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -399,6 +399,8 @@ pub struct GameLink {
+     pairing: String,
+     /// the mods folder's hash, the greeting's (0 w/o mods)
+     mods: u64,
++    /// this program's own hash, the greeting's
++    app: Option<u64>,
+     said: String,
+     polled: Instant,
+     script: Option<Script>,
+@@ -567,6 +569,7 @@ impl GameLink {
+             key: String::new(),
+             pairing: String::new(),
+             mods: 0,
++            app: None,
+             said: String::new(),
+             polled: Instant::now(),
+             script: None,
+@@ -664,6 +667,7 @@ impl GameLink {
+                 let app = zakuro_core::rollback::hash64(&bytes);
+                 log::info!(target: "opfg::link", "this app is {app:016x}");
+                 system.session_name("app", app);
++                self.app = Some(app);
+             }
+             Err(error) => log::warn!(target: "opfg::link", "this app cannot be read ({error}): its version is not compared"),
+         }
+@@ -797,6 +801,9 @@ impl GameLink {
+             Some(state) => format!(" state={state:016x} mods={mods}"),
+             None => format!(" mods={mods}"),
+         };
++        if let Some(app) = self.app {
++            self.pairing.push_str(&format!(" app={app:016x}"));
++        }
+         // a game that can show a cross select says so: Dragon Ball's cost table and its fighters' cards are there
+         if self.of.cross_select.is_some() && system.title.as_ref().is_some_and(|title| [COSTS_FILE, CROSS_CARD].iter().all(|file| crate::faces::bytes(title, file).is_some())) {
+             self.pairing.push_str(" cross=1");
+@@ -1051,6 +1058,20 @@ impl GameLink {
+         if self.menus && !self.online { "away" } else { "ready" }
+     }
+ 
++    /// the main menu stands: B on the select the launcher had sent the game to leads there too, and the status
++    /// said `ready at=select` for as long as the game ran
++    pub fn at_main_menu(&mut self) {
++        if self.at == At::Ready && self.select && self.script.is_none() {
++            log::info!(target: "opfg::link", "the player left the character select for the main menu");
++            self.select = false;
++            self.roster = None;
++            self.picked = false;
++            self.staged = None;
++            self.confirm = false;
++            self.say_ready();
++        }
++    }
++
+     /// the app's online screen came up or went away
+     pub fn online(&mut self, up: bool) {
+         if up == self.online {
+-- 
+2.55.0.windows.2
+

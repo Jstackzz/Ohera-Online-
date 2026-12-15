@@ -1,0 +1,717 @@
+From 7af7311730379d543d5827be82f8a3737c1ce9f7 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 11:43:36 -0500
+Subject: [PATCH 27/81] OPFG: Grand Online opens an online screen of ours, away
+ and ready for the launcher
+
+One Piece's main menu has Grand Online open w/ the library of the OPFG
+repository (overrides\op-jp\opfg_online.c), and choosing it brings the
+main menu back and counts the choice in a byte of the game's memory. The
+app sees the count go up at the main menu and draws its own screen over
+the top screen (online.rs): the game gets a still pad meanwhile, B closes
+the screen and is kept from the game till it is let go.
+
+For now the screen has nothing to choose (View::empty). View::from_ui
+makes the top menu of the launcher's ui.json, w/ the account's box and
+the queue's waiting panel: drawn by the example online_picture only,
+which runs egui w/o a window and fills its triangles in software.
+
+The launcher's game: w/ OPFG_MENUS=1 the status at the main menu is away,
+ready while the screen is up, and a start sent while away is not taken.
+Its menu script presses Down twice for VS Battle, the third entry now.
+---
+ Cargo.lock                               |   1 +
+ crates/zakuro/Cargo.toml                 |   1 +
+ crates/zakuro/examples/online_picture.rs | 111 +++++++++
+ crates/zakuro/src/lib.rs                 |  76 ++++++
+ crates/zakuro/src/link.rs                |  41 +++-
+ crates/zakuro/src/online.rs              | 295 +++++++++++++++++++++++
+ crates/zakuro/src/scene.rs               |   5 +
+ 7 files changed, 527 insertions(+), 3 deletions(-)
+ create mode 100644 crates/zakuro/examples/online_picture.rs
+ create mode 100644 crates/zakuro/src/online.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 8c7645d..ff725c1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4668,6 +4668,7 @@ dependencies = [
+  "recomp3ds",
+  "rfd",
+  "serde",
++ "serde_json",
+  "sha2",
+  "toml",
+  "winit",
+diff --git a/crates/zakuro/Cargo.toml b/crates/zakuro/Cargo.toml
+index d03c9ab..1d0fb9f 100644
+--- a/crates/zakuro/Cargo.toml
++++ b/crates/zakuro/Cargo.toml
+@@ -28,6 +28,7 @@ egui = { version = "0.36", default-features = false, features = ["default_fonts"
+ egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "wayland", "x11"] }
+ ab_glyph = "0.2"
+ serde = { version = "1.0.229", features = ["derive"] }
++serde_json = "1"
+ toml = "1.1.6"
+ rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+ image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+new file mode 100644
+index 0000000..5eddd97
+--- /dev/null
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -0,0 +1,111 @@
++//! OPFG: our online screen drawn over a picture of the main menu, by the app's own code (`online.rs`), w/o a window
++//!
++//!     online_picture <frame.png> <out.png> [ui=<ui.json>] [cursor=<row>] [look=over|own] [frame=<n>] [launcher=1]
++//!
++//! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale). w/
++//! ui= the screen is the one made of the launcher's `ui.json` (`View::from_ui`), else the empty one of step 3
++//! (`View::empty`). egui runs here as in the window, its triangles are filled in software: what is written is the
++//! top screen as the window shows it, but for the font's fallbacks (the window adds the system's fonts for
++//! Japanese, which this text has none of)
++
++use egui::epaint::Primitive;
++use zakuro::online::{Look, View};
++
++fn main() {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    if args.len() < 2 {
++        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [cursor=<row>] [look=over|own] [frame=<n>] [launcher=1]");
++        std::process::exit(2);
++    }
++    let named = |name: &str| args[2..].iter().find_map(|piece| piece.strip_prefix(name)?.strip_prefix('='));
++    let number = |name: &str| named(name).map_or(0, |value| value.parse::<u64>().unwrap_or_else(|_| panic!("{name}= takes a number")));
++    let view = match named("ui") {
++        Some(file) => {
++            let text = std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{file}: {error}"));
++            let ui = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{file}: {error}"));
++            View::from_ui(&ui, number("cursor") as usize, number("frame"))
++        }
++        None => View::empty(named("launcher") == Some("1")),
++    };
++    let look = match named("look") {
++        Some("own") => Look::Own,
++        _ => Look::Over,
++    };
++
++    let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
++    let scale = frame.width() as f32 / 400.0;
++    let mut top = image::imageops::crop_imm(&frame, 0, 0, frame.width(), (240.0 * scale) as u32).to_image();
++
++    // egui for one frame, a point of its being a pixel of the console's screen
++    let ctx = egui::Context::default();
++    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 240.0));
++    let mut atlas: Option<(usize, usize, Vec<egui::Color32>)> = None;
++    let mut meshes = Vec::new();
++    // twice: the first frame makes the font's glyphs, the second one is drawn w/ all of them in the texture
++    for _ in 0..2 {
++        let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
++        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
++        let mut output = ctx.run_ui(input, |ui| {
++            let painter = ui.ctx().layer_painter(egui::LayerId::background());
++            zakuro::online::paint(&painter, screen, &view, look, 1.0);
++        });
++        for (_, deltas) in std::mem::take(&mut output.textures_delta.set) {
++            for delta in deltas {
++                let egui::ImageData::Color(image) = &delta.image;
++                match (delta.pos, &mut atlas) {
++                    (Some([x, y]), Some((width, _, pixels))) => {
++                        for row in 0..image.height() {
++                            let to = (y + row) * *width + x;
++                            pixels[to..to + image.width()].copy_from_slice(&image.pixels[row * image.width()..(row + 1) * image.width()]);
++                        }
++                    }
++                    _ => atlas = Some((image.width(), image.height(), image.pixels.clone())),
++                }
++            }
++        }
++        meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
++    }
++    let (width, height, texels) = atlas.expect("egui's font texture");
++    let texel = |u: f32, v: f32| {
++        let x = ((u * width as f32) as usize).min(width - 1);
++        let y = ((v * height as f32) as usize).min(height - 1);
++        texels[y * width + x].to_array()
++    };
++
++    // every triangle, back to front: the texture's colour times the vertices', premultiplied, over the picture
++    let edge = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
++    for clipped in meshes {
++        let Primitive::Mesh(mesh) = clipped.primitive else { continue };
++        let clip = clipped.clip_rect;
++        for triangle in mesh.indices.chunks_exact(3) {
++            let v = [0, 1, 2].map(|i| mesh.vertices[triangle[i] as usize]);
++            let p = v.map(|vertex| [vertex.pos.x * scale, vertex.pos.y * scale]);
++            let area = edge(p[0], p[1], p[2]);
++            if area == 0.0 {
++                continue;
++            }
++            let low = |axis: usize, least: f32| p.iter().map(|p| p[axis]).fold(f32::MAX, f32::min).max(least).floor().max(0.0) as u32;
++            let high = |axis: usize, most: f32, size: u32| (p.iter().map(|p| p[axis]).fold(f32::MIN, f32::max).min(most).ceil().max(0.0) as u32).min(size);
++            let (x0, x1) = (low(0, clip.min.x * scale), high(0, clip.max.x * scale, top.width()));
++            let (y0, y1) = (low(1, clip.min.y * scale), high(1, clip.max.y * scale, top.height()));
++            for y in y0..y1 {
++                for x in x0..x1 {
++                    let at = [x as f32 + 0.5, y as f32 + 0.5];
++                    let w = [edge(p[1], p[2], at) / area, edge(p[2], p[0], at) / area, edge(p[0], p[1], at) / area];
++                    if w.iter().any(|&w| w < 0.0) {
++                        continue;
++                    }
++                    let mix = |of: [f32; 3]| of[0] * w[0] + of[1] * w[1] + of[2] * w[2];
++                    let tex = texel(mix(v.map(|vertex| vertex.uv.x)), mix(v.map(|vertex| vertex.uv.y)));
++                    let color = [0, 1, 2, 3].map(|channel| mix(v.map(|vertex| vertex.color.to_array()[channel] as f32)) * tex[channel] as f32 / 255.0);
++                    let pixel = top.get_pixel_mut(x, y);
++                    for channel in 0..3 {
++                        pixel.0[channel] = (color[channel] + pixel.0[channel] as f32 * (1.0 - color[3] / 255.0)).round().min(255.0) as u8;
++                    }
++                }
++            }
++        }
++    }
++    top.save(&args[1]).unwrap_or_else(|error| panic!("{}: {error}", args[1]));
++    println!("wrote {}", args[1]);
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 03a3c3b..b028897 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -9,6 +9,7 @@ mod gamepad;
+ mod gui;
+ pub mod faces;
+ pub mod hud;
++pub mod online;
+ mod input;
+ mod library;
+ mod link;
+@@ -129,6 +130,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         wide_set: settings.wide,
+         wide_on: false,
+         wide_shown: false,
++        online_seen: None,
++        online: None,
++        online_held: false,
+         options,
+         active: settings.clone(),
+         settings,
+@@ -474,6 +478,12 @@ struct App {
+     wide_on: bool,
+     /// OPFG: the picture in the window was drawn so: it is the frame b4, so this follows `wide_on` a frame later
+     wide_shown: bool,
++    /// OPFG: the library's count of how often Grand Online was chosen, as last read
++    online_seen: Option<u8>,
++    /// OPFG: our online screen is up, for so many frames
++    online: Option<u32>,
++    /// OPFG: the button that closed it is still down: the game doesn't get the pad till all are let go
++    online_held: bool,
+     /// the left button is down, and where the pointer is, in window pixels
+     mouse_down: bool,
+     /// where the pointer was when the right button went down, it tilts the console while held
+@@ -1117,6 +1127,12 @@ impl App {
+             Some(game) => self.scene.showing(&mut game.system),
+             None => scene::Showing::default(),
+         };
++        // our online screen: the library counts each choice of Grand Online in the main menu
++        let asked = match &mut self.game {
++            Some(game) if self.scene.known() => Some(online::asked(game.system.memory.peek32(online::ASKED))),
++            _ => None,
++        };
++        self.follow_online(asked, showing);
+         // the wide view: the fight's own scene, while its objects exist
+         let fight_on = match &mut self.game {
+             Some(game) => game.system.memory.peek32(hud::FIGHT_ON) == 1,
+@@ -1184,6 +1200,35 @@ impl App {
+         }
+     }
+ 
++    /// OPFG: our online screen comes up when the library's count goes up by one at the main menu (Grand Online
++    /// was chosen: overrides\op-jp\opfg_online.c in the OPFG repository), and goes when the game is anywhere else
++    /// than at its main menu (a state loaded, the game ended); B closes it, in `emulate`. the launcher's game says
++    /// `ready` while it is up
++    fn follow_online(&mut self, asked: Option<u8>, showing: scene::Showing) {
++        let menu = scene::Showing::MainMenu;
++        let chosen = asked.zip(self.online_seen).is_some_and(|(now, seen)| now == seen.wrapping_add(1)) && (self.showing == menu || showing == menu);
++        self.online_seen = asked;
++        if chosen && self.online.is_none() {
++            self.online = Some(0);
++            log::info!(target: "opfg::online", "Grand Online was chosen: our online screen is up");
++        } else if self.online.is_some() && (asked.is_none() || showing != menu) {
++            self.close_online("the game left its main menu");
++        }
++        if let Some(frames) = &mut self.online {
++            *frames = frames.saturating_add(1);
++        }
++        let up = self.online.is_some();
++        if let Some(link) = &mut self.link {
++            link.online(up);
++        }
++    }
++
++    fn close_online(&mut self, why: &str) {
++        if self.online.take().is_some() {
++            log::info!(target: "opfg::online", "our online screen is closed: {why}");
++        }
++    }
++
+     /// OPFG: how wide the top screen shows right now: 16:9 while the picture in the window is a fight's wide one
+     fn top_width(&self) -> f32 {
+         shown_width(self.top_shape, self.wide_shown)
+@@ -1212,6 +1257,9 @@ impl App {
+     fn wide_off(&mut self) {
+         self.set_wide(false);
+         self.set_wide(false);
++        self.online_seen = None;
++        self.online_held = false;
++        self.close_online("the game ended");
+     }
+ 
+     /// puts the screens' arrangement and the window scale to use, sizing the window to them
+@@ -1673,6 +1721,20 @@ impl App {
+         if let Some(link) = &mut self.link {
+             link.input(&mut input);
+         }
++        // OPFG: while our online screen is up the game gets a still pad and the screen reads the player's: B goes
++        // back. the button that closed it is kept from the game till it is let go, or the main menu would take that
++        // B and leave for the title
++        if self.online.is_some() {
++            if input.buttons.contains(zakuro_core::services::hid::PadState::B) {
++                self.online = None;
++                self.online_held = true;
++                log::info!(target: "opfg::online", "our online screen is closed: B");
++            }
++            input = zakuro_core::services::hid::InputState::default();
++        } else if self.online_held {
++            self.online_held = !input.buttons.is_empty();
++            input = zakuro_core::services::hid::InputState::default();
++        }
+         // OPFG: a card's button: alone it switches to the card's fighter, after a quarter circle it calls one of the
+         // card's two assists (decision 33). what it comes to is a touch, so a session's word and a recording carry it
+         if game.replay.is_none() {
+@@ -1934,6 +1996,14 @@ impl App {
+             let local = self.link.as_ref().map_or(0, |link| link.local_team()) as usize;
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (hud.shapes(Some(local)), top))
+         });
++        // OPFG: our online screen, over the whole top screen where that is in the window
++        let online = self.online.filter(|&frames| frames > online::COMES_AFTER && self.game.is_some()).zip(self.window.as_ref()).and_then(|(frames, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            let shown = ((frames - online::COMES_AFTER) as f32 / online::COMES_IN as f32).min(1.0);
++            let launcher = self.link.as_ref().is_some_and(|link| link.menus());
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::View::empty(launcher), top, shown))
++        });
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
+@@ -1980,6 +2050,12 @@ impl App {
+                             }
+                         }
+                     }
++                    if let Some((view, top, shown)) = &online {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        online::paint(&painter, top, view, online::Look::default(), *shown);
++                    }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index ed15afb..39555d0 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -21,8 +21,9 @@ const CONSOLE_ID: u64 = 0x4F50_4647_0000_0001;
+ /// a first boot: its dialogs, and the game writes its first save (netplay\tools\net.py has the same two scripts)
+ const FIRST: &str = "400:A,520:A,640:UP,700:A";
+ const FIRST_FRAMES: u64 = 1500;
+-/// a boot on the netplay save, to versus CPU's stage select: the title, VS Battle, the first fighter each
+-const MENUS: &str = "1560:START,1800:START,2040:DOWN,2100:A,2280:A,2460:A,2520:START,2640:A,2880:DOWN,2920:A,2980:START,3070:A";
++/// a boot on the netplay save, to versus CPU's stage select: the title, VS Battle (Down twice: the library of the
++/// OPFG repository has Grand Online open, so VS Battle is the third entry of the list), the first fighter each
++const MENUS: &str = "1560:START,1800:START,2040:DOWN,2060:DOWN,2100:A,2280:A,2460:A,2520:START,2640:A,2880:DOWN,2920:A,2980:START,3070:A";
+ /// the main menu is up and takes buttons
+ const HOLD_AT: u64 = 2030;
+ /// the player's character select of VS Battle, nothing picked
+@@ -216,6 +217,11 @@ pub struct GameLink {
+     side: u8,
+     /// the launcher said quit
+     pub quit: bool,
++    /// the launcher has the game's own online menu (`OPFG_MENUS=1`, docs\LAUNCHER.md section 4.5 in the OPFG
++    /// repository): at the main menu the status is `away`, and `ready` only while our online screen is up
++    menus: bool,
++    /// our online screen is up
++    online: bool,
+ }
+ 
+ impl GameLink {
+@@ -254,6 +260,8 @@ impl GameLink {
+             reboot: false,
+             side: 0,
+             quit: false,
++            menus: var("OPFG_MENUS").is_some_and(|value| value == "1"),
++            online: false,
+         };
+         // a command left from a game b4 isn't for this one
+         let _ = std::fs::remove_file(&link.cmd);
+@@ -488,7 +496,28 @@ impl GameLink {
+         self.armed = false;
+         self.cursor = None;
+         self.picks = system.session_pick().map_or(0, |(count, _)| count);
+-        self.say(if select { "ready at=select" } else { "ready" });
++        self.say(if select { "ready at=select" } else { self.hold_line() });
++    }
++
++    /// the status at the main menu
++    fn hold_line(&self) -> &'static str {
++        if self.menus && !self.online { "away" } else { "ready" }
++    }
++
++    /// the launcher started the game w/ its menu contract
++    pub fn menus(&self) -> bool {
++        self.menus
++    }
++
++    /// the app's online screen came up or went away
++    pub fn online(&mut self, up: bool) {
++        if up == self.online {
++            return;
++        }
++        self.online = up;
++        if self.at == At::Ready && !self.select {
++            self.say(self.hold_line());
++        }
+     }
+ 
+     /// the team the player picked on the character select since the hold point
+@@ -589,6 +618,12 @@ impl GameLink {
+                         Err(error) => self.say(&format!("error {}", plain(&error))),
+                     }
+                 }
++                // w/ the launcher's menu contract a start is taken at the online screen or on the select, not from
++                // a player who is elsewhere in the game: the status says `away` again
++                ("start", Some(_)) if self.menus && self.at == At::Ready && !self.select && !self.online => {
++                    self.said.clear();
++                    self.say("away");
++                }
+                 ("start", Some(system)) => self.start(system, keys),
+                 ("rematch", Some(system)) => self.rematch(system, keys),
+                 // the menu after a match is the launcher's own for a game that doesn't draw it
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+new file mode 100644
+index 0000000..75912c9
+--- /dev/null
++++ b/crates/zakuro/src/online.rs
+@@ -0,0 +1,295 @@
++//! OPFG: the online screen of One Piece: Great Pirate Colosseum 1.1.0, ours, in place of the game's Grand Online
++//! (docs\ONLINE-IN-GAME.md in the OPFG repository, decision 23). the game's main menu stays behind it: the
++//! library of that repository (overrides\op-jp\opfg_online.c) opens the entry and, when it is chosen, brings the
++//! main menu back and counts the choice in a byte of the game's memory. the app sees the count go up, draws this
++//! screen over the top screen, keeps the pad from the game and reads it itself; B closes it.
++//!
++//! what is drawn is a `View`: a title, a list w/ a cursor, the account's box, a waiting panel, a line at the foot.
++//! `View::empty` is the screen of step 3 (nothing to choose yet), `View::from_ui` reads the launcher's `ui.json`
++//! (docs\LAUNCHER.md section 4.5 there) for step 4. `paint` draws either w/ egui: in the window, and in the example
++//! `online_picture` w/o one
++
++use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
++
++/// the word that holds the main menu's cursor in its first byte and, in its second, how often Grand Online was
++/// chosen (the library's count; the game uses the first byte only)
++pub const ASKED: u32 = 0x0052_6A00;
++/// frames from the choice to the screen: the game fades out, loads its main menu again and fades in (the menu is
++/// back 3 frames after the count, loaded and half faded in after 50, whole after 100)
++pub const COMES_AFTER: u32 = 56;
++/// frames the screen takes to come up
++pub const COMES_IN: u32 = 14;
++
++/// the count in that word
++pub fn asked(word: u32) -> u8 {
++    (word >> 8) as u8
++}
++
++/// how the screen looks. the owner chooses: both are in the game's colours, deep red and gold
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++pub enum Look {
++    /// a dark panel inside the game's own gold frame: the main menu's picture of Grand Online shows through it,
++    /// and the game's frame and INFO line stay as they are
++    #[default]
++    Over,
++    /// the whole top screen ours: red, w/ gold lines, a title plate and a foot line of our own
++    Own,
++}
++
++/// what the screen shows
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct View {
++    pub title: String,
++    /// small, at the title's right: how many are online
++    pub server: String,
++    /// the rows to choose from, and the one the cursor is on
++    pub rows: Vec<String>,
++    pub cursor: usize,
++    /// the account's box: the name, then smaller lines
++    pub account: Vec<String>,
++    /// a waiting panel: its head, then lines; `dots` of three are lit
++    pub panel: Vec<String>,
++    pub dots: usize,
++    /// lines in the middle, for a screen w/ nothing to choose
++    pub middle: Vec<String>,
++    /// one line at the foot (a message), and what the buttons do
++    pub foot: String,
++    pub keys: String,
++}
++
++impl View {
++    /// step 3: the screen is there, nothing on it yet. `launcher`: the game was started by the launcher w/ its menu
++    /// contract (`OPFG_MENUS=1`)
++    pub fn empty(launcher: bool) -> View {
++        // online play is there today, from the launcher's own pages: the screen says so till it has its menu
++        let second = match launcher {
++            true => "THE LAUNCHER IS CONNECTED: USE ITS ONLINE PAGE FOR NOW.",
++            false => "PLAY ONLINE FROM THE OPFG LAUNCHER FOR NOW.",
++        };
++        let middle = vec!["THE ONLINE MENU IS NOT READY YET".to_owned(), second.to_owned()];
++        View { title: "GRAND ONLINE".to_owned(), middle, keys: "B  BACK".to_owned(), ..View::default() }
++    }
++
++    /// step 4, read only: the launcher's `ui.json` as the top menu w/ the account's box and, while a search runs,
++    /// the waiting panel. `frame` moves the panel's dots
++    pub fn from_ui(ui: &serde_json::Value, cursor: usize, frame: u64) -> View {
++        let text = |value: &serde_json::Value, key: &str| value[key].as_str().unwrap_or("").to_uppercase();
++        let number = |value: &serde_json::Value, key: &str| value[key].as_i64().unwrap_or(0);
++        let (account, server, queue, message) = (&ui["account"], &ui["server"], &ui["queue"], &ui["message"]);
++        let account_lines = match account["state"].as_str().unwrap_or("signed_out") {
++            "signed_in" => {
++                let mut lines = vec![text(account, "name")];
++                if !text(account, "rank").is_empty() {
++                    lines.push(format!("{}   {}", text(account, "rank"), number(account, "elo")));
++                }
++                lines.push(format!("{} WINS   {} LOSSES", number(account, "wins"), number(account, "losses")));
++                lines
++            }
++            "connecting" => vec!["CONNECTING".to_owned(), "TO THE SERVER".to_owned()],
++            "offline" => vec!["OFFLINE".to_owned(), cut(&text(account, "error"), 30)],
++            _ => vec!["NOT SIGNED IN".to_owned(), "SIGN IN FROM THE LAUNCHER".to_owned()],
++        };
++        let state = queue["state"].as_str().unwrap_or("idle");
++        let panel = match state {
++            "idle" | "" => Vec::new(),
++            _ => {
++                let head = match state {
++                    "searching" => "SEARCHING",
++                    "found" => "MATCH FOUND",
++                    "accepted" => "ACCEPTED",
++                    "connecting" => "CONNECTING",
++                    _ => "STARTING",
++                };
++                let mut lines = vec![head.to_owned()];
++                lines.extend(wrap(&text(queue, "text"), 30));
++                let secs = number(queue, "secs");
++                match state {
++                    "searching" => lines.push(format!("{}:{:02}", secs / 60, secs % 60)),
++                    "found" => lines.push(format!("{}   {} MS   {} S TO ACCEPT", text(queue, "opponent"), number(queue, "ping"), number(queue, "accept_left"))),
++                    _ => lines.push(format!("{}   {} MS", text(queue, "opponent"), number(queue, "ping"))),
++                }
++                lines
++            }
++        };
++        let keys = match state {
++            "idle" | "" => "A  CHOOSE     B  BACK",
++            "found" => "A  ACCEPT     B  DECLINE",
++            _ => "B  CANCEL",
++        };
++        let online = number(server, "online");
++        View {
++            title: "GRAND ONLINE".to_owned(),
++            server: if online > 0 { format!("{online} ONLINE   {} MATCHES", number(server, "in_matches")) } else { String::new() },
++            rows: ["CASUAL", "RANKED", "LOBBIES", "SETTINGS", "BACK"].map(str::to_owned).to_vec(),
++            cursor,
++            account: account_lines,
++            panel,
++            dots: (frame / 20 % 4) as usize,
++            middle: Vec::new(),
++            foot: cut(&text(message, "text"), 60),
++            keys: keys.to_owned(),
++        }
++    }
++}
++
++/// a line no longer than `most` chars
++fn cut(line: &str, most: usize) -> String {
++    line.chars().take(most).collect()
++}
++
++/// a sentence on lines of `most` chars at most, broken at spaces
++fn wrap(sentence: &str, most: usize) -> Vec<String> {
++    let mut lines: Vec<String> = Vec::new();
++    for word in sentence.split_whitespace() {
++        match lines.last_mut() {
++            Some(line) if line.chars().count() + 1 + word.chars().count() <= most => {
++                line.push(' ');
++                line.push_str(word);
++            }
++            _ => lines.push(cut(word, most)),
++        }
++    }
++    lines
++}
++
++const GOLD: Color32 = Color32::from_rgb(0xF2, 0xC2, 0x3A);
++const GOLD_DARK: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x12);
++const RED: Color32 = Color32::from_rgb(0x8E, 0x10, 0x12);
++const RED_DARK: Color32 = Color32::from_rgb(0x3A, 0x04, 0x06);
++const WHITE: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xE8);
++const INK: Color32 = Color32::from_rgb(0x2A, 0x06, 0x04);
++
++/// draws the screen on the top screen, `top` being where that is (in egui's points). `shown` is 0 to 1 while it
++/// comes up. everything is laid out on the console's 400 x 240, in the middle of a top screen shown wider
++pub fn paint(painter: &Painter, top: Rect, view: &View, look: Look, shown: f32) {
++    let unit = top.height() / 240.0;
++    let left = top.center().x - 200.0 * unit;
++    let at = |x: f32, y: f32| pos2(left + x * unit, top.min.y + y * unit);
++    let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(at(x, y), vec2(w * unit, h * unit));
++    let faded = |color: Color32, solid: f32| color.gamma_multiply((solid * shown).clamp(0.0, 1.0));
++    let font = |size: f32| FontId::proportional(size * unit);
++    let text = |x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32| {
++        // a dark edge under every light line, as the game's menu text has; dark text on gold has none
++        if color != INK {
++            painter.text(at(x + 0.6, y + 0.6), align, line, font(size), faded(INK, 0.9));
++        }
++        painter.text(at(x, y), align, line, font(size), faded(color, 1.0));
++    };
++    let framed = |x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32| {
++        painter.rect_filled(rect(x - 1.0, y - 1.0, w + 2.0, h + 2.0), 2.0 * unit, faded(GOLD_DARK, 1.0));
++        painter.rect_filled(rect(x, y, w, h), 1.5 * unit, faded(fill, solid));
++    };
++
++    // the ground. inside the game's frame for `Over` (its picture of the mode, the frame and the INFO line stay)
++    let (x0, y0, x1, y1) = match look {
++        Look::Over => {
++            painter.rect_filled(rect(13.0, 9.0, 374.0, 201.0), 3.0 * unit, faded(RED_DARK, 0.86));
++            (22.0, 14.0, 378.0, 206.0)
++        }
++        Look::Own => {
++            painter.rect_filled(top, 0.0, faded(RED_DARK, 1.0));
++            painter.rect_filled(rect(0.0, 0.0, 400.0, 240.0), 0.0, faded(RED, 1.0));
++            for (y, h) in [(4.0, 1.5), (7.0, 0.5), (232.5, 0.5), (234.5, 1.5)] {
++                painter.rect_filled(rect(6.0, y, 388.0, h), 0.0, faded(GOLD, 1.0));
++            }
++            painter.rect_filled(rect(6.0, 212.0, 388.0, 18.0), 0.0, faded(RED_DARK, 0.9));
++            (16.0, 12.0, 384.0, 208.0)
++        }
++    };
++
++    // the title's plate, and the server's line at its right
++    framed(x0, y0, 150.0, 22.0, GOLD, 1.0);
++    text(x0 + 75.0, y0 + 11.0, Align2::CENTER_CENTER, &view.title, 14.0, INK);
++    text(x1, y0 + 11.0, Align2::RIGHT_CENTER, &view.server, 8.5, WHITE);
++
++    // the list, the cursor's row gold
++    let rows_at = y0 + 34.0;
++    for (index, row) in view.rows.iter().enumerate() {
++        let y = rows_at + index as f32 * 26.0;
++        let on = index == view.cursor;
++        framed(x0, y, 164.0, 21.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.92 });
++        if on {
++            text(x0 + 8.0, y + 10.5, Align2::LEFT_CENTER, ">", 12.0, INK);
++        }
++        text(x0 + 22.0, y + 10.5, Align2::LEFT_CENTER, row, 13.0, if on { INK } else { WHITE });
++    }
++
++    // the account's box, at the right
++    let box_at = x1 - 172.0;
++    if !view.account.is_empty() {
++        framed(box_at, rows_at, 172.0, 52.0, RED, 0.92);
++        for (index, line) in view.account.iter().take(3).enumerate() {
++            let (size, color) = if index == 0 { (13.0, GOLD) } else { (9.0, WHITE) };
++            text(box_at + 10.0, rows_at + 13.0 + index as f32 * 14.0, Align2::LEFT_CENTER, line, size, color);
++        }
++    }
++
++    // the waiting panel, under it
++    if !view.panel.is_empty() {
++        let y = rows_at + 62.0;
++        framed(box_at, y, 172.0, 68.0, RED, 0.92);
++        text(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], 13.0, GOLD);
++        for dot in 0..3 {
++            let color = if dot < view.dots { GOLD } else { GOLD_DARK };
++            painter.rect_filled(rect(box_at + 136.0 + dot as f32 * 10.0, y + 10.0, 6.0, 6.0), 3.0 * unit, faded(color, 1.0));
++        }
++        for (index, line) in view.panel.iter().skip(1).take(3).enumerate() {
++            text(box_at + 10.0, y + 30.0 + index as f32 * 12.0, Align2::LEFT_CENTER, line, 9.0, WHITE);
++        }
++    }
++
++    // a screen w/ nothing to choose: its lines in the middle
++    for (index, line) in view.middle.iter().enumerate() {
++        let (size, color) = if index == 0 { (15.0, GOLD) } else { (10.0, WHITE) };
++        text(200.0, 104.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color);
++    }
++
++    // the foot: a message at the left, the buttons at the right
++    let foot = match look {
++        Look::Over => y1 - 9.0,
++        Look::Own => 221.0,
++    };
++    text(x0, foot, Align2::LEFT_CENTER, &view.foot, 9.0, WHITE);
++    text(x1, foot, Align2::RIGHT_CENTER, &view.keys, 9.0, GOLD);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_count_is_the_second_byte() {
++        assert_eq!(asked(0x0000_0102), 1);
++        assert_eq!(asked(0x0000_0003), 0);
++    }
++
++    #[test]
++    fn a_search_shows_in_the_panel() {
++        let ui: serde_json::Value = serde_json::from_str(
++            r#"{"account": {"state": "signed_in", "name": "Luffy", "rank": "Pirate", "elo": 1510, "wins": 12, "losses": 7},
++                "server": {"online": 128, "in_matches": 14},
++                "queue": {"state": "searching", "secs": 74, "text": "Searching for a Casual match."},
++                "message": {"id": 3, "kind": "info", "text": "Welcome back."}}"#,
++        )
++        .unwrap();
++        let view = View::from_ui(&ui, 1, 40);
++        assert_eq!(view.account, ["LUFFY", "PIRATE   1510", "12 WINS   7 LOSSES"]);
++        assert_eq!(view.panel, ["SEARCHING", "SEARCHING FOR A CASUAL MATCH.", "1:14"]);
++        assert_eq!((view.cursor, view.dots, view.keys.as_str()), (1, 2, "B  CANCEL"));
++        assert_eq!(view.server, "128 ONLINE   14 MATCHES");
++        assert_eq!(view.foot, "WELCOME BACK.");
++    }
++
++    #[test]
++    fn nobody_signed_in_and_no_search() {
++        let view = View::from_ui(&serde_json::json!({}), 0, 0);
++        assert_eq!(view.account, ["NOT SIGNED IN", "SIGN IN FROM THE LAUNCHER"]);
++        assert!(view.panel.is_empty() && view.server.is_empty());
++        assert_eq!(view.rows.len(), 5);
++    }
++
++    #[test]
++    fn a_sentence_wraps_at_spaces() {
++        assert_eq!(wrap("SEARCHING FOR A RANKED MATCH IN EUROPE.", 28), ["SEARCHING FOR A RANKED MATCH", "IN EUROPE."]);
++    }
++}
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 1bf8cd7..9fa5fc9 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -85,6 +85,11 @@ impl Scene {
+         self.known = None;
+     }
+ 
++    /// the game running was looked at and is the one whose addresses are above
++    pub fn known(&self) -> bool {
++        self.known == Some(true)
++    }
++
+     pub fn showing(&mut self, system: &mut System) -> Showing {
+         let known = *self.known.get_or_insert_with(|| {
+             let ours = system.title.as_ref().is_some_and(|title| title.program_id() == ONE_PIECE);
+-- 
+2.55.0.windows.2
+

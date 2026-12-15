@@ -1,0 +1,518 @@
+From bb46633276ef015df6760a7a447b0b2dd93bbbcd Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 06:34:53 -0500
+Subject: [PATCH 19/81] opfg: our fight HUD over the top screen (teams, life,
+ assists, gauge)
+
+While a fight is on and the arrangement leaves the bottom screen out, the app
+reads each team's slots from the simulation after the frame and draws them as
+plain boxes under the game's own bars: a fighter with its life and a mark on
+the one in play, an assist with whether it can be called and its wait running
+down, the team gauge of 7 points. examples/hud_picture draws the same boxes
+over a harness frame.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/examples/hud_picture.rs |  60 +++++
+ crates/zakuro/src/hud.rs              | 335 ++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs              |  33 +++
+ 3 files changed, 428 insertions(+)
+ create mode 100644 crates/zakuro/examples/hud_picture.rs
+ create mode 100644 crates/zakuro/src/hud.rs
+
+diff --git a/crates/zakuro/examples/hud_picture.rs b/crates/zakuro/examples/hud_picture.rs
+new file mode 100644
+index 0000000..f24ad06
+--- /dev/null
++++ b/crates/zakuro/examples/hud_picture.rs
+@@ -0,0 +1,60 @@
++//! OPFG: the fight HUD drawn over a picture of a fight, by the app's own code, w/o a window
++//!
++//!     hud_picture <frame.png> <out.png> <address>=<file> ...
++//!
++//! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale); each
++//! <address>=<file> is a piece of the game's memory at that frame (hex address, the bytes in a file), enough of
++//! them for what `hud.rs` reads. the picture written is the top screen w/ the HUD on it, and the HUD's values are
++//! printed. tools\build\hud_picture.py in the OPFG repository makes the pieces w/ the harness and runs this
++
++use zakuro::hud::{Hud, SCREEN};
++
++fn main() {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    if args.len() < 3 {
++        eprintln!("hud_picture <frame.png> <out.png> <address>=<file> ...");
++        std::process::exit(2);
++    }
++    let pieces: Vec<(u32, Vec<u8>)> = args[2..]
++        .iter()
++        .map(|piece| {
++            let (address, file) = piece.split_once('=').expect("<address>=<file>");
++            let address = u32::from_str_radix(address.trim_start_matches("0x"), 16).expect("a hex address");
++            (address, std::fs::read(file).unwrap_or_else(|error| panic!("{file}: {error}")))
++        })
++        .collect();
++    let mut read = |address: u32| {
++        let mut word = [0u8; 4];
++        for (at, byte) in word.iter_mut().enumerate() {
++            let address = address.wrapping_add(at as u32);
++            if let Some((start, bytes)) = pieces.iter().find(|(start, bytes)| address >= *start && ((address - start) as usize) < bytes.len()) {
++                *byte = bytes[(address - start) as usize];
++            }
++        }
++        u32::from_le_bytes(word)
++    };
++    let Some(hud) = Hud::read(&mut read) else {
++        eprintln!("no fight in this memory");
++        std::process::exit(1);
++    };
++    println!("{hud:#?}");
++
++    let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
++    let scale = frame.width() as f32 / SCREEN.0;
++    let mut top = image::imageops::crop_imm(&frame, 0, 0, frame.width(), (SCREEN.1 * scale) as u32).to_image();
++    for shape in hud.shapes() {
++        let (x0, y0) = ((shape.x * scale).round() as i64, (shape.y * scale).round() as i64);
++        let (x1, y1) = (((shape.x + shape.w) * scale).round() as i64, ((shape.y + shape.h) * scale).round() as i64);
++        let alpha = shape.color[3] as u32;
++        for y in y0.max(0)..y1.min(top.height() as i64) {
++            for x in x0.max(0)..x1.min(top.width() as i64) {
++                let pixel = top.get_pixel_mut(x as u32, y as u32);
++                for channel in 0..3 {
++                    pixel.0[channel] = ((shape.color[channel] as u32 * alpha + pixel.0[channel] as u32 * (255 - alpha)) / 255) as u8;
++                }
++            }
++        }
++    }
++    top.save(&args[1]).unwrap_or_else(|error| panic!("{}: {error}", args[1]));
++    println!("wrote {}", args[1]);
++}
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+new file mode 100644
+index 0000000..4563729
+--- /dev/null
++++ b/crates/zakuro/src/hud.rs
+@@ -0,0 +1,335 @@
++//! OPFG: our own fight HUD, in place of the cards of the bottom screen, which a fight no longer shows: for each
++//! side, small under the game's own bars, the team's slots in pick order and the team gauge. plain shapes, drawn by
++//! the app over the top screen. everything is simulation state of One Piece: Great Pirate Colosseum 1.1.0, read
++//! after a frame (docs\engine\SCREEN.md in the OPFG repository has every address and how it was checked)
++
++/// 1 while the fight's objects exist
++const FIGHT_ON: u32 = 0x0068_4E34;
++/// the game's pointer to the fight's object manager
++const OBJMGR: u32 = 0x0052_419C;
++/// in the object manager: the pointer to the characters, ten of 0xF3E0 bytes, five a team: fighters, then assists
++const OM_CHARS: u32 = 0x5_6D8C;
++const CHAR_SIZE: u32 = 0xF3E0;
++/// the fight's phase: 0 start, 2 intro, 3 fighting
++const OM_PHASE: u32 = 0x5_6DB4;
++/// the fighter in play, a byte a team
++const OM_IN_PLAY: u32 = 0x5_7DEC;
++/// how many fighters and how many assists, a word a team each
++const OM_FIGHTERS: u32 = 0x5_7DF0;
++const OM_ASSISTS: u32 = 0x5_7DF8;
++/// a member's wait and the length of that wait, 16 bits a member, five members a team
++const OM_WAIT: u32 = 0x5_7E18;
++const OM_WAIT_LENGTH: u32 = 0x5_7E2C;
++/// the team gauge, a byte a team, 7 points when full
++const OM_GAUGE: u32 = 0x5_7EB8;
++/// in a character: 8 while it is not on the field
++const CHAR_FIELD: u32 = 0x18;
++const CHAR_LIFE: u32 = 0x904;
++const CHAR_FULL_LIFE: u32 = 0x908;
++/// what calling it takes off the team gauge while it is out
++const CHAR_COST: u32 = 0x1A79;
++/// the member's own wait, when the object manager's length is not set yet
++const CHAR_WAIT_LENGTH: u32 = 0x1A80;
++
++pub const GAUGE: i32 = 7;
++
++/// the top screen, which the shapes are laid out on
++pub const SCREEN: (f32, f32) = (400.0, 240.0);
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum Slot {
++    Fighter {
++        /// 0 to 1
++        life: f32,
++        in_play: bool,
++        /// how much of the wait after being switched out is left, 0 to 1
++        wait: f32,
++    },
++    Assist {
++        state: Assist,
++        cost: u8,
++    },
++}
++
++/// what the card of an assist tells
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum Assist {
++    /// can be called now: no wait, off the field, the gauge holds its cost
++    Ready,
++    /// no wait, but the team gauge is under its cost
++    NoGauge,
++    /// out on the field
++    Out,
++    /// called and gone again: how much of its wait is left, 1 to 0
++    Waiting(f32),
++}
++
++#[derive(Clone, Debug, PartialEq, Default)]
++pub struct Team {
++    /// in pick order: the fighters, then the assists
++    pub slots: Vec<Slot>,
++    /// points of the team gauge that are free, of GAUGE
++    pub gauge: i32,
++}
++
++#[derive(Clone, Debug, PartialEq, Default)]
++pub struct Hud {
++    pub teams: [Team; 2],
++}
++
++/// a filled box on the top screen, in its 400x240 pixels
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Shape {
++    pub x: f32,
++    pub y: f32,
++    pub w: f32,
++    pub h: f32,
++    /// red, green, blue, and how solid
++    pub color: [u8; 4],
++}
++
++impl Hud {
++    /// the HUD of the fight in memory; nothing b4 the fighting starts (the intro has no cards either) and outside a fight.
++    /// read gives the word at an address
++    pub fn read(read: &mut impl FnMut(u32) -> u32) -> Option<Hud> {
++        if read(FIGHT_ON) != 1 {
++            return None;
++        }
++        let om = read(OBJMGR);
++        if om == 0 || read(om + OM_PHASE) != 3 {
++            return None;
++        }
++        let chars = read(om + OM_CHARS);
++        if chars == 0 {
++            return None;
++        }
++        let mut teams = [Team::default(), Team::default()];
++        for (t, team) in teams.iter_mut().enumerate() {
++            let t = t as u32;
++            let fighters = (read(om + OM_FIGHTERS + t * 4)).min(3);
++            let assists = (read(om + OM_ASSISTS + t * 4)).min(5 - fighters.max(1));
++            let in_play = read(om + OM_IN_PLAY + t) & 0xFF;
++            team.gauge = ((read(om + OM_GAUGE + t) & 0xFF) as u8 as i8 as i32).clamp(0, GAUGE);
++            for m in 0..fighters + assists {
++                let character = chars + (t * 5 + m) * CHAR_SIZE;
++                let wait = (read(om + OM_WAIT + t * 10 + m * 2) & 0xFFFF) as u16 as i16 as i32;
++                // the length is old memory until the member's first wait
++                let length = match (read(om + OM_WAIT_LENGTH + t * 10 + m * 2) & 0xFFFF) as u16 as i16 as i32 {
++                    length if wait > 0 && length >= wait => length,
++                    _ => ((read(character + CHAR_WAIT_LENGTH) & 0xFFFF) as i32).max(wait),
++                };
++                let left = if wait > 0 && length > 0 { (wait as f32 / length as f32).clamp(0.0, 1.0) } else { 0.0 };
++                team.slots.push(if m < fighters {
++                    let life = read(character + CHAR_LIFE) as i32;
++                    let full = read(character + CHAR_FULL_LIFE) as i32;
++                    Slot::Fighter { life: if full > 0 { (life as f32 / full as f32).clamp(0.0, 1.0) } else { 0.0 }, in_play: m == in_play, wait: left }
++                } else {
++                    let cost = (read(character + CHAR_COST) & 0xFF) as u8;
++                    let state = if read(character + CHAR_FIELD) != 8 {
++                        Assist::Out
++                    } else if wait > 0 {
++                        Assist::Waiting(left)
++                    } else if team.gauge < cost as i32 {
++                        Assist::NoGauge
++                    } else {
++                        Assist::Ready
++                    };
++                    Slot::Assist { state, cost }
++                });
++            }
++        }
++        Some(Hud { teams })
++    }
++
++    /// the boxes to draw, the lower ones first. each side's row starts at its outer edge and runs inwards, under
++    /// the game's own life bar and gauges (which end at line 31 at the sides) and clear of the timer in the middle
++    pub fn shapes(&self) -> Vec<Shape> {
++        let mut shapes = Vec::new();
++        for (side, team) in self.teams.iter().enumerate() {
++            let mut row = Vec::new();
++            let mut x = EDGE;
++            for slot in &team.slots {
++                match *slot {
++                    Slot::Fighter { life, in_play, wait } => {
++                        row.push(shape(x - 1.0, TOP - 1.0, FIGHTER.0 + 2.0, FIGHTER.1 + 5.0, BACK));
++                        if in_play {
++                            row.push(shape(x - 1.0, TOP - 3.0, FIGHTER.0 + 2.0, 2.0, MARK));
++                        }
++                        let plate = if life <= 0.0 { DOWN } else if in_play { IN_PLAY } else { BENCH };
++                        row.push(shape(x, TOP, FIGHTER.0, FIGHTER.1, plate));
++                        if wait > 0.0 {
++                            row.push(shape(x, TOP, FIGHTER.0 * wait, FIGHTER.1, SHADE));
++                        }
++                        row.push(shape(x, TOP + FIGHTER.1 + 1.0, FIGHTER.0, 2.0, LIFE_TRACK));
++                        let color = if life > 0.5 { LIFE } else if life > 0.25 { LIFE_HALF } else { LIFE_LOW };
++                        row.push(shape(x, TOP + FIGHTER.1 + 1.0, FIGHTER.0 * life, 2.0, color));
++                        x += FIGHTER.0 + GAP;
++                    }
++                    Slot::Assist { state, cost } => {
++                        row.push(shape(x - 1.0, TOP - 1.0, ASSIST + 2.0, ASSIST + 2.0, BACK));
++                        match state {
++                            Assist::Ready => row.push(shape(x, TOP, ASSIST, ASSIST, READY)),
++                            Assist::NoGauge => row.push(shape(x, TOP, ASSIST, ASSIST, NO_GAUGE)),
++                            Assist::Out => row.push(shape(x, TOP, ASSIST, ASSIST, OUT)),
++                            Assist::Waiting(left) => {
++                                row.push(shape(x, TOP, ASSIST, ASSIST, EMPTY));
++                                let filled = ASSIST * (1.0 - left);
++                                row.push(shape(x, TOP + ASSIST - filled, ASSIST, filled, FILLING));
++                            }
++                        }
++                        // its cost, a tick a point along the top
++                        for tick in 0..cost.min(5) {
++                            row.push(shape(x + tick as f32 * 2.0, TOP, 1.0, 2.0, TICK));
++                        }
++                        x += ASSIST + GAP;
++                    }
++                }
++            }
++            // the team gauge under the row
++            let width = GAUGE as f32 * (PIP.0 + 1.0) - 1.0;
++            row.push(shape(EDGE - 1.0, GAUGE_TOP - 1.0, width + 2.0, PIP.1 + 2.0, BACK));
++            for point in 0..GAUGE {
++                let color = if point < team.gauge { POINT } else { POINT_USED };
++                row.push(shape(EDGE + point as f32 * (PIP.0 + 1.0), GAUGE_TOP, PIP.0, PIP.1, color));
++            }
++            // the second side is the first one mirrored
++            shapes.extend(row.into_iter().map(|shape| if side == 1 { Shape { x: SCREEN.0 - shape.x - shape.w, ..shape } } else { shape }));
++        }
++        shapes
++    }
++}
++
++fn shape(x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) -> Shape {
++    Shape { x, y, w, h, color }
++}
++
++/// where a side's row starts: from the screen's edge, and under the game's bars
++const EDGE: f32 = 6.0;
++const TOP: f32 = 35.0;
++const GAP: f32 = 3.0;
++/// a fighter's plate; its life is a line of 2 under it
++const FIGHTER: (f32, f32) = (24.0, 6.0);
++/// an assist's square
++const ASSIST: f32 = 9.0;
++/// a point of the team gauge
++const PIP: (f32, f32) = (4.0, 3.0);
++const GAUGE_TOP: f32 = TOP + 13.0;
++
++const BACK: [u8; 4] = [0, 0, 0, 150];
++const MARK: [u8; 4] = [255, 220, 60, 255];
++const IN_PLAY: [u8; 4] = [240, 240, 240, 255];
++const BENCH: [u8; 4] = [125, 130, 145, 255];
++const DOWN: [u8; 4] = [60, 30, 30, 255];
++const SHADE: [u8; 4] = [0, 0, 0, 150];
++const LIFE_TRACK: [u8; 4] = [70, 20, 20, 255];
++const LIFE: [u8; 4] = [90, 225, 90, 255];
++const LIFE_HALF: [u8; 4] = [240, 210, 60, 255];
++const LIFE_LOW: [u8; 4] = [240, 70, 50, 255];
++const READY: [u8; 4] = [250, 200, 50, 255];
++const NO_GAUGE: [u8; 4] = [110, 85, 40, 255];
++const OUT: [u8; 4] = [240, 240, 240, 255];
++const EMPTY: [u8; 4] = [40, 45, 60, 255];
++const FILLING: [u8; 4] = [90, 150, 230, 255];
++const TICK: [u8; 4] = [20, 20, 20, 255];
++const POINT: [u8; 4] = [80, 220, 255, 255];
++const POINT_USED: [u8; 4] = [30, 50, 70, 255];
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::HashMap;
++
++    const OM: u32 = 0x08A0_0000;
++    const CHARS: u32 = 0x08B0_0000;
++
++    /// a fight in memory: per team the fighters' lives of 10000 and the assists as (cost, wait, on the field)
++    fn fight(teams: [(&[i32], &[(u8, i16, bool)], u8, i8); 2]) -> HashMap<u32, u32> {
++        let mut words = HashMap::from([(FIGHT_ON, 1), (OBJMGR, OM), (OM + OM_PHASE, 3), (OM + OM_CHARS, CHARS)]);
++        for (t, (fighters, assists, in_play, gauge)) in teams.into_iter().enumerate() {
++            let t = t as u32;
++            words.insert(OM + OM_FIGHTERS + t * 4, fighters.len() as u32);
++            words.insert(OM + OM_ASSISTS + t * 4, assists.len() as u32);
++            words.insert(OM + OM_IN_PLAY + t, in_play as u32);
++            words.insert(OM + OM_GAUGE + t, gauge as u8 as u32);
++            for (m, &life) in fighters.iter().enumerate() {
++                let character = CHARS + (t * 5 + m as u32) * CHAR_SIZE;
++                words.extend([(character + CHAR_LIFE, life as u32), (character + CHAR_FULL_LIFE, 10000), (character + CHAR_FIELD, 8)]);
++            }
++            for (j, &(cost, wait, out)) in assists.iter().enumerate() {
++                let m = (fighters.len() + j) as u32;
++                let character = CHARS + (t * 5 + m) * CHAR_SIZE;
++                words.extend([(character + CHAR_COST, cost as u32), (character + CHAR_FIELD, if out { 1 } else { 8 }), (character + CHAR_WAIT_LENGTH, 700)]);
++                words.insert(OM + OM_WAIT + t * 10 + m * 2, wait as u16 as u32);
++                // old memory where no wait has been yet
++                words.insert(OM + OM_WAIT_LENGTH + t * 10 + m * 2, if wait > 0 { 700 } else { 0x8A00 });
++            }
++        }
++        words
++    }
++
++    fn read(words: &HashMap<u32, u32>) -> Option<Hud> {
++        Hud::read(&mut |addr| words.get(&addr).copied().unwrap_or(0))
++    }
++
++    #[test]
++    fn nothing_outside_the_fighting() {
++        let mut words = fight([(&[10000], &[], 0, 7), (&[10000], &[], 0, 7)]);
++        assert!(read(&words).is_some());
++        words.insert(OM + OM_PHASE, 2);
++        assert_eq!(read(&words), None, "the intro");
++        words.insert(OM + OM_PHASE, 3);
++        words.insert(FIGHT_ON, 0);
++        assert_eq!(read(&words), None, "loading");
++        assert_eq!(read(&HashMap::new()), None);
++    }
++
++    #[test]
++    fn the_slots_are_the_team_in_pick_order() {
++        let words = fight([(&[9120, 9000], &[(1, 350, false), (3, 0, false)], 0, 7), (&[0, 5000], &[(4, 700, true)], 1, 3)]);
++        let hud = read(&words).unwrap();
++        assert_eq!(
++            hud.teams[0].slots,
++            vec![
++                Slot::Fighter { life: 0.912, in_play: true, wait: 0.0 },
++                Slot::Fighter { life: 0.9, in_play: false, wait: 0.0 },
++                Slot::Assist { state: Assist::Waiting(0.5), cost: 1 },
++                Slot::Assist { state: Assist::Ready, cost: 3 },
++            ]
++        );
++        assert_eq!(hud.teams[0].gauge, 7);
++        assert_eq!(
++            hud.teams[1].slots,
++            vec![
++                Slot::Fighter { life: 0.0, in_play: false, wait: 0.0 },
++                Slot::Fighter { life: 0.5, in_play: true, wait: 0.0 },
++                Slot::Assist { state: Assist::Out, cost: 4 },
++            ]
++        );
++    }
++
++    #[test]
++    fn an_assist_the_gauge_cannot_pay_for_is_not_ready() {
++        let hud = read(&fight([(&[10000], &[(4, 0, false), (3, 0, false)], 0, 3), (&[10000], &[], 0, 7)])).unwrap();
++        assert_eq!(hud.teams[0].slots[1], Slot::Assist { state: Assist::NoGauge, cost: 4 });
++        assert_eq!(hud.teams[0].slots[2], Slot::Assist { state: Assist::Ready, cost: 3 });
++    }
++
++    #[test]
++    fn the_shapes_stay_under_the_bars_and_the_sides_mirror() {
++        let hud = read(&fight([(&[9120, 9000], &[(1, 350, false), (3, 0, false)], 0, 7), (&[9120, 9000], &[(1, 350, false), (3, 0, false)], 0, 7)])).unwrap();
++        let shapes = hud.shapes();
++        let (left, right) = shapes.split_at(shapes.len() / 2);
++        for (a, b) in left.iter().zip(right) {
++            assert_eq!((b.x, b.y, b.w, b.h, b.color), (SCREEN.0 - a.x - a.w, a.y, a.w, a.h, a.color));
++        }
++        for shape in &shapes {
++            assert!(shape.y >= 32.0 && shape.y + shape.h <= 54.0, "under the game's bars, in the sky: {shape:?}");
++            assert!(shape.x >= 0.0 && shape.x + shape.w <= SCREEN.0);
++            // clear of the timer in the middle
++            assert!(shape.x + shape.w <= 170.0 || shape.x >= 230.0, "{shape:?}");
++        }
++        // the widest team there is, a fighter and four assists, or three fighters
++        let wide = read(&fight([(&[1, 1, 1], &[], 0, 7), (&[1], &[(1, 0, false); 4], 0, 7)])).unwrap();
++        assert!(wide.shapes().iter().all(|shape| shape.x + shape.w <= 170.0 || shape.x >= 230.0));
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b7afd85..b564771 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -6,6 +6,7 @@ mod camera;
+ mod cli;
+ mod gamepad;
+ mod gui;
++pub mod hud;
+ mod input;
+ mod library;
+ mod link;
+@@ -117,6 +118,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         layout: settings.layout,
+         scene: scene::Scene::default(),
+         showing: scene::Showing::default(),
++        hud: None,
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+         options,
+@@ -447,6 +449,8 @@ struct App {
+     scene: scene::Scene,
+     /// what the game showed after its last frame: `Screens::Follow` goes by it, and so does the title's confirm
+     showing: scene::Showing,
++    /// OPFG: our fight HUD as of the last frame, while a fight is on and the bottom screen's cards do not show
++    hud: Option<hud::Hud>,
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
+@@ -833,6 +837,7 @@ impl App {
+ 
+     fn back_to_library(&mut self) {
+         self.showing = scene::Showing::default();
++        self.hud = None;
+         self.game = None;
+         self.overlay_corner = None;
+         if let Some(room) = &self.room {
+@@ -1090,6 +1095,16 @@ impl App {
+             Some(game) => self.scene.showing(&mut game.system),
+             None => scene::Showing::default(),
+         };
++        // our HUD stands in for the cards of the bottom screen: only where the arrangement leaves that screen out
++        let cards_hidden = showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
++        let was_on = self.hud.is_some();
++        self.hud = match &mut self.game {
++            Some(game) if cards_hidden => hud::Hud::read(&mut |addr| game.system.memory.peek32(addr)),
++            _ => None,
++        };
++        if was_on != self.hud.is_some() {
++            log::info!(target: "opfg::hud", "our fight HUD is {}", if was_on { "off" } else { "on" });
++        }
+         if showing != self.showing {
+             let both = self.showing.both_screens();
+             self.showing = showing;
+@@ -1795,6 +1810,13 @@ impl App {
+             .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+             .map(ago);
+         let program_id = self.program_id();
++        // OPFG: our fight HUD, its boxes laid on the top screen where that is in the window
++        let hud = self.hud.as_ref().filter(|_| self.game.is_some()).zip(self.window.as_ref()).and_then(|(hud, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++            // the boxes are laid out for the screen upright
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (hud.shapes(), top))
++        });
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
+@@ -1818,6 +1840,17 @@ impl App {
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+                 Some((name, fps, recompiled)) => {
++                    if let Some((shapes, top)) = &hud {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let (sx, sy) = (top.width / hud::SCREEN.0, top.height / hud::SCREEN.1);
++                        for shape in shapes {
++                            let min = egui::pos2((top.x + shape.x * sx).round() / points, (top.y + shape.y * sy).round() / points);
++                            let max = egui::pos2((top.x + (shape.x + shape.w) * sx).round() / points, (top.y + (shape.y + shape.h) * sy).round() / points);
++                            let [r, g, b, a] = shape.color;
++                            painter.rect_filled(egui::Rect::from_min_max(min, max), 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
++                        }
++                    }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+-- 
+2.55.0.windows.2
+

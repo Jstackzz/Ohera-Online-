@@ -1,0 +1,478 @@
+From 3eb3a3d00c15cb9f250aeb7d759f6f1d36077861 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 12:28:07 -0500
+Subject: [PATCH 79/81] OPFG: players with and without Dragon Ball's files meet
+ in One Piece's roster
+
+The cards and the cost table that only a cross battle reads are hashed apart:
+mods= leaves them out, a session compares them when the teams make it a cross
+battle. One Piece's RomFS tables name them for everybody, since the game keeps
+those tables in its memory. The stage's name waits for the stage select.
+---
+ crates/zakuro-core/src/rollback/net.rs   | 92 +++++++++++++++++++-----
+ crates/zakuro-fs/src/cross.rs            | 57 +++++++++++++++
+ crates/zakuro-fs/src/layered.rs          | 62 +++++++++++++++-
+ crates/zakuro-fs/src/lib.rs              |  1 +
+ crates/zakuro/examples/online_picture.rs |  2 +-
+ crates/zakuro/src/faces.rs               | 17 +----
+ crates/zakuro/src/select.rs              | 10 ++-
+ 7 files changed, 202 insertions(+), 39 deletions(-)
+ create mode 100644 crates/zakuro-fs/src/cross.rs
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 35f9798..8d09279 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -521,8 +521,8 @@ impl About {
+ /// what a start state is made of besides the build, by name: the title's mods (every file laid over the game, by
+ /// path and bytes; the texture pack is not in a state), the 3D slider, and what the app named w/ session_name
+ fn names_of(system: &System) -> Vec<(String, u64)> {
+-    let mods = system.config.data_dir.as_deref().map_or(0, |data_dir| mods_hash(&crate::mods::dir(data_dir, system.kernel.program_id)));
+-    let mut named = vec![("mods".to_owned(), mods), ("3d".to_owned(), system.config.slider_3d.to_bits() as u64)];
++    let (mods, cross) = system.config.data_dir.as_deref().map_or((0, 0), |data_dir| mods_hashes(&crate::mods::dir(data_dir, system.kernel.program_id)));
++    let mut named = vec![("mods".to_owned(), mods), ("3d".to_owned(), system.config.slider_3d.to_bits() as u64), (CROSS_FILES.to_owned(), cross)];
+     named.extend(system.named.iter().cloned());
+     if let Some(more) = var("OPFG_TEST_NAMES") {
+         for (name, hash) in more.split(',').filter_map(|pair| pair.split_once(':')).filter_map(|(name, hash)| Some((name.trim(), number(hash)?))) {
+@@ -533,8 +533,23 @@ fn names_of(system: &System) -> Vec<(String, u64)> {
+     named
+ }
+ 
+-/// every file of a mods folder that changes the game or its files, by path and bytes: 0 w/o any
++/// the name of the files only a cross battle reads, in what a side says of itself
++const CROSS_FILES: &str = "cross";
++
++/// a file that One Piece reads in a cross battle alone: Dragon Ball's cards and its cost table, which a player has who
++/// owns that game too (zakuro-fs, cross.rs)
++fn cross_file(name: &str) -> bool {
++    name.strip_prefix("romfs/").is_some_and(zakuro_fs::cross::is)
++}
++
++/// every file of a mods folder that changes the game or its files, by path and bytes: 0 w/o any. w/o the files that only
++/// a cross battle reads, so players w/ and w/o them meet
+ pub fn mods_hash(dir: &std::path::Path) -> u64 {
++    mods_hashes(dir).0
++}
++
++/// that hash, and the one of the files only a cross battle reads
++pub fn mods_hashes(dir: &std::path::Path) -> (u64, u64) {
+     fn walk(dir: &std::path::Path, under: &str, files: &mut Vec<(String, PathBuf)>) {
+         let Ok(entries) = std::fs::read_dir(dir) else { return };
+         for entry in entries.flatten() {
+@@ -556,10 +571,15 @@ pub fn mods_hash(dir: &std::path::Path) -> u64 {
+         }
+     }
+     files.sort();
+-    files.iter().fold(0, |hash, (name, path)| {
+-        let bytes = std::fs::read(path).unwrap_or_default();
+-        super::combine(super::combine(super::combine(hash, super::hash64(name.as_bytes())), bytes.len() as u64), super::hash64(&bytes))
+-    })
++    let one_piece = zakuro_fs::cross::one_piece(dir);
++    let (cross, needed): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| one_piece && cross_file(name));
++    let hash = |files: Vec<(String, PathBuf)>| {
++        files.iter().fold(0, |hash, (name, path)| {
++            let bytes = std::fs::read(path).unwrap_or_default();
++            super::combine(super::combine(super::combine(hash, super::hash64(name.as_bytes())), bytes.len() as u64), super::hash64(&bytes))
++        })
++    };
++    (hash(needed), hash(cross))
+ }
+ 
+ /// both sides named that and the two differ (a side from before the names names none: not compared)
+@@ -574,12 +594,15 @@ fn other_mods(mine: &[(String, u64)], theirs: &[(String, u64)]) -> bool {
+ }
+ 
+ /// two sides that may not play each other though they start from the same memory: another app may run the same start
+-/// state on differently, and a file of the mods folder is read later
+-fn no_match(mine: &[(String, u64)], theirs: &[(String, u64)]) -> Option<&'static str> {
++/// state on differently, and a file of the mods folder is read later. `cross`: the teams make it a cross battle
++fn no_match(mine: &[(String, u64)], theirs: &[(String, u64)], cross: bool) -> Option<&'static str> {
+     if other("app", mine, theirs) {
+         return Some("the other player has another version of OPFG Online: both need the same one");
+     }
+-    other_mods(mine, theirs).then_some("the other side has other mods (the files in the mods folder)")
++    if other_mods(mine, theirs) {
++        return Some("the other side has other mods (the files in the mods folder)");
++    }
++    (cross && other(CROSS_FILES, mine, theirs)).then_some("the other side has other files of Dragon Ball's, or none: a cross battle needs the same on both")
+ }
+ 
+ /// two start states differ: which of the things both sides named is it. None when the other side named nothing
+@@ -592,7 +615,8 @@ fn what_differs(mine: &[(String, u64)], theirs: &[(String, u64)]) -> Option<Stri
+         "3d" => "another 3D setting".to_owned(),
+         name => format!("another {name}"),
+     };
+-    let both: Vec<&(String, u64)> = mine.iter().filter(|(name, _)| theirs.iter().any(|(their, _)| their == name)).collect();
++    // (the cross battle's files are in no start state)
++    let both: Vec<&(String, u64)> = mine.iter().filter(|(name, _)| name != CROSS_FILES && theirs.iter().any(|(their, _)| their == name)).collect();
+     let differ: Vec<String> = both.iter().filter(|(name, hash)| !theirs.contains(&(name.clone(), *hash))).map(|(name, _)| other(name)).collect();
+     if !differ.is_empty() {
+         return Some(differ.join(" and "));
+@@ -1523,7 +1547,7 @@ impl Net {
+             .as_deref()
+             .filter(|_| playing)
+             .and_then(About::from_bytes)
+-            .and_then(|theirs| self.about.as_ref().and_then(|mine| no_match(&mine.named, &theirs.named)));
++            .and_then(|theirs| self.about.as_ref().and_then(|mine| no_match(&mine.named, &theirs.named, self.ids.cross(&mine.team) || self.ids.cross(&theirs.team))));
+         if let Some(why) = differ {
+             self.finish(system, link, End::Refused(why.to_owned()));
+             return false;
+@@ -1534,7 +1558,7 @@ impl Net {
+                 let theirs = live.peer.their_about.as_deref().and_then(About::from_bytes).map(|about| about.named).unwrap_or_default();
+                 let mine = self.about.as_ref().map(|about| about.named.clone()).unwrap_or_default();
+                 if other("app", &mine, &theirs) {
+-                    reason = no_match(&mine, &theirs).unwrap_or_default().to_owned();
++                    reason = no_match(&mine, &theirs, false).unwrap_or_default().to_owned();
+                 } else if let Some(what) = what_differs(&mine, &theirs) {
+                     reason = format!("the other side has {what}");
+                 }
+@@ -2375,10 +2399,16 @@ mod tests {
+         assert!(!other_mods(&mine.named, &[]));
+         // the app too, also w/ equal start states, and it is said first
+         let app = |hash, mods| vec![("app".to_owned(), hash), ("mods".to_owned(), mods)];
+-        assert_eq!(no_match(&app(1, 5), &app(1, 5)), None);
+-        assert_eq!(no_match(&app(1, 5), &mine.named), None);
+-        assert!(no_match(&app(1, 5), &app(2, 6)).unwrap().contains("another version of OPFG Online"));
+-        assert!(no_match(&app(1, 5), &app(1, 6)).unwrap().contains("other mods"));
++        assert_eq!(no_match(&app(1, 5), &app(1, 5), true), None);
++        assert_eq!(no_match(&app(1, 5), &mine.named, true), None);
++        // Dragon Ball's files: compared for a cross battle alone, and never named as what a start state differs in
++        let files = |hash| vec![("mods".to_owned(), 5), ("3d".to_owned(), 0), ("save".to_owned(), 9), (CROSS_FILES.to_owned(), hash)];
++        assert_eq!(no_match(&files(7), &files(0), false), None);
++        assert!(no_match(&files(7), &files(0), true).unwrap().contains("Dragon Ball's"));
++        assert_eq!(no_match(&files(7), &files(7), true), None);
++        assert!(what_differs(&files(7), &files(0)).unwrap().starts_with("another start state"));
++        assert!(no_match(&app(1, 5), &app(2, 6), false).unwrap().contains("another version of OPFG Online"));
++        assert!(no_match(&app(1, 5), &app(1, 6), false).unwrap().contains("other mods"));
+         let other = |named: &[(&str, u64)]| what_differs(&mine.named, &about(named).named).unwrap();
+         assert_eq!(other(&[("mods", 6), ("3d", 0), ("save", 9)]), "other mods (the files in the mods folder)");
+         assert_eq!(other(&[("mods", 5), ("3d", 1), ("save", 8)]), "another 3D setting and another save");
+@@ -2425,6 +2455,34 @@ mod tests {
+         assert!(watch.take().is_err());
+     }
+ 
++    #[test]
++    fn the_files_of_a_cross_battle_are_hashed_apart() {
++        let root = std::env::temp_dir().join(format!("opfg-mods-{}", std::process::id()));
++        let lay = |title: &str, name: &str, bytes: &[u8]| {
++            let path = root.join(title).join("romfs").join("data_n3ds").join(name);
++            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++            std::fs::write(path, bytes).unwrap();
++        };
++        let of = |title: &str| mods_hashes(&root.join(title));
++        let (op, db) = ("000400000018EA00", "0004000000163C00");
++        for title in [op, db] {
++            lay(title, "gr/gr_johchu_jpn.pac", b"words");
++        }
++        let (without, theirs) = (of(op), of(db));
++        assert_eq!((without.1, without.0 != 0, without.0), (0, true, theirs.0));
++        for title in [op, db] {
++            lay(title, "Bottom/char/ch_P_GKN_EX.hip", b"a card");
++            lay(title, "DBZ_AllCharRatioList_JP.dat", b"costs");
++        }
++        // One Piece: the same mods as before, and files for a cross battle. Dragon Ball reads those itself
++        assert!(of(op).0 == without.0 && of(op).1 != 0);
++        assert!(of(db).0 != theirs.0 && of(db).1 == 0);
++        // any other file counts as before
++        lay(op, "Bottom/op_char/char_B_lufy.hip", b"a card");
++        assert!(of(op).0 != without.0);
++        std::fs::remove_dir_all(&root).unwrap();
++    }
++
+     #[test]
+     fn a_cross_battle_has_six_stages_in_one_piece() {
+         let one_piece = Ids::parse("fighters=500..523;assists=523..625,25..49,51..104;guests=200..225").unwrap();
+diff --git a/crates/zakuro-fs/src/cross.rs b/crates/zakuro-fs/src/cross.rs
+new file mode 100644
+index 0000000..a02e51b
+--- /dev/null
++++ b/crates/zakuro-fs/src/cross.rs
+@@ -0,0 +1,57 @@
++//! OPFG: the files that One Piece: Great Pirate Colosseum reads in a cross battle alone and does not have itself, the
++//! cards of Dragon Ball's members and that game's table of costs. a player who owns Dragon Ball too has them in the mods
++//! folder (tools\formats\cross_cards.py in the OPFG repository). the game keeps the tables of its RomFS in its
++//! memory, so w/ them there the memory of two players would differ from the first frame on: the tables name them for
++//! everybody (layered.rs), w/ nothing behind a name whose file is not there
++
++/// Dragon Ball's 25 fighters, ids 0 to 24 (its files have the names in capitals)
++pub const GUESTS: [&str; 25] = [
++    "gkn", "crr", "gsn", "pic", "rad", "nap", "vgn", "gnu", "frz", "gks", "vgs", "trk", "jet", "gss", "cel", "ghn", "ghs", "buz", "buj", "gtk", "gkg", "bil",
++    "bdk", "bri", "sgs",
++];
++/// Dragon Ball's assists, ids 25 to 154; eight of the ids are no assist
++pub const GUEST_ASSISTS: [&str; 130] = [
++    "kar", "kib", "den", "drw", "akk", "ubu", "kuu", "gur", "ymu", "ggs", "ggf", "zab", "jis", "sus", "jac", "jan", "cej", "gyn",
++    "dab", "tur", "chi", "dod", "trs", "bat", "", "", "pik", "vid", "pid", "pil", "hir", "frs", "frt", "vgm", "ves", "boj",
++    "bua", "msa", "mpo", "mfr", "mku", "yaj", "yam", "rik", "kme", "gkb", "gkf", "sai", "jtt", "jst", "jnn", "gts", "sgg", "sis",
++    "ten", "umi", "kin", "sin", "hci", "frf", "dbr", "jsn", "tpp", "rok", "ana", "whi", "uro", "ura", "gud", "spo", "cef", "ces",
++    "tap", "cic", "dge", "bab", "bub", "pan", "pua", "", "blu", "bul", "lun", "kai", "eld", "", "cya", "vgf", "tni", "ubs",
++    "jes", "mit", "jak", "gin", "gka", "ooz", "ykn", "", "", "vsg", "gfr", "", "gaj", "rus", "tus", "uus", "ros", "cus",
++    "shn", "", "scv", "vgd", "crp", "mra", "tow", "mss", "ske", "oyk", "tki", "tim", "sbt", "brf", "ghf", "snp", "vds", "btm",
++    "fro", "mgt", "kyb", "hit",
++];
++
++/// the folder of One Piece's mods
++const ONE_PIECE: &str = "000400000018EA00";
++/// in its RomFS: the folder of the cards, and the table of costs w/ its size
++const CARDS: &str = "data_n3ds/Bottom/char";
++const COSTS: (&str, u64) = ("data_n3ds/DBZ_AllCharRatioList_JP.dat", 223);
++/// the sizes of an assist's card and of a fighter's, 128 x 128 and 128 x 256 of a byte a pixel after their header
++const ASSIST_CARD: u64 = 17424;
++const FIGHTER_CARD: u64 = 33808;
++
++/// that mods folder is One Piece's
++pub fn one_piece(dir: &std::path::Path) -> bool {
++    dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(ONE_PIECE))
++}
++
++/// a path in its RomFS is one of them
++pub fn is(path: &str) -> bool {
++    files().iter().any(|(file, _)| file.eq_ignore_ascii_case(path))
++}
++
++/// all of them, w/ the size each has
++pub fn files() -> Vec<(String, u64)> {
++    let mut files = vec![(COSTS.0.to_owned(), COSTS.1)];
++    for (id, name) in GUEST_ASSISTS.iter().enumerate().filter(|(_, name)| !name.is_empty()) {
++        // (two members' files are not named as they are: both programs have that exception in their code)
++        let name = if id == 100 { "GFZ".to_owned() } else { name.to_ascii_uppercase() };
++        files.push((format!("{CARDS}/ch_A_{name}.hip"), ASSIST_CARD));
++    }
++    for (id, name) in GUESTS.iter().enumerate() {
++        let name = if id == 23 { "BRL".to_owned() } else { name.to_ascii_uppercase() };
++        files.push((format!("{CARDS}/ch_P_{name}.hip"), FIGHTER_CARD));
++        files.push((format!("{CARDS}/ch_P_{name}_EX.hip"), FIGHTER_CARD));
++    }
++    files
++}
+diff --git a/crates/zakuro-fs/src/layered.rs b/crates/zakuro-fs/src/layered.rs
+index 67b4eb1..be526ce 100644
+--- a/crates/zakuro-fs/src/layered.rs
++++ b/crates/zakuro-fs/src/layered.rs
+@@ -33,6 +33,8 @@ enum Source {
+     Host(PathBuf),
+     /// a patched file, kept whole
+     Memory(Vec<u8>),
++    /// OPFG: a file the tables name and nobody has put there (cross.rs), zeros
++    Missing,
+ }
+ 
+ /// a stretch of the layered image after the metadata
+@@ -66,6 +68,12 @@ impl Layered {
+         let mut changes = Changes::default();
+         let files = dir.join("romfs");
+         if files.is_dir() {
++            // (b4 the mod's own, so the tables come out the same w/ and w/o them)
++            if crate::cross::one_piece(dir) {
++                for (path, size) in crate::cross::files() {
++                    tree.expect(content, &path, size);
++                }
++            }
+             tree.lay(&files, content, &mut changes)?;
+         }
+         let patches = dir.join("romfs_ext");
+@@ -122,6 +130,7 @@ impl Layered {
+                 }
+                 Source::Memory(data) => dest.copy_from_slice(&data[within as usize..within as usize + dest.len()]),
+                 Source::Host(path) => read_host(path, within, dest),
++                Source::Missing => {}
+             }
+         }
+         count
+@@ -156,7 +165,7 @@ impl Layered {
+         let piece = self.pieces.iter().find(|piece| piece.start == start && piece.size == size)?;
+         let mut bytes = vec![0; size as usize];
+         match &piece.source {
+-            Source::Image(_) => return None,
++            Source::Image(_) | Source::Missing => return None,
+             Source::Memory(data) => bytes.copy_from_slice(data),
+             Source::Host(path) => read_host(path, 0, &mut bytes),
+         }
+@@ -225,6 +234,24 @@ impl Tree {
+         by(&|other| other == name).or_else(|| by(&|other| other.eq_ignore_ascii_case(name)))
+     }
+ 
++    /// a file that the tables have whether or not the mod puts it there
++    fn expect(&mut self, mut at: usize, path: &str, size: u64) {
++        let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
++        for folder in folders.split('/').filter(|folder| !folder.is_empty()) {
++            at = self.find_dir(at, folder).unwrap_or_else(|| {
++                self.dirs.push(dir(folder.to_owned(), at));
++                let child = self.dirs.len() - 1;
++                self.dirs[at].children.push(child);
++                child
++            });
++        }
++        if self.find_file(at, name).is_none() {
++            self.leaves.push(Leaf { name: name.to_owned(), size, game: None, modded: Some(Source::Missing) });
++            let leaf = self.leaves.len() - 1;
++            self.dirs[at].files.push(leaf);
++        }
++    }
++
+     /// the mod's files in host, over the directory at
+     fn lay(&mut self, host: &Path, at: usize, changes: &mut Changes) -> Result<(), FsError> {
+         for (path, name) in entries(host)? {
+@@ -244,9 +271,12 @@ impl Tree {
+             let size = std::fs::metadata(&path)?.len();
+             match self.find_file(at, &name) {
+                 Some(leaf) => {
++                    match self.leaves[leaf].modded {
++                        Some(Source::Missing) => changes.added += 1,
++                        _ => changes.replaced += 1,
++                    }
+                     self.leaves[leaf].size = size;
+                     self.leaves[leaf].modded = Some(Source::Host(path));
+-                    changes.replaced += 1;
+                 }
+                 None => {
+                     let leaf = self.leaves.len();
+@@ -308,6 +338,7 @@ impl Tree {
+         match (&leaf.modded, leaf.game) {
+             (Some(Source::Host(path)), _) => Ok(std::fs::read(path)?),
+             (Some(Source::Memory(data)), _) => Ok(data.clone()),
++            (Some(Source::Missing), _) => Ok(Vec::new()),
+             (_, Some(at)) => {
+                 let start = (romfs.base + romfs.header.file_data_offset as u64 + at) as usize;
+                 let bytes = image.get(start..start + leaf.size as usize);
+@@ -434,6 +465,33 @@ mod tests {
+         Some(image[start..start + entry.data_size as usize].to_vec())
+     }
+ 
++    #[test]
++    fn the_cross_battle_s_files_change_no_table() {
++        let image = game(&[("data_n3ds/Bottom/own.hip", b"own"), ("data_n3ds/words.pac", b"words")]);
++        let romfs = RomFs::parse_level3(&image, 0).unwrap();
++        let card = "data_n3ds/Bottom/char/ch_P_GKN_EX.hip";
++        let size = crate::cross::files().iter().find(|(path, _)| path == card).unwrap().1 as usize;
++        let lay = |cards: bool| {
++            let mods = folder(if cards { "cross/000400000018EA00" } else { "plain/000400000018EA00" });
++            put(&mods, "romfs/data_n3ds/words.pac", b"English");
++            if cards {
++                put(&mods, &format!("romfs/{card}"), &vec![7; size]);
++            }
++            Layered::new(&romfs, &image, &mods).unwrap().unwrap()
++        };
++        let (with, without) = (lay(true), lay(false));
++        // the tables and the size are the same; the card is there, or nothing is
++        assert!(with.meta == without.meta && with.size == without.size);
++        assert_eq!(with.modded_files(|path| path == card), [(card.to_owned(), vec![7; size])]);
++        assert!(without.modded_files(|path| path == card).is_empty());
++        assert_eq!(file(&whole(&without, &image), card).unwrap(), vec![0; size]);
++        assert_eq!((with.changes.added, without.changes.added, without.changes.replaced), (1, 0, 1));
++        // another game's folder names only what is in it
++        let mods = folder("cross/0004000000163C00");
++        put(&mods, "romfs/data_n3ds/words.pac", b"English");
++        assert!(Layered::new(&romfs, &image, &mods).unwrap().unwrap().meta.len() < with.meta.len());
++    }
++
+     #[test]
+     fn a_mod_replaces_adds_patches_and_removes_files() {
+         let image = game(&[
+diff --git a/crates/zakuro-fs/src/lib.rs b/crates/zakuro-fs/src/lib.rs
+index 673fc6a..0b1b1a4 100644
+--- a/crates/zakuro-fs/src/lib.rs
++++ b/crates/zakuro-fs/src/lib.rs
+@@ -2,6 +2,7 @@
+ //! RomFS and the BLZ compression the CTR SDK applies to .code
+ 
+ pub mod cia;
++pub mod cross;
+ pub mod dlp;
+ pub mod exefs;
+ pub mod layered;
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 712453f..a00c35b 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -67,7 +67,7 @@ fn main() {
+     // our list beside the top screen
+     let ids = |name: &str| named(name).map_or(Vec::new(), |list| list.split(',').filter(|piece| !piece.is_empty()).map(str::to_owned).collect::<Vec<_>>());
+     let list = named("list").map(|kind| match kind {
+-        "stages" => zakuro::select::List::Stages(zakuro::select::Stages { count: named("count").map_or(15, |_| number("count") as usize), first: number("first") as usize, cursor: number("cursor") as usize, cross: named("cross").is_some() }),
++        "stages" => zakuro::select::List::Stages(zakuro::select::Stages { count: named("count").map_or(15, |_| number("count") as usize), first: number("first") as usize, cursor: number("cursor") as usize, cross: named("cross").is_some(), up: true }),
+         "crews" => {
+             let rows: Vec<Vec<(u32, u32)>> = ids("rows")
+                 .iter()
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+index 1e31789..c9e5860 100644
+--- a/crates/zakuro/src/faces.rs
++++ b/crates/zakuro/src/faces.rs
+@@ -6,24 +6,9 @@
+ 
+ use std::collections::HashMap;
+ 
++use zakuro_fs::cross::{GUESTS, GUEST_ASSISTS};
+ use zakuro_gpu::texture::{sample_texel, TextureFormat};
+ 
+-/// Dragon Ball's 25 fighters, ids 0 to 24 (its files have the names in capitals)
+-const GUESTS: [&str; 25] = [
+-    "gkn", "crr", "gsn", "pic", "rad", "nap", "vgn", "gnu", "frz", "gks", "vgs", "trk", "jet", "gss", "cel", "ghn", "ghs", "buz", "buj", "gtk", "gkg", "bil",
+-    "bdk", "bri", "sgs",
+-];
+-/// Dragon Ball's assists, ids 25 to 154; eight of the ids are no assist
+-const GUEST_ASSISTS: [&str; 130] = [
+-    "kar", "kib", "den", "drw", "akk", "ubu", "kuu", "gur", "ymu", "ggs", "ggf", "zab", "jis", "sus", "jac", "jan", "cej", "gyn",
+-    "dab", "tur", "chi", "dod", "trs", "bat", "", "", "pik", "vid", "pid", "pil", "hir", "frs", "frt", "vgm", "ves", "boj",
+-    "bua", "msa", "mpo", "mfr", "mku", "yaj", "yam", "rik", "kme", "gkb", "gkf", "sai", "jtt", "jst", "jnn", "gts", "sgg", "sis",
+-    "ten", "umi", "kin", "sin", "hci", "frf", "dbr", "jsn", "tpp", "rok", "ana", "whi", "uro", "ura", "gud", "spo", "cef", "ces",
+-    "tap", "cic", "dge", "bab", "bub", "pan", "pua", "", "blu", "bul", "lun", "kai", "eld", "", "cya", "vgf", "tni", "ubs",
+-    "jes", "mit", "jak", "gin", "gka", "ooz", "ykn", "", "", "vsg", "gfr", "", "gaj", "rus", "tus", "uus", "ros", "cus",
+-    "shn", "", "scv", "vgd", "crp", "mra", "tow", "mss", "ske", "oyk", "tki", "tim", "sbt", "brf", "ghf", "snp", "vds", "btm",
+-    "fro", "mgt", "kyb", "hit",
+-];
+ const FIRST_GUEST_ASSIST: u32 = 25;
+ 
+ /// One Piece's fighters, ids 500 to 522
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index c87a3ae..fff3f70 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -105,6 +105,8 @@ pub const CREW_BUTTON: (u16, u16) = (42, 172);
+ const STAGESEL: u32 = 0x0052_6A58;
+ /// in it: how many stages the list has (15), the cursor's row on the screen and how far the list is scrolled (seen)
+ const STAGES: u32 = 0x23F;
++/// the stage select's layout, 0 till it is loaded (seen in the harness)
++const STAGE_LAYOUT: u32 = 0x244;
+ const STAGE_ROW: u32 = 0x240;
+ const STAGE_SCROLL: u32 = 0x241;
+ 
+@@ -258,6 +260,8 @@ pub struct Stages {
+     pub cursor: usize,
+     /// a cross battle's: fewer stages, w/ names of their own
+     pub cross: bool,
++    /// its picture is loaded (the game says NOW LOADING before that)
++    pub up: bool,
+ }
+ 
+ /// a menu of Dragon Ball's (Dragon Ball Z: Extreme Butoden, Japan, 1.6.0) as rows of words beside the top screen:
+@@ -716,7 +720,7 @@ impl Stages {
+         }
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let (count, row, first) = (byte(select + STAGES) as usize, byte(select + STAGE_ROW) as usize, byte(select + STAGE_SCROLL) as usize);
+-        (count > 0 && count <= MOST && row < SHOWN && first + row < count).then_some(Stages { count, first, cursor: row, cross: false })
++        (count > 0 && count <= MOST && row < SHOWN && first + row < count).then_some(Stages { count, first, cursor: row, cross: false, up: read(select + STAGE_LAYOUT) != 0 })
+     }
+ 
+     /// the list of a cross battle: its stages are the first ones of the game's list (link.rs keeps the cursor there),
+@@ -967,7 +971,7 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             // the name of the stage under the cursor on the game's picture of it, where the game has it: the picture
+             // is away for a second after every move while the game loads the next one, and the name with it
+             let here = (stages.first + stages.cursor) as u32;
+-            if let Some(name) = names.and_then(|names| if stages.cross { names.cross_stage(here) } else { names.stage(here) }) {
++            if let Some(name) = names.filter(|_| stages.up).and_then(|names| if stages.cross { names.cross_stage(here) } else { names.stage(here) }) {
+                 let (x, y, wide, high) = STAGE_NAME;
+                 canvas.framed(x, y, wide, high, RED_DARK, 0.95);
+                 fitted(&canvas, x + wide / 2.0, y + high / 2.0 + 0.5, Align2::CENTER_CENTER, name, 14.0, WHITE, wide - 12.0);
+@@ -1487,7 +1491,7 @@ mod tests {
+         memory.word(STAGESEL, OBJECT);
+         memory.put(OBJECT + STAGES, &[15, 4, 2]);
+         let stages = Stages::read(&mut memory.read()).expect("a list");
+-        assert_eq!(stages, Stages { count: 15, first: 2, cursor: 4, cross: false });
++        assert_eq!(stages, Stages { count: 15, first: 2, cursor: 4, cross: false, up: false });
+         // a cross battle has the first six, and the cursor on its way up from below them is not drawn past the list
+         assert_eq!(List::Stages(stages.cross(6)).to_string(), "stages of a cross battle, 6 rows from 2, the cursor on stage 6");
+         assert_eq!(List::Stages(stages).to_string(), "stages, 15 rows from 2, the cursor on stage 6");
+-- 
+2.55.0.windows.2
+

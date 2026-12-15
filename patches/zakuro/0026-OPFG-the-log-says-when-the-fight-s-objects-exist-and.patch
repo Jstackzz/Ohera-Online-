@@ -1,0 +1,46 @@
+From 2a01440282ec006a97a7a969e7b9699097a91965 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 11:18:21 -0500
+Subject: [PATCH 26/81] OPFG: the log says when the fight's objects exist and
+ when they are gone
+
+what the wide view goes by, next to the lines of the scene and of the view itself
+---
+ crates/zakuro/src/lib.rs | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 69efdf1..03a3c3b 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -125,6 +125,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         cards: cards::Cards::default(),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
++        fight_on: false,
+         wide_set: settings.wide,
+         wide_on: false,
+         wide_shown: false,
+@@ -465,6 +466,8 @@ struct App {
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
++    /// OPFG: the fight's objects existed after the last frame (hud::FIGHT_ON), for the log
++    fight_on: bool,
+     /// OPFG: the setting `wide` as the window was sized by it
+     wide_set: bool,
+     /// OPFG: the game draws the top screen's scene 16:9 from its next frame on (a fight w/ the setting `wide`)
+@@ -1119,6 +1122,10 @@ impl App {
+             Some(game) => game.system.memory.peek32(hud::FIGHT_ON) == 1,
+             None => false,
+         };
++        if fight_on != self.fight_on {
++            self.fight_on = fight_on;
++            log::info!(target: "opfg::scene", "the fight's objects {}", if fight_on { "exist" } else { "are gone" });
++        }
+         self.set_wide(self.active.wide && scene::wide(showing, fight_on));
+         // our HUD stands in for the cards of the bottom screen: only where the arrangement leaves that screen out
+         let cards_hidden = showing == (scene::Showing::Fight { paused: false }) && matches!(self.layout, Screens::Follow | Screens::TopOnly);
+-- 
+2.55.0.windows.2
+

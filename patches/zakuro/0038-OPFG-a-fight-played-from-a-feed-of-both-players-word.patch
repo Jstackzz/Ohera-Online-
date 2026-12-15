@@ -1,0 +1,1207 @@
+From 218adae8f1b7d6f4bb7ec7a6e3bbe763d6d7a4ea Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 00:07:22 -0500
+Subject: [PATCH 38/81] OPFG: a fight played from a feed of both players' words
+ (watching, replays); the greeting says what differs
+
+A session's log is a feed: its f, m, w, h lines and a new e line at the end
+(rollback/feed.rs). System::watch_start plays a fight from one, a file that may
+still grow or bytes handed over by the app: the players' own states, every hash
+of the feed held against the console's, a buffer of frames against a feed that
+comes in pieces, frames run w/o being shown when it is behind, a clean end when
+the feed is cut. watch_feed, watch_close, watch_seek, watching.
+
+The greeting and the record line carry what the start state is made of by name
+(the mods folder's files, the 3D slider, what the app names w/ session_name):
+when two start states differ the refusal says which of these it is.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/examples/boot.rs     |  33 ++
+ crates/zakuro-core/src/lib.rs           |   3 +
+ crates/zakuro-core/src/rollback.rs      |   3 +-
+ crates/zakuro-core/src/rollback/feed.rs | 153 ++++++
+ crates/zakuro-core/src/rollback/net.rs  | 687 +++++++++++++++++++++++-
+ 5 files changed, 863 insertions(+), 16 deletions(-)
+ create mode 100644 crates/zakuro-core/src/rollback/feed.rs
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 49210d9..6e82349 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -314,6 +314,35 @@ fn main() {
+         }
+         session_on = true;
+     }
++    // OPFG_TEST_WATCH=feed[,follow[,behind[,view]]] plays a fight from a feed file w/ the call the app uses (watch_start):
++    // follow 1 reads on while the file grows, behind is the frames it stays back. OPFG_TEST_STATE and OPFG_TEST_LOG as
++    // above. OPFG_TEST_SEEK=frame runs the first match up to that frame w/o showing it
++    if let Ok(spec) = std::env::var("OPFG_TEST_WATCH") {
++        use zakuro_core::rollback::WatchSetup;
++        let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
++        let part = |at: usize| parts.get(at).and_then(|part| part.parse::<u32>().ok()).unwrap_or(0);
++        let Some(start_state) = std::env::var_os("OPFG_TEST_STATE") else {
++            eprintln!("OPFG_TEST_WATCH w/o OPFG_TEST_STATE");
++            std::process::exit(1);
++        };
++        let setup = WatchSetup {
++            start_state: start_state.into(),
++            feed: Some(parts[0].into()),
++            follow: part(1) != 0,
++            behind: part(2),
++            view: part(3) as u8,
++            log: std::env::var_os("OPFG_TEST_LOG").map(Into::into),
++        };
++        if let Err(error) = system.watch_start(setup) {
++            eprintln!("watch: could not start, {error}");
++            std::process::exit(1);
++        }
++        if let Some(frame) = std::env::var("OPFG_TEST_SEEK").ok().and_then(|frame| frame.parse().ok()) {
++            system.watch_seek(frame);
++        }
++        session_on = true;
++    }
++    let mut watch_was = (false, false);
+     let session_choices: Option<Vec<zakuro_core::rollback::Choice>> = std::env::var("OPFG_TEST_CHOOSE").ok().map(|list| {
+         list.split(',').map(|word| if word.trim() == "again" { zakuro_core::rollback::Choice::Again } else { zakuro_core::rollback::Choice::Leave }).collect()
+     });
+@@ -477,6 +506,10 @@ fn main() {
+             session_picked = count;
+             println!("pick: frame {executed}: stage select {count}, {team:?}");
+         }
++        if let Some(watching) = system.watching().filter(|watching| (watching.waiting, watching.catching_up) != watch_was) {
++            watch_was = (watching.waiting, watching.catching_up);
++            println!("session: frame {executed}: {watching:?}");
++        }
+         if session_on {
+             use zakuro_core::rollback::{Choice, SessionState};
+             let state = system.session_state();
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 6bac04e..edb77cd 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -217,6 +217,8 @@ pub struct System {
+     /// the link to the game's hand-written functions in the recompiled lib, and the network fight they make (same)
+     pub(crate) link: Option<rollback::Link>,
+     pub(crate) net: Option<Box<rollback::net::Net>>,
++    /// more of what a session's greeting says this PC's start state is made of (System::session_name)
++    pub(crate) named: Vec<(String, u64)>,
+ }
+ 
+ /// cycles per frame of the screens, they refresh at 268111856 / 4481136 so ~59.83 Hz not 60
+@@ -298,6 +300,7 @@ impl System {
+             rollback: rollback::Rollback::from_env(),
+             link: None,
+             net: rollback::net::Net::from_env(),
++            named: Vec::new(),
+         }
+     }
+ 
+diff --git a/crates/zakuro-core/src/rollback.rs b/crates/zakuro-core/src/rollback.rs
+index 46fb9a9..c6b4acf 100644
+--- a/crates/zakuro-core/src/rollback.rs
++++ b/crates/zakuro-core/src/rollback.rs
+@@ -3,13 +3,14 @@
+ 
+ mod canon;
+ mod checkpoint;
++pub(crate) mod feed;
+ pub mod link;
+ pub(crate) mod net;
+ pub mod regions;
+ 
+ pub use checkpoint::{Rollback, Stats, Times};
+ pub use link::{GameLink, GameTeam, Link};
+-pub use net::{encode, Choice, End, Record, SessionSetup, SessionState, Team};
++pub use net::{encode, mods_hash, Choice, End, Record, SessionSetup, SessionState, Team, WatchSetup, Watching};
+ pub use regions::Regions;
+ 
+ /// ns the frames run again spent on the GPU's command lists and on the DSP's sound so far, to see what such a frame costs
+diff --git a/crates/zakuro-core/src/rollback/feed.rs b/crates/zakuro-core/src/rollback/feed.rs
+new file mode 100644
+index 0000000..6b2e3dd
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback/feed.rs
+@@ -0,0 +1,153 @@
++//! a fight as a feed of lines: what a session writes to its log and what a watcher or a replay plays from
++//!
++//!   f 1 build=... start=... stage=... rounds=... time=... p1=... p2=... x1=... x2=... [name=hash ...]
++//!                               the fight (net.rs, Record), once, first
++//!   m <number> <four seed words>   a match begins: frame 0 is next
++//!   w <frame> <word0> <word1>      both players' words of a frame, in hex, the frames in order
++//!   h <frame> <hash>               the state b4 that frame (the lib's own memory list), now and then, for checking
++//!   e <why>                        the session is over: left, gone, refused, desync, failed. nothing follows
++//!
++//! lines that begin w/ anything else (`#` for people, `s`) are passed over. on disk it is the session's log as it is;
++//! on the wire it is the same lines in any pieces: a piece may end in the middle of a line
++
++use std::collections::VecDeque;
++use std::fs::File;
++use std::io::Read;
++use std::path::Path;
++
++use opfg_session::Word;
++
++use super::net::Record;
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) enum Line {
++    Record(Box<Record>),
++    Match { number: u32, seeds: [[u32; 2]; 2] },
++    Words { frame: u32, words: [Word; 2] },
++    Hash { frame: u32, hash: u64 },
++    End(String),
++}
++
++impl Line {
++    /// Ok(None) for a line that is not the feed's; Err for one of the feed's that cannot be read
++    fn parse(line: &str) -> Result<Option<Line>, String> {
++        let mut parts = line.split_whitespace();
++        let bad = || format!("a line of the feed cannot be read: {}", line.chars().take(60).collect::<String>());
++        let hex32 = |part: Option<&str>| part.and_then(|part| u32::from_str_radix(part, 16).ok());
++        Ok(Some(match parts.next() {
++            Some("f") => Line::Record(Box::new(Record::parse(line).ok_or_else(bad)?)),
++            Some("m") => {
++                let number = parts.next().and_then(|part| part.parse().ok()).ok_or_else(bad)?;
++                let mut seed = || hex32(parts.next()).ok_or_else(bad);
++                Line::Match { number, seeds: [[seed()?, seed()?], [seed()?, seed()?]] }
++            }
++            Some("w") => {
++                let frame = parts.next().and_then(|part| part.parse().ok()).ok_or_else(bad)?;
++                let mut word = || parts.next().and_then(|part| Word::from_str_radix(part, 16).ok()).ok_or_else(bad);
++                Line::Words { frame, words: [word()?, word()?] }
++            }
++            Some("h") => {
++                let frame = parts.next().and_then(|part| part.parse().ok()).ok_or_else(bad)?;
++                Line::Hash { frame, hash: parts.next().and_then(|part| u64::from_str_radix(part, 16).ok()).ok_or_else(bad)? }
++            }
++            Some("e") => Line::End(parts.collect::<Vec<_>>().join(" ")),
++            _ => return Ok(None),
++        }))
++    }
++}
++
++/// the lines that came and were not taken yet
++#[derive(Default)]
++pub(crate) struct Feed {
++    /// a file that is read on from where the last read ended (it may still grow)
++    file: Option<File>,
++    /// the beginning of a line whose end did not come yet
++    rest: Vec<u8>,
++    pub lines: VecDeque<Line>,
++    /// nothing more will come
++    pub closed: bool,
++    /// a line that could not be read: the feed is not followed past it
++    pub bad: Option<String>,
++    pub bytes: u64,
++}
++
++impl Feed {
++    pub fn open(path: &Path) -> std::io::Result<Feed> {
++        Ok(Feed { file: Some(File::open(path)?), ..Feed::default() })
++    }
++
++    /// more of the feed, in any pieces
++    pub fn push(&mut self, bytes: &[u8]) {
++        self.bytes += bytes.len() as u64;
++        self.rest.extend_from_slice(bytes);
++        while let Some(end) = self.rest.iter().position(|&byte| byte == b'\n') {
++            let line: Vec<u8> = self.rest.drain(..=end).collect();
++            if self.bad.is_some() {
++                continue;
++            }
++            match Line::parse(String::from_utf8_lossy(&line).trim()) {
++                Ok(Some(line)) => self.lines.push_back(line),
++                Ok(None) => {}
++                Err(bad) => self.bad = Some(bad),
++            }
++        }
++    }
++
++    /// what the file got since the last time. true when something came
++    pub fn poll(&mut self) -> bool {
++        let Some(file) = &mut self.file else { return false };
++        let mut more = Vec::new();
++        match file.read_to_end(&mut more) {
++            Ok(_) if !more.is_empty() => {
++                self.push(&more);
++                true
++            }
++            Ok(_) => false,
++            Err(error) => {
++                self.bad.get_or_insert(format!("the feed's file cannot be read, {error}"));
++                false
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_feed_comes_in_any_pieces() {
++        let text = "# for people\nm 1 0000000a 0000000b 0000000c 0000000d\nh 0 00000000000000ff\nw 0 0004 0044\ns 1 2 3\nw 1 1004 0004\ne left\n";
++        let whole = {
++            let mut feed = Feed::default();
++            feed.push(text.as_bytes());
++            feed.lines
++        };
++        assert_eq!(
++            Vec::from(whole.clone()),
++            vec![
++                Line::Match { number: 1, seeds: [[10, 11], [12, 13]] },
++                Line::Hash { frame: 0, hash: 255 },
++                Line::Words { frame: 0, words: [4, 0x44] },
++                Line::Words { frame: 1, words: [0x1004, 4] },
++                Line::End("left".into()),
++            ]
++        );
++        for size in [1, 2, 7, 19] {
++            let mut feed = Feed::default();
++            text.as_bytes().chunks(size).for_each(|piece| feed.push(piece));
++            assert_eq!(feed.lines, whole, "in pieces of {size}");
++            assert!(feed.bad.is_none() && feed.rest.is_empty());
++        }
++    }
++
++    #[test]
++    fn a_line_cut_short_is_not_a_line_and_a_bad_one_stops_the_feed() {
++        let mut feed = Feed::default();
++        feed.push(b"w 0 0004 0004\nw 1 00");
++        assert_eq!(feed.lines.len(), 1);
++        feed.push(b"04 0004\nw two 0004 0004\nw 3 0004 0004\n");
++        assert_eq!(feed.lines.len(), 2);
++        assert!(feed.bad.is_some());
++    }
++}
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 1a9a3bf..db1e5b9 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -12,6 +12,9 @@
+ //!   match       a tick of the session a call of run_frame; after the result both sides choose
+ //!   ended       w/ the reason; the game goes on w/ the local player alone until session_end
+ //!
++//! a fight can also be watched: System::watch_start plays it from a feed of both players' words (feed.rs has the
++//! lines), one being played or one played b4. the states are the session's; see Watch
++//!
+ //! the harness and the tests ask through the environment instead, none of it the launcher's names:
+ //!   OPFG_TEST_NET=side       the fight the game starts next is a network fight (mode 5), the local player on that side
+ //!   OPFG_TEST_PRESS=1        the driver presses A itself until the battle scene waits (for a state saved at the stage select)
+@@ -37,6 +40,9 @@
+ //!                                     started w/ session_start, all writable memory in the others
+ //!   OPFG_TEST_LOG=file                each match (`m number seeds`), the confirmed words (`w`), the final state hashes
+ //!                                     (`h`) and what it all cost (`#`)
++//!   OPFG_TEST_NAMES=name:hash,...     more of what the greeting says this side is made of (as session_name gives it)
++//!   OPFG_TEST_FAST=frames             a watcher that is behind runs this many frames a tick w/o showing them (w/o it:
++//!                                     as many as 12 ms take)
+ 
+ use std::collections::VecDeque;
+ use std::fs::File;
+@@ -47,6 +53,7 @@ use std::time::{Duration, Instant};
+ 
+ use opfg_session::{pipe, Config, Game, Greeting, Lag, Mash, Peer, Pipe, Tick, Transport, Udp, Word, NEUTRAL};
+ 
++use super::feed::{Feed, Line};
+ use super::link::{GameTeam, Link};
+ use super::regions::Regions;
+ use crate::services::hid::{InputState, PadState};
+@@ -60,6 +67,12 @@ const GONE: u64 = 5000;
+ const FAREWELL: u32 = 120;
+ /// ticks the result screen shows b4 a choice made w/ OPFG_TEST_AFTER is said
+ const CHOICE: u64 = 90;
++/// ms w/o anything new after which a feed that is followed counts as cut
++const STALE: u64 = 10_000;
++/// frames a watcher may be further behind than it wants to be b4 it runs frames w/o showing them
++const SLACK: u32 = 30;
++/// own state hashes a watcher keeps for the feed's hashes that come after their frame was played
++const HASHES: usize = 1024;
+ /// no fighter, no assist
+ const NOBODY: u16 = 0xFFFF;
+ /// the ids of this game's fighters, of its assists, and of the other game's fighters as guests
+@@ -185,7 +198,8 @@ impl Team {
+ /// `f 1 build=<id> start=<hash> stage=2 rounds=3 time=30 p1=500+501/523+524 p2=503/530+531 x1=<hex> x2=<hex>`:
+ /// the library's build id, the hash of the start state the greeting compared (all writable memory but VRAM), the
+ /// stage, the rounds (carried, not used), the clock's count (0: 99), both teams' ids in the game's order, and each
+-/// team's colours and assist values as 7 bytes in hex
++/// team's colours and assist values as 7 bytes in hex. after them what the start state was made of, by name
++/// (`mods=<hash> 3d=<hash>`, see names_of): w/ it a replay that starts from another state can say what differs
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Record {
+     pub build: String,
+@@ -194,16 +208,21 @@ pub struct Record {
+     pub rounds: u8,
+     pub time: u8,
+     pub teams: [Team; 2],
++    pub named: Vec<(String, u64)>,
+ }
+ 
++/// the keys of a record that are not names of what the start state was made of
++const KEYS: [&str; 9] = ["build", "start", "stage", "rounds", "time", "p1", "p2", "x1", "x2"];
++
+ impl Record {
+     /// the record's version, the number after `f`
+     pub const VERSION: u32 = 1;
+ 
+     pub fn line(&self) -> String {
+         let extra = |team: &Team| team.colours.iter().chain(&team.assist_values).map(|byte| format!("{byte:02x}")).collect::<String>();
++        let named: String = self.named.iter().map(|(name, hash)| format!(" {name}={hash:016x}")).collect();
+         format!(
+-            "f {} build={} start={:016x} stage={} rounds={} time={} p1={} p2={} x1={} x2={}",
++            "f {} build={} start={:016x} stage={} rounds={} time={} p1={} p2={} x1={} x2={}{named}",
+             Record::VERSION,
+             self.build,
+             self.start,
+@@ -247,10 +266,46 @@ impl Record {
+             rounds: key("rounds")?.parse().ok()?,
+             time: key("time")?.parse().ok()?,
+             teams: [team("p1", "x1")?, team("p2", "x2")?],
++            named: keys
++                .iter()
++                .filter(|(key, _)| !KEYS.contains(key))
++                .filter_map(|(key, value)| Some(((*key).to_owned(), u64::from_str_radix(value, 16).ok()?)))
++                .collect(),
+         })
+     }
+ }
+ 
++/// what the app hands over to watch a fight: one being played (a feed that still grows) or one played b4 (a replay)
++#[derive(Debug, Clone)]
++pub struct WatchSetup {
++    /// this PC's start state, as for a session
++    pub start_state: PathBuf,
++    /// the feed as a file, read on while it grows. None: the app hands the feed over w/ watch_feed
++    pub feed: Option<PathBuf>,
++    /// more of the feed may still come (a fight being played): the watcher waits for it. false: what is there is all
++    pub follow: bool,
++    /// frames the watcher stays behind the feed's newest, so that a feed coming in pieces plays evenly. 0 for a replay
++    pub behind: u32,
++    /// 0 or 1: the player whose view the game shows (its HUD, camera and voices follow that side)
++    pub view: u8,
++    /// where the watcher writes what it played, itself a feed
++    pub log: Option<PathBuf>,
++}
++
++/// where a watcher is
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Watching {
++    /// the match of the feed, and the frame of it that runs next
++    pub number: u32,
++    pub frame: u32,
++    /// frames of this match the feed brought so far
++    pub fed: u32,
++    /// no frame ran in the last tick: the feed has to bring more
++    pub waiting: bool,
++    /// behind: frames run w/o being shown until it is where it wants to be
++    pub catching_up: bool,
++}
++
+ /// what the app hands over to start a session against another PC
+ #[derive(Debug, Clone)]
+ pub struct SessionSetup {
+@@ -316,30 +371,130 @@ pub enum End {
+ }
+ 
+ /// what a side says in its greeting
+-#[derive(Debug, Clone, Copy)]
++#[derive(Debug, Clone)]
+ struct About {
+     team: Team,
+     seed: u32,
+     stage: u16,
+     rounds: u8,
+     time: u8,
++    /// what this side's start state was made of, by name (names_of). not compared when the start states are the
++    /// same; when they differ it tells which of these it is
++    named: Vec<(String, u64)>,
+ }
+ 
+ impl About {
++    /// the most names a greeting carries, and the most bytes of a name
++    const NAMES: usize = 6;
++    const NAME: usize = 12;
++
+     fn bytes(&self) -> Vec<u8> {
+         let mut out = self.team.bytes();
+         out.extend_from_slice(&self.seed.to_le_bytes());
+         out.extend_from_slice(&self.stage.to_le_bytes());
+         out.push(self.rounds);
+         out.push(self.time);
++        let named = &self.named[..self.named.len().min(About::NAMES)];
++        out.push(named.len() as u8);
++        for (name, hash) in named {
++            let name = &name.as_bytes()[..name.len().min(About::NAME)];
++            out.push(name.len() as u8);
++            out.extend_from_slice(name);
++            out.extend_from_slice(&hash.to_le_bytes());
++        }
+         out
+     }
+ 
++    /// a greeting of a core b4 the names ends after the clock's count: no names
+     fn from_bytes(bytes: &[u8]) -> Option<About> {
+         let (team, rest) = bytes.split_at_checked(Team::BYTES)?;
+-        let &[s0, s1, s2, s3, g0, g1, rounds, time] = rest else { return None };
+-        Some(About { team: Team::from_bytes(team)?, seed: u32::from_le_bytes([s0, s1, s2, s3]), stage: u16::from_le_bytes([g0, g1]), rounds, time })
++        let (&[s0, s1, s2, s3, g0, g1, rounds, time], mut rest) = rest.split_first_chunk::<8>()?;
++        let mut named = Vec::new();
++        if let Some((&count, names)) = rest.split_first() {
++            rest = names;
++            for _ in 0..count {
++                let (&len, more) = rest.split_first()?;
++                let (name, more) = more.split_at_checked(len as usize)?;
++                let (hash, more) = more.split_first_chunk::<8>()?;
++                named.push((String::from_utf8_lossy(name).into_owned(), u64::from_le_bytes(*hash)));
++                rest = more;
++            }
++        }
++        Some(About { team: Team::from_bytes(team)?, seed: u32::from_le_bytes([s0, s1, s2, s3]), stage: u16::from_le_bytes([g0, g1]), rounds, time, named })
++    }
++}
++
++/// what a start state is made of besides the build, by name: the title's mods (every file laid over the game, by
++/// path and bytes; the texture pack is not in a state), the 3D slider, and what the app named w/ session_name
++fn names_of(system: &System) -> Vec<(String, u64)> {
++    let mods = system.config.data_dir.as_deref().map_or(0, |data_dir| mods_hash(&crate::mods::dir(data_dir, system.kernel.program_id)));
++    let mut named = vec![("mods".to_owned(), mods), ("3d".to_owned(), system.config.slider_3d.to_bits() as u64)];
++    named.extend(system.named.iter().cloned());
++    if let Some(more) = var("OPFG_TEST_NAMES") {
++        named.extend(more.split(',').filter_map(|pair| pair.split_once(':')).filter_map(|(name, hash)| Some((name.trim().to_owned(), number(hash)?))));
+     }
++    named
++}
++
++/// every file of a mods folder that changes the game or its files, by path and bytes: 0 w/o any
++pub fn mods_hash(dir: &std::path::Path) -> u64 {
++    fn walk(dir: &std::path::Path, under: &str, files: &mut Vec<(String, PathBuf)>) {
++        let Ok(entries) = std::fs::read_dir(dir) else { return };
++        for entry in entries.flatten() {
++            let name = format!("{under}/{}", entry.file_name().to_string_lossy());
++            match entry.file_type() {
++                Ok(kind) if kind.is_dir() => walk(&entry.path(), &name, files),
++                Ok(_) => files.push((name, entry.path())),
++                Err(_) => {}
++            }
++        }
++    }
++    let mut files = Vec::new();
++    for part in ["romfs", "romfs_ext", "exefs"] {
++        walk(&dir.join(part), part, &mut files);
++    }
++    for name in ["code.bin", "code.ips", "code.bps", "exheader.bin"] {
++        if dir.join(name).is_file() {
++            files.push((name.to_owned(), dir.join(name)));
++        }
++    }
++    files.sort();
++    files.iter().fold(0, |hash, (name, path)| {
++        let bytes = std::fs::read(path).unwrap_or_default();
++        super::combine(super::combine(super::combine(hash, super::hash64(name.as_bytes())), bytes.len() as u64), super::hash64(&bytes))
++    })
++}
++
++/// two start states differ: which of the things both sides named is it. None when the other side named nothing
++fn what_differs(mine: &[(String, u64)], theirs: &[(String, u64)]) -> Option<String> {
++    if theirs.is_empty() {
++        return None;
++    }
++    let other = |name: &str| match name {
++        "mods" => "other mods (the files in the mods folder)".to_owned(),
++        "3d" => "another 3D setting".to_owned(),
++        name => format!("another {name}"),
++    };
++    let both: Vec<&(String, u64)> = mine.iter().filter(|(name, _)| theirs.iter().any(|(their, _)| their == name)).collect();
++    let differ: Vec<String> = both.iter().filter(|(name, hash)| !theirs.contains(&(name.clone(), *hash))).map(|(name, _)| other(name)).collect();
++    if !differ.is_empty() {
++        return Some(differ.join(" and "));
++    }
++    // what a start state is also made of, as far as neither side named it (the app can, w/ these names)
++    let rest: Vec<&str> = [("game", "the game's files"), ("save", "the save"), ("app", "the app")]
++        .into_iter()
++        .filter(|(name, _)| !both.iter().any(|(named, _)| named == name))
++        .map(|(_, text)| text)
++        .collect();
++    Some(format!(
++        "another start state, with the same {}: {}",
++        both.iter().map(|(name, _)| if name == "3d" { "3D setting" } else { name.as_str() }).collect::<Vec<_>>().join(", "),
++        match rest.split_last() {
++            None => "something neither side names differs".to_owned(),
++            Some((last, [])) => format!("{last} differ"),
++            Some((last, others)) => format!("{} or {last} differ", others.join(", ")),
++        }
++    ))
+ }
+ 
+ /// what is fought
+@@ -392,12 +547,103 @@ struct Live {
+     window: u32,
+ }
+ 
++/// a fight played from a feed of both players' words: the same console as the players', one or many frames a tick
++///   connecting  until the feed brought the fight's record and a match line; the record's build and start state are
++///               held against this PC's (another: refused, w/ what differs)
++///   loading     as a session's, w/ the record's teams and stage and the match line's seeds
++///   match       a frame a tick while the feed has its words. a feed that is followed and has none: no frame, the
++///               picture stands, and b4 it goes on `behind` frames have to be there again. further behind than
++///               `behind` + SLACK (joined late, the line stalled): frames run w/o being shown until it is `behind` again
++///   ended       Left: the feed's `e left` after all its words were played. Gone: the players' session ended another
++///               way, the feed ended w/o an `e`, or nothing came for STALE ms. Desync: a state hash of the feed is
++///               not this console's. Failed: a line that cannot be read, a frame out of its order
++struct Watch {
++    feed: Feed,
++    follow: bool,
++    behind: u32,
++    /// this PC's start state as the greeting hashes it, and what it is made of
++    start: u64,
++    named: Vec<(String, u64)>,
++    /// the words of the match being played that were not played yet: the first is the next frame's
++    words: VecDeque<[Word; 2]>,
++    /// frames of this match the feed brought
++    fed: u32,
++    /// the feed's state hashes not held against the own yet, and the own of the newest frames
++    theirs: VecDeque<(u32, u64)>,
++    mine: VecDeque<(u32, u64)>,
++    /// the first match line that came was not match 1's: the state b4 a match's frame 0 has not the seeds the players' had
++    late: bool,
++    /// the feed ran dry: no frame until `behind` frames are there again
++    filling: bool,
++    catching: bool,
++    waiting: bool,
++    /// frames b4 this one are not shown
++    seek: u32,
++    /// when the feed last brought something
++    heard: Instant,
++    /// frames a tick while catching up, 0: as many as BUDGET takes
++    fast: u32,
++    compared: u32,
++    missed: u32,
++    waits: u64,
++    hidden: u64,
++}
++
++/// the time a tick may spend on frames that are not shown
++const BUDGET: Duration = Duration::from_millis(12);
++
++impl Watch {
++    /// the feed's lines for the match being played, up to the next match or the end
++    fn take(&mut self) -> Result<(), String> {
++        loop {
++            match self.feed.lines.front() {
++                Some(&Line::Words { frame, words }) => {
++                    if frame != self.fed {
++                        return Err(format!("the feed has frame {frame} where frame {} was due", self.fed));
++                    }
++                    self.words.push_back(words);
++                    self.fed += 1;
++                }
++                Some(&Line::Hash { frame, hash }) => self.theirs.push_back((frame, hash)),
++                // the record came b4 the first match; again (two logs glued) it says nothing new
++                Some(Line::Record(_)) => {}
++                _ => return Ok(()),
++            }
++            self.feed.lines.pop_front();
++        }
++    }
++
++    /// the feed's hashes against the own, as far as both are there. Ok: the ones that were equal. Err: the first that was not
++    fn compare(&mut self, played: u32) -> Result<Vec<(u32, u64)>, (u32, u64, u64)> {
++        let mut equal = Vec::new();
++        while let Some(&(frame, theirs)) = self.theirs.front() {
++            if frame >= played {
++                break;
++            }
++            self.theirs.pop_front();
++            match self.mine.iter().find(|(mine, _)| *mine == frame) {
++                // see `late`
++                _ if frame == 0 && self.late => {}
++                Some(&(_, mine)) if mine == theirs => {
++                    self.compared += 1;
++                    equal.push((frame, mine));
++                }
++                Some(&(_, mine)) => return Err((frame, mine, theirs)),
++                // its frame was played too long ago
++                None => self.missed += 1,
++            }
++        }
++        Ok(equal)
++    }
++}
++
+ enum Play {
+     /// nobody plays: the local side gets the word of the buttons held, the other side nothing
+     Probe,
+     Words(Vec<[Word; 2]>),
+     Mash([Mash; 2]),
+     Session(Box<Live>),
++    Watch(Box<Watch>),
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -439,6 +685,8 @@ pub(crate) struct Net {
+     start_state: Option<Vec<u8>>,
+     /// a session against another PC: the build id and the start state's hash its greeting carries, for the log's record
+     greeted: Option<(String, u64)>,
++    /// what the game's link said of results so far (a watcher tells a result by it)
++    results: u32,
+     /// matches started
+     matches: u32,
+     /// the session frame whose last run brought the result screen up, and the one that left it
+@@ -853,6 +1101,7 @@ impl Net {
+             failed: None,
+             start_state: None,
+             greeted: None,
++            results: 0,
+             matches: 0,
+             marks: Marks::default(),
+             parts: Parts::default(),
+@@ -950,7 +1199,7 @@ impl Net {
+         let window = var_number("OPFG_TEST_WINDOW", 8).clamp(1, 60) as u32;
+         let hash_every = var_number("OPFG_TEST_HASH", 30) as u32;
+         let udp = Udp::open(SocketAddr::from(([0, 0, 0, 0], setup.port)), setup.peer).map_err(|error| format!("UDP port {}: {error}", setup.port))?;
+-        let about = About { team: setup.team, seed: setup.seed, stage: setup.stage, rounds: setup.rounds, time: setup.time };
++        let about = About { team: setup.team, seed: setup.seed, stage: setup.stage, rounds: setup.rounds, time: setup.time, named: names_of(system) };
+         let mut build = link.build;
+         if let Some(other) = var("OPFG_TEST_BUILD") {
+             build = [b'?'; 16];
+@@ -969,7 +1218,7 @@ impl Net {
+         let role = if var("OPFG_TEST_ROLE").as_deref() == Some("same") { 0 } else { side as u32 };
+         let fight = Fight { teams: None, stage: 0, seeds: [[0; 2]; 2], rounds: 0, time: 0 };
+         let mut net = Net::new(side, role, fight, Play::Session(Box::new(live)), Stage::Connecting);
+-        net.about = Some(about);
++        net.about = Some(about.clone());
+         net.greeted = Some((String::from_utf8_lossy(&build).into_owned(), token));
+         net.press = true;
+         if net.sim.is_none() {
+@@ -991,6 +1240,61 @@ impl Net {
+         Ok(Box::new(net))
+     }
+ 
++    /// the app's way in to watch a fight
++    fn from_watch(system: &mut System, setup: WatchSetup) -> Result<Box<Net>, String> {
++        let link = system.link.ok_or("this recompiled library has no hand-written network functions (built w/o the overrides)")?;
++        let feed = match &setup.feed {
++            Some(file) => Feed::open(file).map_err(|error| format!("{}: {error}", file.display()))?,
++            None => Feed::default(),
++        };
++        let state = std::fs::read(&setup.start_state).map_err(|error| format!("{}: {error}", setup.start_state.display()))?;
++        system.load_state(&state).map_err(|error| format!("{}: {error}", setup.start_state.display()))?;
++        let start = system.hash_mapped().0;
++        let watch = Watch {
++            feed,
++            follow: setup.follow,
++            behind: setup.behind,
++            start,
++            named: names_of(system),
++            words: VecDeque::new(),
++            fed: 0,
++            theirs: VecDeque::new(),
++            mine: VecDeque::new(),
++            late: false,
++            filling: false,
++            catching: false,
++            waiting: true,
++            seek: 0,
++            heard: Instant::now(),
++            fast: var_number("OPFG_TEST_FAST", 0) as u32,
++            compared: 0,
++            missed: 0,
++            waits: 0,
++            hidden: 0,
++        };
++        let fight = Fight { teams: None, stage: 0, seeds: [[0; 2]; 2], rounds: 0, time: 0 };
++        let mut net = Net::new(0, (setup.view & 1) as u32, fight, Play::Watch(Box::new(watch)), Stage::Connecting);
++        net.press = true;
++        net.results = link.results;
++        if net.sim.is_none() {
++            net.sim = link.sim.and_then(Regions::parse);
++        }
++        if net.sim.is_none() {
++            return Err("the library names no simulation memory to compare (opfg_sim)".into());
++        }
++        if let Some(file) = &setup.log {
++            net.log = Some(File::create(file).map_err(|error| format!("{}: {error}", file.display()))?);
++        }
++        net.write(format!(
++            "# watch: view {}, follow {}, behind {}, build {}, start state {start:016x}",
++            setup.view & 1,
++            setup.follow,
++            setup.behind,
++            String::from_utf8_lossy(&link.build)
++        ));
++        Ok(Box::new(net))
++    }
++
+     fn write(&mut self, line: String) {
+         if let Some(log) = &mut self.log {
+             let _ = writeln!(log, "{line}");
+@@ -1021,6 +1325,14 @@ impl Net {
+             other => log::error!("the session ends: {other:?}"),
+         }
+         self.write(format!("# the session ends at tick {}: {end:?}", self.ticks));
++        // for whoever plays this log as a feed: nothing follows
++        self.write(match &end {
++            End::Left => "e left".to_owned(),
++            End::Gone => "e gone".to_owned(),
++            End::Refused(_) => "e refused".to_owned(),
++            End::Desync { frame } => format!("e desync {frame}"),
++            End::Failed(_) => "e failed".to_owned(),
++        });
+         link.net = 0;
+         link.hold = 0;
+         link.input = [NEUTRAL as u32; 2];
+@@ -1052,7 +1364,15 @@ impl Net {
+         let Play::Session(live) = &mut self.play else { return true };
+         let playing = live.peer.greet(&mut live.link, now);
+         let gone = live.real_time && live.peer.silence(now).is_some_and(|silence| silence > GONE);
+-        if let Some(reason) = live.peer.refused.take() {
++        if let Some(mut reason) = live.peer.refused.take() {
++            if reason.starts_with("the other side starts from another state") {
++                // both said what their start state is made of: which of it differs
++                let theirs = live.peer.their_about.as_deref().and_then(About::from_bytes).map(|about| about.named).unwrap_or_default();
++                let mine = self.about.as_ref().map(|about| about.named.clone()).unwrap_or_default();
++                if let Some(what) = what_differs(&mine, &theirs) {
++                    reason = format!("the other side has {what}");
++                }
++            }
+             self.finish(system, link, End::Refused(reason));
+         } else if gone {
+             self.finish(system, link, End::Gone);
+@@ -1062,9 +1382,9 @@ impl Net {
+ 
+     /// both greetings are in: what is fought
+     fn agree(&mut self) -> Result<(), String> {
+-        let (Play::Session(live), Some(mine)) = (&self.play, self.about) else { return Ok(()) };
++        let (Play::Session(live), Some(mine)) = (&self.play, self.about.clone()) else { return Ok(()) };
+         let theirs = live.peer.their_about.as_deref().and_then(About::from_bytes).ok_or("the other side's greeting cannot be read")?;
+-        let host = if self.side == 0 { mine } else { theirs };
++        let host = if self.side == 0 { mine.clone() } else { theirs.clone() };
+         let mut teams = [mine.team; 2];
+         teams[1 - self.side] = theirs.team;
+         for (side, team) in teams.iter().enumerate() {
+@@ -1074,7 +1394,7 @@ impl Net {
+         self.fight = Fight { teams: Some(teams), stage: host.stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
+         self.write(format!("# agreed: {:?}", self.fight));
+         if let Some((build, start)) = self.greeted.clone() {
+-            let record = Record { build, start, stage: host.stage, rounds: host.rounds, time: host.time, teams };
++            let record = Record { build, start, stage: host.stage, rounds: host.rounds, time: host.time, teams, named: host.named };
+             self.write(record.line());
+         }
+         Ok(())
+@@ -1112,7 +1432,7 @@ impl Net {
+         // kept for another match of a session; taken in every kind of play, so all of them go on from the same memory
+         // (saving brings down what the host GPU drew)
+         match system.save_state() {
+-            Ok(state) => self.start_state = matches!(self.play, Play::Session(..)).then_some(state),
++            Ok(state) => self.start_state = matches!(self.play, Play::Session(..) | Play::Watch(..)).then_some(state),
+             Err(error) => log::error!("no state kept for another match, {error}"),
+         }
+         if let Play::Session(live) = &mut self.play {
+@@ -1126,9 +1446,12 @@ impl Net {
+         self.stage = Stage::Match;
+         self.began = Instant::now();
+         self.ticks = 0;
+-        self.matches = 1;
++        if !matches!(self.play, Play::Watch(..)) {
++            // a watcher's is the feed's
++            self.matches = 1;
++        }
+         let seeds = self.fight.seeds;
+-        self.write(format!("m 1 {:08x} {:08x} {:08x} {:08x}", seeds[0][0], seeds[0][1], seeds[1][0], seeds[1][1]));
++        self.write(format!("m {} {:08x} {:08x} {:08x} {:08x}", self.matches, seeds[0][0], seeds[0][1], seeds[1][0], seeds[1][1]));
+         if let Play::Session(live) = &self.play {
+             if !system.rollback_start(live.window as usize + 2) {
+                 self.failed = Some(End::Failed("the system does not note writes to memory here, no checkpoints, no session".into()));
+@@ -1141,6 +1464,10 @@ impl Net {
+         if self.end.is_some() {
+             return self.alone(system, link);
+         }
++        if self.stage == Stage::Connecting && matches!(self.play, Play::Watch(..)) {
++            self.watch_connect(system, link);
++            return if self.end.is_some() { self.alone(system, link) } else { FrameOutcome::Completed };
++        }
+         if self.stage == Stage::Connecting {
+             self.greet(system, link);
+             let agreed = matches!(&self.play, Play::Session(live) if live.peer.loading());
+@@ -1256,6 +1583,7 @@ impl Net {
+                 outcome
+             }
+             Play::Session(live) => self.session_tick(system, link, live),
++            Play::Watch(watch) => self.watch_tick(system, link, watch),
+         };
+         self.play = play;
+         self.ticks += 1;
+@@ -1349,6 +1677,205 @@ impl Net {
+         outcome
+     }
+ 
++    /// a watcher b4 the fight: the feed's record and its first match line
++    fn watch_connect(&mut self, system: &mut System, link: Link) {
++        let Play::Watch(watch) = &mut self.play else { return };
++        if watch.feed.poll() {
++            watch.heard = Instant::now();
++        }
++        let mut lines = Vec::new();
++        while let Some(line) = watch.feed.lines.front() {
++            let last = matches!(line, Line::Match { .. } | Line::End(_));
++            lines.push(watch.feed.lines.pop_front().expect("there"));
++            if last {
++                break;
++            }
++        }
++        let (start, named) = (watch.start, watch.named.clone());
++        let over = watch.feed.bad.clone().map(End::Failed).or_else(|| {
++            let cut = watch.feed.closed || !watch.follow || watch.heard.elapsed().as_millis() as u64 > STALE;
++            (cut && watch.feed.lines.is_empty()).then_some(End::Gone)
++        });
++        for line in lines {
++            let end = match line {
++                Line::Record(record) => {
++                    let build = String::from_utf8_lossy(&link.build).into_owned();
++                    self.write(record.line());
++                    let fits = if record.build != build {
++                        Err(format!("the fight was played on build {}, this is {build}", record.build))
++                    } else if record.start != start {
++                        Err(match what_differs(&named, &record.named) {
++                            Some(what) => format!("the fight was played with {what}"),
++                            None => "the fight was played from another start state or with other settings".to_owned(),
++                        })
++                    } else {
++                        record.teams.iter().enumerate().try_for_each(|(side, team)| {
++                            team.check().map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))
++                        })
++                    };
++                    self.fight = Fight { teams: Some(record.teams), stage: record.stage, seeds: [[0; 2]; 2], rounds: record.rounds, time: record.time };
++                    fits.err().map(End::Refused)
++                }
++                Line::Match { .. } if self.fight.teams.is_none() => Some(End::Failed("the feed has a match before the fight's record (its `f` line)".into())),
++                Line::Match { number, seeds } => {
++                    self.fight.seeds = seeds;
++                    self.matches = number;
++                    if let Play::Watch(watch) = &mut self.play {
++                        watch.late = number != 1;
++                    }
++                    self.stage = Stage::Loading;
++                    None
++                }
++                Line::Words { .. } | Line::Hash { .. } => Some(End::Failed("the feed has frames before a match line".into())),
++                // the players' session ended b4 a match: nothing to watch
++                Line::End(_) => Some(End::Gone),
++            };
++            if let Some(end) = end {
++                self.finish(system, link, end);
++                return;
++            }
++        }
++        match over {
++            Some(end) if self.stage == Stage::Connecting => self.finish(system, link, end),
++            _ if self.stage == Stage::Connecting => std::thread::sleep(Duration::from_millis(4)),
++            _ => {}
++        }
++    }
++
++    /// one frame of a watched fight
++    fn watch_frame(&mut self, system: &mut System, mut link: Link, watch: &mut Watch, shown: bool) -> FrameOutcome {
++        let Some(words) = watch.words.pop_front() else { return FrameOutcome::Completed };
++        let frame = self.frame;
++        watch.mine.push_back((frame, self.hash(system)));
++        if watch.mine.len() > HASHES {
++            watch.mine.pop_front();
++        }
++        self.write(format!("w {frame} {:04x} {:04x}", words[0], words[1]));
++        link.input = [words[0] as u32, words[1] as u32];
++        link.ready = 1;
++        system.set_input(InputState::default());
++        let outcome = match shown {
++            true => system.run_frame_plain(),
++            // the game draws (see Console::run), the host shows and plays nothing
++            false => {
++                watch.hidden += 1;
++                system.run_frame_again(true).0
++            }
++        };
++        self.frame += 1;
++        if link.results != self.results {
++            self.results = link.results;
++            self.over = Some(self.ticks);
++            self.winner = (link.winner < 2).then_some(link.winner as u8);
++            self.write(format!("# match {} is over w/ frame {frame}, winner {:?}", self.matches, self.winner));
++        }
++        outcome
++    }
++
++    fn watch_tick(&mut self, system: &mut System, mut link: Link, watch: &mut Watch) -> FrameOutcome {
++        if watch.feed.poll() {
++            watch.heard = Instant::now();
++        }
++        let taken = watch.take();
++        let compared = watch.compare(self.frame);
++        match compared {
++            Ok(equal) => equal.into_iter().for_each(|(frame, hash)| self.write(format!("h {frame} {hash:016x}"))),
++            Err((frame, mine, theirs)) => {
++                self.write(format!("# DESYNC: the state b4 frame {frame} is {mine:016x} here and {theirs:016x} in the feed"));
++                self.finish(system, link, End::Desync { frame });
++                return FrameOutcome::Completed;
++            }
++        }
++        watch.waiting = false;
++        if watch.words.is_empty() {
++            // the match's words are played: what comes next
++            let end = match (watch.feed.lines.front(), taken) {
++                (_, Err(bad)) => Some(End::Failed(bad)),
++                (Some(&Line::Match { number, seeds }), _) => {
++                    watch.feed.lines.pop_front();
++                    let Some(state) = self.start_state.take() else {
++                        self.finish(system, link, End::Failed("no state kept for another match".into()));
++                        return FrameOutcome::Completed;
++                    };
++                    if let Err(error) = system.load_state(&state) {
++                        self.finish(system, link, End::Failed(format!("no other match, {error}")));
++                        return FrameOutcome::Completed;
++                    }
++                    self.start_state = Some(state);
++                    self.fight.seeds = seeds;
++                    link.seed = seeds;
++                    link.input = [NEUTRAL as u32; 2];
++                    self.matches = number;
++                    self.frame = 0;
++                    self.over = None;
++                    self.winner = None;
++                    self.marks = Marks::default();
++                    (watch.fed, watch.seek, watch.filling) = (0, 0, watch.behind > 0);
++                    watch.theirs.clear();
++                    watch.mine.clear();
++                    self.write(format!("m {number} {:08x} {:08x} {:08x} {:08x}", seeds[0][0], seeds[0][1], seeds[1][0], seeds[1][1]));
++                    return FrameOutcome::Completed;
++                }
++                (Some(Line::End(why)), _) => Some(if why == "left" { End::Left } else { End::Gone }),
++                _ if watch.feed.bad.is_some() => watch.feed.bad.clone().map(End::Failed),
++                // cut: the file ends, the app says nothing more comes, or nothing came for long
++                _ if watch.feed.closed || !watch.follow || watch.heard.elapsed().as_millis() as u64 > STALE => Some(End::Gone),
++                _ => None,
++            };
++            match end {
++                Some(end) => {
++                    self.write(format!(
++                        "# watched: {} of the feed's state hashes held against this console's, all equal ({} came too late to), {} ticks waited for the feed, {} frames run w/o being shown",
++                        watch.compared, watch.missed, watch.waits, watch.hidden
++                    ));
++                    self.finish(system, link, end);
++                }
++                None => {
++                    (watch.waiting, watch.filling, watch.catching) = (true, watch.behind > 0, false);
++                    watch.waits += 1;
++                    std::thread::sleep(Duration::from_millis(4));
++                }
++            }
++            return FrameOutcome::Completed;
++        }
++        // what is there is all there will be of this match: nothing to wait for
++        let whole = !watch.follow || watch.feed.closed || !watch.feed.lines.is_empty();
++        let there = watch.words.len() as u32;
++        if watch.filling && !whole && there < watch.behind {
++            watch.waiting = true;
++            watch.waits += 1;
++            std::thread::sleep(Duration::from_millis(4));
++            return FrameOutcome::Completed;
++        }
++        watch.filling = false;
++        if watch.follow && there > watch.behind + SLACK {
++            watch.catching = true;
++        }
++        let held = system.input();
++        let (since, mut ran) = (Instant::now(), 0);
++        // behind: frames that are not shown, as long as the tick has time, and never the last one there is
++        loop {
++            let there = watch.words.len() as u32;
++            if watch.catching && there <= watch.behind {
++                watch.catching = false;
++            }
++            let hidden = (watch.catching || self.frame < watch.seek) && there > 1;
++            let time = if watch.fast != 0 { ran < watch.fast } else { ran == 0 || since.elapsed() < BUDGET };
++            if !hidden || !time {
++                break;
++            }
++            self.watch_frame(system, link, watch, false);
++            ran += 1;
++        }
++        let outcome = self.watch_frame(system, link, watch, true);
++        system.set_input(held);
++        if self.pace {
++            let due = self.began + Duration::from_micros((self.ticks + 1) * 1_000_000 / 60);
++            std::thread::sleep(due.saturating_duration_since(Instant::now()));
++        }
++        outcome
++    }
++
+     /// the end of a match and what follows it
+     fn after_match(&mut self, system: &mut System, mut link: Link, live: &mut Live) {
+         let sure = live.peer.confirmed();
+@@ -1420,6 +1947,14 @@ impl Net {
+         if let Some(end) = &self.end {
+             return SessionState::Ended(end.clone());
+         }
++        if let Play::Watch(_) = &self.play {
++            return match self.stage {
++                Stage::Connecting => SessionState::Connecting,
++                Stage::Loading | Stage::Loaded => SessionState::Loading,
++                Stage::Match if self.over.is_some() => SessionState::Result { number: self.matches, winner: self.winner, mine: None, theirs: None },
++                Stage::Match => SessionState::InMatch { number: self.matches, frame: self.frame },
++            };
++        }
+         let Play::Session(live) = &self.play else { return SessionState::None };
+         match self.stage {
+             Stage::Connecting => SessionState::Connecting,
+@@ -1504,10 +2039,64 @@ impl System {
+         Ok(())
+     }
+ 
++    /// the state of a session or of a watched fight (for that one a Result has no choices: the players make them)
+     pub fn session_state(&self) -> SessionState {
+         self.net.as_ref().map_or(SessionState::None, |net| net.state())
+     }
+ 
++    /// plays a fight from a feed of both players' words (rollback/feed.rs has its lines): one being played or a
++    /// replay. the start state is loaded at once, as for a session. from here on run_frame is a tick of it,
++    /// session_state says where it is and session_end drops it
++    pub fn watch_start(&mut self, setup: WatchSetup) -> Result<(), String> {
++        self.session_end();
++        let net = Net::from_watch(self, setup)?;
++        self.net = Some(net);
++        Ok(())
++    }
++
++    /// more of the feed, for a watcher started w/o a file: bytes as they came, in any pieces
++    pub fn watch_feed(&mut self, bytes: &[u8]) {
++        if let Some(Play::Watch(watch)) = self.net.as_mut().map(|net| &mut net.play) {
++            watch.feed.push(bytes);
++            watch.heard = Instant::now();
++        }
++    }
++
++    /// nothing more of the feed will come: the watcher plays what it has and ends
++    pub fn watch_close(&mut self) {
++        if let Some(Play::Watch(watch)) = self.net.as_mut().map(|net| &mut net.play) {
++            watch.feed.closed = true;
++        }
++    }
++
++    /// the frames of the match being played up to this one are run w/o being shown (forward only: for going back
++    /// start the replay again). the next match begins at its frame 0
++    pub fn watch_seek(&mut self, frame: u32) {
++        if let Some(Play::Watch(watch)) = self.net.as_mut().map(|net| &mut net.play) {
++            watch.seek = frame;
++        }
++    }
++
++    /// where a watcher is in its feed, None w/o one
++    pub fn watching(&self) -> Option<Watching> {
++        let net = self.net.as_ref()?;
++        let Play::Watch(watch) = &net.play else { return None };
++        Some(Watching { number: net.matches, frame: net.frame, fed: watch.fed, waiting: watch.waiting, catching_up: watch.catching || net.frame < watch.seek })
++    }
++
++    /// one more thing the greeting says this PC's start state is made of (the game's files, the save, the app), by
++    /// a name of up to 12 letters and a hash. when two start states differ the names whose hashes differ are
++    /// what the refusal names; the core names `mods` and `3d` itself. said once, b4 session_start
++    pub fn session_name(&mut self, name: &str, hash: u64) {
++        self.named.retain(|(named, _)| named != name);
++        self.named.push((name.to_owned(), hash));
++    }
++
++    /// what this PC's greeting says its start state is made of (see session_name), as it is now
++    pub fn session_names(&self) -> Vec<(String, u64)> {
++        names_of(self)
++    }
++
+     /// what the local player wants after a match; it counts once the session shows a result
+     pub fn session_choose(&mut self, choice: Choice) {
+         if let Some(net) = &mut self.net {
+@@ -1573,7 +2162,7 @@ mod tests {
+         let mut one = Team::parse("500+501/523+524").unwrap();
+         one.colours = [1, 0, 2];
+         one.assist_values = [0, 9, 0, 0];
+-        let record = Record { build: "2ee85c9538cc1488".into(), start: 0x94A6_399C_CE16_8A67, stage: 14, rounds: 3, time: 30, teams: [one, Team::parse("503").unwrap()] };
++        let record = Record { build: "2ee85c9538cc1488".into(), start: 0x94A6_399C_CE16_8A67, stage: 14, rounds: 3, time: 30, teams: [one, Team::parse("503").unwrap()], named: vec![] };
+         let line = record.line();
+         assert_eq!(line, "f 1 build=2ee85c9538cc1488 start=94a6399cce168a67 stage=14 rounds=3 time=30 p1=500+501/523+524 p2=503 x1=01000200090000 x2=00000000000000");
+         assert_eq!(Record::parse(&line), Some(record));
+@@ -1582,6 +2171,74 @@ mod tests {
+         assert_eq!(Record::parse(&line.replacen("f 1", "f 2", 1)), None);
+         assert_eq!(Record::parse(&line.replace(" stage=14", "")), None);
+         assert_eq!(Record::parse(&line.replace("x2=00000000000000", "x2=00")), None);
++        // w/ what the start state was made of
++        let named = Record { named: vec![("mods".to_owned(), 0x1234), ("3d".to_owned(), 0)], ..Record::parse(&line).unwrap() };
++        assert!(named.line().ends_with(" mods=0000000000001234 3d=0000000000000000"));
++        assert_eq!(Record::parse(&named.line()), Some(named));
++    }
++
++    #[test]
++    fn a_greeting_says_what_the_start_state_is_made_of() {
++        let about = |named: &[(&str, u64)]| About {
++            team: Team::parse("500+501/523").unwrap(),
++            seed: 7,
++            stage: 3,
++            rounds: 1,
++            time: 30,
++            named: named.iter().map(|(name, hash)| ((*name).to_owned(), *hash)).collect(),
++        };
++        let mine = about(&[("mods", 5), ("3d", 0), ("save", 9)]);
++        let back = About::from_bytes(&mine.bytes()).unwrap();
++        assert_eq!((back.team, back.seed, back.stage, back.rounds, back.time, &back.named), (mine.team, 7, 3, 1, 30, &mine.named));
++        assert!(mine.bytes().len() <= 200);
++        // a greeting of a core b4 the names
++        let old = &mine.bytes()[..Team::BYTES + 8];
++        assert!(About::from_bytes(old).is_some_and(|about| about.named.is_empty()));
++        assert_eq!(what_differs(&mine.named, &[]), None);
++        let other = |named: &[(&str, u64)]| what_differs(&mine.named, &about(named).named).unwrap();
++        assert_eq!(other(&[("mods", 6), ("3d", 0), ("save", 9)]), "other mods (the files in the mods folder)");
++        assert_eq!(other(&[("mods", 5), ("3d", 1), ("save", 8)]), "another 3D setting and another save");
++        assert_eq!(other(&[("mods", 5), ("3d", 0)]), "another start state, with the same mods, 3D setting: the game's files, the save or the app differ");
++        assert_eq!(other(&[("mods", 5), ("3d", 0), ("save", 9)]), "another start state, with the same mods, 3D setting, save: the game's files or the app differ");
++    }
++
++    #[test]
++    fn a_watcher_holds_the_feeds_hashes_against_its_own() {
++        let mut watch = Watch {
++            feed: Feed::default(),
++            follow: true,
++            behind: 0,
++            start: 0,
++            named: vec![],
++            words: VecDeque::new(),
++            fed: 0,
++            theirs: VecDeque::new(),
++            mine: VecDeque::new(),
++            late: false,
++            filling: false,
++            catching: false,
++            waiting: false,
++            seek: 0,
++            heard: Instant::now(),
++            fast: 0,
++            compared: 0,
++            missed: 0,
++            waits: 0,
++            hidden: 0,
++        };
++        watch.feed.push(b"h 0 000000000000000a\nw 0 0004 0004\nw 1 0004 0004\nh 1 000000000000000b\nw 2 0004 0004\nh 2 000000000000000c\nm 2 1 2 3 4\nw 0 0004 0004\n");
++        assert_eq!(watch.take(), Ok(()));
++        // up to the next match and no further
++        assert_eq!((watch.words.len(), watch.fed, watch.theirs.len(), watch.feed.lines.len()), (3, 3, 3, 2));
++        watch.mine.extend([(0, 0xA), (1, 0xB)]);
++        // frames 0 and 1 were played: their hashes are held against the feed's, frame 2's waits
++        assert_eq!(watch.compare(2), Ok(vec![(0, 0xA), (1, 0xB)]));
++        watch.mine.push_back((2, 0xD));
++        assert_eq!(watch.compare(3), Err((2, 0xD, 0xC)));
++        // a frame out of its order
++        watch.feed.lines.clear();
++        watch.feed.push(b"w 5 0004 0004\n");
++        assert!(watch.take().is_err());
+     }
+ 
+     #[test]
+-- 
+2.55.0.windows.2
+

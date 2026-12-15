@@ -1,0 +1,149 @@
+From caccbe26532c01280676aee38b06787467a62711 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 18:08:54 -0500
+Subject: [PATCH 36/81] OPFG: the second card's button on a team of two is the
+ other fighter
+
+A card's button whose own fighter is the one in play sends the first
+card's touch (touch action 1), so on a team of two the one button goes
+there and back; on a team of three the two buttons are always the two
+fighters not in play. Done in the app's recogniser, before the input
+word is made: both sides of a session see the same word.
+---
+ crates/zakuro/src/cards.rs | 45 ++++++++++++++++++++++++++++++--------
+ 1 file changed, 36 insertions(+), 9 deletions(-)
+
+diff --git a/crates/zakuro/src/cards.rs b/crates/zakuro/src/cards.rs
+index cc8604d..39104e6 100644
+--- a/crates/zakuro/src/cards.rs
++++ b/crates/zakuro/src/cards.rs
+@@ -2,7 +2,11 @@
+ //! second and the third card hold a fighter, or two assists one over the other. a card's button (a touch button
+ //! of the settings w/ `card = 2` or `card = 3`) does what the player means w/o a button for each half:
+ //!
+-//! - the card holds a fighter: the button alone switches to it, as a touch on the card does
++//! - the card holds a fighter: the button alone switches to it, as a touch on the card does. when that fighter
++//!   is the one in play, the button is the way back: the switch to the team's first fighter, a touch on the first
++//!   card (a card is a place in the team, SCREEN.md section 4; w/ the bottom screen never shown the first card
++//!   has no other way to be touched). so on a team of two fighters the second card's button is "the other one",
++//!   and on a team of three the two buttons are always the two fighters that are not in play
+ //! - the card holds assists: a quarter circle forward and the button calls the upper one, a quarter circle back
+ //!   and the button the lower one. the button alone does nothing
+ //!
+@@ -26,6 +30,8 @@ const CHAR_FACING: u32 = 0x19C8;
+ /// are in SCREEN.md section 4: touch actions 2 and 4, 3 and 5)
+ const UPPER: [(u16, u16); 2] = [(162, 70), (266, 70)];
+ const LOWER: [(u16, u16); 2] = [(162, 150), (266, 150)];
++/// the middle of the first card: touch action 1, the team's first fighter
++const FIRST: (u16, u16) = (58, 110);
+ 
+ /// how many frames of directions are kept: a motion is whole in them
+ const KEPT: usize = 24;
+@@ -37,6 +43,8 @@ const FRESH: usize = 10;
+ pub struct Fight {
+     /// fighters in the player's team, 1 to 3: the cards after them hold the assists
+     pub fighters: u32,
++    /// which of them is in play, 0 the first
++    pub in_play: u32,
+     /// the player's fighter in play faces left
+     pub left: bool,
+ }
+@@ -59,7 +67,7 @@ impl Fight {
+         let fighters = read(om + OM_FIGHTERS + team * 4).clamp(1, 3);
+         let in_play = (read(om + OM_IN_PLAY + team) & 0xFF).min(fighters - 1);
+         let left = read(chars + (team * 5 + in_play) * CHAR_SIZE + CHAR_FACING) == 1;
+-        Some(Fight { fighters, left })
++        Some(Fight { fighters, in_play, left })
+     }
+ }
+ 
+@@ -95,6 +103,8 @@ impl Cards {
+                 self.newest = card;
+                 let (what, touch) = match fight {
+                     None => (What::Touch, Some(UPPER[card])),
++                    // the card's own fighter is in play: the way back is the first card
++                    Some(fight) if fight.fighters as usize >= card + 2 && fight.in_play as usize == card + 1 => (What::First, Some(FIRST)),
+                     // either half of a fighter's card switches to it
+                     Some(fight) if fight.fighters as usize >= card + 2 => (What::Fighter, Some(UPPER[card])),
+                     Some(fight) => match self.motion(fight.left) {
+@@ -157,6 +167,8 @@ pub enum What {
+     Touch,
+     /// the card holds a fighter: the switch to it
+     Fighter,
++    /// the card's own fighter is the one in play: the switch to the team's first fighter
++    First,
+     /// the card holds assists and a quarter circle came b4 the button: forward the upper one, back the lower
+     Assist(Half),
+     /// the card holds assists and no motion came b4 the button
+@@ -169,12 +181,13 @@ impl std::fmt::Display for Press {
+         match self.what {
+             What::Touch => write!(f, "a touch on its spot (no fight being played)")?,
+             What::Fighter => write!(f, "the switch to its fighter")?,
++            What::First => write!(f, "its fighter is in play, the switch to the first fighter")?,
+             What::Assist(Half::Upper) => write!(f, "after a quarter circle forward, the upper assist")?,
+             What::Assist(Half::Lower) => write!(f, "after a quarter circle back, the lower assist")?,
+             What::Nothing => write!(f, "alone on a card of assists, nothing")?,
+         }
+         match self.fight {
+-            Some(fight) => write!(f, " ({} fighters, facing {})", fight.fighters, if fight.left { "left" } else { "right" }),
++            Some(fight) => write!(f, " ({} fighters, fighter {} in play, facing {})", fight.fighters, fight.in_play + 1, if fight.left { "left" } else { "right" }),
+             None => Ok(()),
+         }
+     }
+@@ -217,8 +230,8 @@ mod tests {
+         pressed.touch
+     }
+ 
+-    const TWO_AND_TWO: Option<Fight> = Some(Fight { fighters: 2, left: false });
+-    const ONE_AND_FOUR: Option<Fight> = Some(Fight { fighters: 1, left: false });
++    const TWO_AND_TWO: Option<Fight> = Some(Fight { fighters: 2, in_play: 0, left: false });
++    const ONE_AND_FOUR: Option<Fight> = Some(Fight { fighters: 1, in_play: 0, left: false });
+ 
+     #[test]
+     fn a_quarter_circle_forward_calls_the_upper_assist_and_back_the_lower() {
+@@ -231,7 +244,7 @@ mod tests {
+ 
+     #[test]
+     fn forward_is_where_the_fighter_faces() {
+-        let facing_left = Some(Fight { fighters: 2, left: true });
++        let facing_left = Some(Fight { fighters: 2, in_play: 0, left: true });
+         assert_eq!(after(&[5, 2, 1, 4], 3, facing_left), Some(UPPER[1]));
+         assert_eq!(after(&[5, 2, 3, 6], 3, facing_left), Some(LOWER[1]));
+     }
+@@ -250,7 +263,21 @@ mod tests {
+     fn a_card_that_holds_a_fighter_switches_on_the_button_alone() {
+         assert_eq!(after(&[5, 5], 2, TWO_AND_TWO), Some(UPPER[0]));
+         assert_eq!(after(&[5, 2, 1, 4], 2, TWO_AND_TWO), Some(UPPER[0]), "a motion changes nothing there");
+-        assert_eq!(after(&[5], 3, Some(Fight { fighters: 3, left: false })), Some(UPPER[1]));
++        assert_eq!(after(&[5], 3, Some(Fight { fighters: 3, in_play: 0, left: false })), Some(UPPER[1]));
++    }
++
++    #[test]
++    fn the_button_of_the_fighter_in_play_is_the_way_back_to_the_first() {
++        let two = |in_play| Some(Fight { fighters: 2, in_play, left: false });
++        assert_eq!(after(&[5], 2, two(0)), Some(UPPER[0]), "the first is in play: the second");
++        assert_eq!(after(&[5], 2, two(1)), Some(FIRST), "the second is in play: the first");
++        assert_eq!(after(&[2, 3, 6], 3, two(1)), Some(UPPER[1]), "the third card holds assists as b4");
++        let three = |in_play| Some(Fight { fighters: 3, in_play, left: false });
++        // the two buttons are always the two fighters that are not in play
++        assert_eq!((after(&[5], 2, three(0)), after(&[5], 3, three(0))), (Some(UPPER[0]), Some(UPPER[1])));
++        assert_eq!((after(&[5], 2, three(1)), after(&[5], 3, three(1))), (Some(FIRST), Some(UPPER[1])));
++        assert_eq!((after(&[5], 2, three(2)), after(&[5], 3, three(2))), (Some(UPPER[0]), Some(FIRST)));
++        assert_eq!(after(&[5], 2, Some(Fight { fighters: 1, in_play: 0, left: false })), None, "one fighter: assists");
+     }
+ 
+     #[test]
+@@ -294,8 +321,8 @@ mod tests {
+             (chars + CHAR_SIZE + CHAR_FACING, 1),
+         ]);
+         let mut read = |addr: u32| words.get(&addr).copied().unwrap_or(0);
+-        assert_eq!(Fight::read(&mut read, 0), Some(Fight { fighters: 2, left: true }));
+-        assert_eq!(Fight::read(&mut read, 1), Some(Fight { fighters: 1, left: false }));
++        assert_eq!(Fight::read(&mut read, 0), Some(Fight { fighters: 2, in_play: 1, left: true }));
++        assert_eq!(Fight::read(&mut read, 1), Some(Fight { fighters: 1, in_play: 0, left: false }));
+         words.insert(om + OM_PHASE, 2);
+         let mut read = |addr: u32| words.get(&addr).copied().unwrap_or(0);
+         assert_eq!(Fight::read(&mut read, 0), None, "the intro is no fighting");
+-- 
+2.55.0.windows.2
+

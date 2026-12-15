@@ -1,0 +1,103 @@
+From cef9d5095703048cc3e49bc55fad26b83634f640 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 17:31:42 -0500
+Subject: [PATCH 53/81] OPFG: the OpenGL presenter reads a test's picture back
+ too
+
+Dragon Ball's play build names no renderer and presents through OpenGL: the
+frame is read out of the back buffer before the buffers are swapped.
+---
+ crates/zakuro-gpu/src/backend/gl.rs | 31 +++++++++++++++++++++++++++++
+ crates/zakuro/src/present.rs        |  8 +++++---
+ 2 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/gl.rs b/crates/zakuro-gpu/src/backend/gl.rs
+index 57b6c42..2241770 100644
+--- a/crates/zakuro-gpu/src/backend/gl.rs
++++ b/crates/zakuro-gpu/src/backend/gl.rs
+@@ -145,6 +145,9 @@ pub struct GlPresenter {
+     filter: ScreenFilter,
+     integer: bool,
+     stereo: Stereo,
++    /// OPFG: a frame was asked for (`grab`), and the frame once read back
++    grab: bool,
++    grabbed: Option<(u32, u32, Vec<u8>)>,
+ }
+ 
+ impl GlPresenter {
+@@ -214,6 +217,8 @@ impl GlPresenter {
+             filter: ScreenFilter::default(),
+             integer: false,
+             stereo: Stereo::default(),
++            grab: false,
++            grabbed: None,
+         })
+     }
+ 
+@@ -356,9 +361,35 @@ impl Presenter for GlPresenter {
+             self.gl.bind_vertex_array(None);
+             self.overlay.draw(&self.gl, overlay, self.window);
+         }
++        if self.grab {
++            // OPFG: the finished frame out of the back buffer, b4 the buffers are swapped; its rows come bottom first
++            self.grab = false;
++            let (width, height) = self.window;
++            let mut pixels = vec![0u8; width as usize * height as usize * 4];
++            unsafe {
++                self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
++                self.gl.read_buffer(glow::BACK);
++                self.gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
++            }
++            let row = width as usize * 4;
++            let mut upright = Vec::with_capacity(pixels.len());
++            for line in pixels.chunks_exact(row).rev() {
++                upright.extend_from_slice(line);
++            }
++            upright.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 0xFF);
++            self.grabbed = Some((width, height, upright));
++        }
+         Ok(())
+     }
+ 
++    fn grab(&mut self) {
++        self.grab = true;
++    }
++
++    fn grabbed(&mut self) -> Option<(u32, u32, Vec<u8>)> {
++        self.grabbed.take()
++    }
++
+     fn resize(&mut self, width: u32, height: u32) {
+         self.window = (width.max(1), height.max(1));
+     }
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 92d43a8..6617f4c 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -130,18 +130,20 @@ impl Backend {
+         }
+     }
+ 
+-    /// OPFG: the next frame is read back as the window gets it (shots.rs); only the Vulkan presenter does it
++    /// OPFG: the next frame is read back as the window gets it (shots.rs)
+     pub fn grab(&mut self) {
+         match self {
+             Backend::Vulkan(presenter) => presenter.grab(),
+-            Backend::OpenGl { .. } | Backend::None => {}
++            Backend::OpenGl { presenter, .. } => presenter.grab(),
++            Backend::None => {}
+         }
+     }
+ 
+     pub fn grabbed(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+         match self {
+             Backend::Vulkan(presenter) => presenter.grabbed(),
+-            Backend::OpenGl { .. } | Backend::None => None,
++            Backend::OpenGl { presenter, .. } => presenter.grabbed(),
++            Backend::None => None,
+         }
+     }
+ 
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,137 @@
+From a4f17fb437f12483d5468777f82790efa00e27d9 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 00:06:47 -0500
+Subject: [PATCH 31/81] OPFG: a run w/o settings is never the bottom screen
+ under the top one
+
+the default arrangement is follow, not stacked: a run that finds no settings file
+(a test or a launcher that gave the game a data folder but not its settings), and a
+file w/o the line or w/ a value that is none, shows the top screen alone in a fight
+and never one screen under the other. no other default is changed.
+
+the log says at the start which settings file was read and what it took from it,
+settings: <file> layout=<x> wide=<y> scale=<n>, for the tests that start the game.
+---
+ crates/zakuro/src/lib.rs      | 14 +++++++++++++
+ crates/zakuro/src/settings.rs | 39 +++++++++++++++++++++++++++++++----
+ 2 files changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 27f91cf..b33e502 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -83,6 +83,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+             std::process::exit(2);
+         }
+     };
++    // OPFG: whether there is a settings file is asked b4 the first run writes one
++    let settings_file = settings::file();
++    let settings_there = settings_file.as_ref().is_some_and(|path| path.exists());
+     let mut settings = Settings::load();
+     // the console's own number, made the first time and kept, it tells this one apart from others over local wireless
+     if settings.console_id == 0 {
+@@ -101,6 +104,17 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+             Some(path) => report::to_path(Path::new(&path)),
+             None => report::to_file(dir),
+         }
++        // OPFG: which settings this run plays w/, for whoever reads the log: a test that starts the game has to
++        // find the player's own (docs\BUILD.md of the OPFG repository)
++        log::info!(
++            target: "opfg::settings",
++            "settings: {}{} layout={} wide={} scale={}",
++            settings_file.as_ref().map_or("no folder for them".to_owned(), |path| path.display().to_string()),
++            if settings_there { "" } else { " (not there: the defaults)" },
++            settings.layout.key(),
++            settings.wide,
++            settings.scale
++        );
+         bring_saves(dir);
+     }
+     if link.is_some() {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index d56b129..579d85f 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -20,14 +20,16 @@ pub enum Renderer {
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum Screens {
+-    #[default]
+     Stacked,
+     SideBySide,
+     TopOnly,
+     BottomOnly,
+     LargeTop,
+     /// OPFG: what the game is doing picks it: a fight is the top screen alone, a menu both screens side by side.
+-    /// never one screen inside the other. `top_inset` is what settings written b4 that called our arrangement
++    /// never one screen inside the other. `top_inset` is what settings written b4 that called our arrangement.
++    /// it is what a run w/o a settings file gets, and a file w/o the line: the bottom screen under the top one
++    /// is for nobody who has not chosen it
++    #[default]
+     #[serde(alias = "top_inset")]
+     Follow,
+ }
+@@ -36,6 +38,18 @@ impl Screens {
+     pub const ALL: [Screens; 6] =
+         [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::Follow, Screens::TopOnly, Screens::BottomOnly];
+ 
++    /// as the settings file writes it
++    pub fn key(self) -> &'static str {
++        match self {
++            Screens::Stacked => "stacked",
++            Screens::SideBySide => "side_by_side",
++            Screens::TopOnly => "top_only",
++            Screens::BottomOnly => "bottom_only",
++            Screens::LargeTop => "large_top",
++            Screens::Follow => "follow",
++        }
++    }
++
+     pub fn name(self) -> &'static str {
+         match self {
+             Screens::Stacked => "Top over bottom",
+@@ -662,7 +676,7 @@ impl Default for Settings {
+             frame_interpolation: false,
+             recompiled: true,
+             scale: 2,
+-            layout: Screens::Stacked,
++            layout: Screens::Follow,
+             orientation: Orientation::North,
+             filter: Filter::Smooth,
+             integer_scale: false,
+@@ -792,6 +806,11 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
+ }
+ 
+ /// the system's place for a program's settings
++/// OPFG: where the settings are read from, there or not
++pub fn file() -> Option<PathBuf> {
++    path()
++}
++
+ fn path() -> Option<PathBuf> {
+     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+     let dir = if cfg!(windows) {
+@@ -833,7 +852,19 @@ mod tests {
+         assert_eq!(settings.keys.a, KeyCode::KeyK);
+         assert_eq!(settings.keys.b, Keys::default().b);
+         assert_eq!(settings.scale, 2);
+-        assert_eq!(settings.layout, Screens::Stacked);
++        // OPFG: never the bottom screen under the top one unless the file asks for it
++        assert_eq!(settings.layout, Screens::Follow);
++        assert_eq!(Settings::default().layout, Screens::Follow);
++        assert_eq!(toml::from_str::<Settings>("layout = \"no such\"\n").unwrap().layout, Screens::Follow);
++        assert_eq!(toml::from_str::<Settings>("layout = \"stacked\"\n").unwrap().layout, Screens::Stacked);
++    }
++
++    #[test]
++    fn a_layout_s_key_is_what_the_file_has() {
++        for layout in Screens::ALL {
++            let text = toml::to_string(&Settings { layout, ..Settings::default() }).unwrap();
++            assert!(text.contains(&format!("layout = \"{}\"", layout.key())), "{layout:?}");
++        }
+     }
+ 
+     /// a game plays w/ what it has of its own and w/ the general settings in everything else, and no other game gets touched
+-- 
+2.55.0.windows.2
+

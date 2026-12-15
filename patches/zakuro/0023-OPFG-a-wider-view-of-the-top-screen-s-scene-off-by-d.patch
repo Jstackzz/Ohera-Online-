@@ -1,0 +1,128 @@
+From b6e1c8c8b813a453ad0ac97d86d2d4ebd8e7310c Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 10:34:23 -0500
+Subject: [PATCH 23/81] OPFG: a wider view of the top screen's scene, off by
+ default: a trial of 16:9 w/o a change to the game
+
+w/ ZAKURO_WIDE=426.67 (or raster::set_top_view) every draw to the top screen has its clip space squeezed
+along the screen's width, so the 400 pixels hold a scene that wide and what the game draws past the
+screen's sides comes into view; top_shape shows it in its shape. a draw at one depth past both sides (a
+fade) keeps its place and covers the wider view. the picture only: no byte of the game's memory changes
+---
+ crates/zakuro-gpu/src/raster.rs          | 74 +++++++++++++++++++++++-
+ crates/zakuro-gpu/src/raster/hardware.rs |  3 +-
+ 2 files changed, 74 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 8c57c77..8dddc9a 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -640,6 +640,15 @@ fn process_vertices<'a>(
+         }
+     }
+     let map = read_output_map(registers);
++    // OPFG: a wider view of the top screen's scene, see set_top_view
++    let squeeze = top_squeeze().filter(|_| viewport(registers).is_some_and(|(_, _, width, height)| (width, height) == (240.0, 400.0)));
++    let widen = |mut vertices: Vec<Vertex>| {
++        if let Some(squeeze) = squeeze.filter(|_| !covers(&vertices)) {
++            // the screen lies on its side in the buffer: its width is the buffer's 400 lines, clip space y
++            vertices.iter_mut().for_each(|vertex| vertex.clip[1] *= squeeze);
++        }
++        vertices
++    };
+     if registers[REG_GEOSTAGE_CONFIG] & 0x3 == 2 {
+         // the results in draw order, which repeats vertices an index buffer names more than once
+         let shaded = shade(registers, vertex_shader, inputs);
+@@ -647,12 +656,73 @@ fn process_vertices<'a>(
+             Some(order) => Box::new(order.iter().map(|&i| shaded[i])),
+             None => Box::new(shaded.iter().copied()),
+         };
+-        return (geometry_stage(registers, geometry_shader, &map, outputs), None);
++        return (widen(geometry_stage(registers, geometry_shader, &map, outputs)), None);
+     }
+     // each vertex made once, by the threads that shade it
+     let plan = VertexPlan::new(&map, registers[REG_VS_OUTPUT_MASK]);
+     let vertices = shade_with(vertex_shader, inputs, |outputs| plan.vertex(&outputs));
+-    (vertices, order)
++    (widen(vertices), order)
++}
++
++/// OPFG: how wide the scene is that a game's draws to the top screen show, in the console's pixels at its height
++/// of 240, as an f32's bits; 0 while nobody said (then ZAKURO_WIDE says, else the console's own 400)
++static TOP_VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// OPFG: a trial of a wider picture w/o a change to the game: every draw into a buffer of the top screen's size
++/// has its clip space squeezed along the screen's width, about the middle, so the 400 pixels hold a scene `width`
++/// wide (426.67 for 16:9) and what the game draws past the screen's sides comes into view. shown stretched back to
++/// that shape (the app's `top_shape`) everything has its own shape and size again. only the picture changes: no
++/// byte of the game's memory does. 400 or less is the console's own view
++pub fn set_top_view(width: f32) {
++    TOP_VIEW.store(width.max(400.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
++}
++
++/// a draw at one depth, facing the viewer (a fade, a flash, a dimming: One Piece's fade is a quad before the
++/// camera, 5 % wider than the screen) w/ every vertex past the console's view and some past each side covers the
++/// screen: it keeps its place, to cover the wider view as well, as far as it is wide enough for it
++fn covers(vertices: &[Vertex]) -> bool {
++    const PAST: f32 = 1.01;
++    let Some(first) = vertices.first() else { return false };
++    let (z, w) = (first.clip[2], first.clip[3]);
++    let near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * b.abs().max(1.0);
++    let flat = w > 0.0 && vertices.iter().all(|vertex| near(vertex.clip[2], z) && near(vertex.clip[3], w) && vertex.clip[1].abs() >= PAST * w);
++    flat && vertices.iter().any(|vertex| vertex.clip[1] < 0.0) && vertices.iter().any(|vertex| vertex.clip[1] > 0.0)
++}
++
++/// what clip space is multiplied w/ along the top screen's width, none for the console's own view
++pub(crate) fn top_squeeze() -> Option<f32> {
++    static ASKED: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
++    let width = match TOP_VIEW.load(std::sync::atomic::Ordering::Relaxed) {
++        // ZAKURO_WIDE=426.67, for the harness
++        0 => *ASKED.get_or_init(|| std::env::var("ZAKURO_WIDE").ok().and_then(|width| width.parse().ok()).unwrap_or(400.0)),
++        bits => f32::from_bits(bits),
++    };
++    (width > 400.0).then(|| 400.0 / width)
++}
++
++#[cfg(test)]
++mod top_view_tests {
++    use super::*;
++
++    fn at(y: f32, w: f32) -> Vertex {
++        Vertex { clip: [0.0, y, -w, w], color: [1.0; 4], texcoords: [[0.0; 2]; 3], quaternion: [0.0; 4], view: [0.0; 3], texcoord0_w: 1.0 }
++    }
++
++    #[test]
++    fn only_a_draw_at_one_depth_past_both_sides_covers() {
++        // One Piece's fade, as it comes from the vertex shader: a quad before the camera, 420.4 wide over the 400
++        assert!(covers(&[at(210.20378, 199.9999), at(210.20378, 199.9999), at(-210.20378, 199.9999), at(-210.20378, 199.9999)]));
++        // the same w/o a camera
++        assert!(covers(&[at(-1.05, 1.0), at(-1.05, 1.0), at(1.05, 1.0), at(1.05, 1.0)]));
++        // a layout's background, as wide as the screen: it stays w/ the layout
++        assert!(!covers(&[at(-1.0, 1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, 1.0)]));
++        // a sprite off one side, a sprite that crosses a side
++        assert!(!covers(&[at(1.02, 1.0), at(1.02, 1.0), at(1.2, 1.0), at(1.2, 1.0)]));
++        assert!(!covers(&[at(-1.2, 1.0), at(-1.2, 1.0), at(-0.9, 1.0), at(-0.9, 1.0)]));
++        // the stage's ground, past both sides but w/ depth
++        assert!(!covers(&[at(-30.0, 12.0), at(-30.0, 12.0), at(60.0, 20.0), at(60.0, 20.0)]));
++        assert!(!covers(&[]));
++    }
+ }
+ 
+ /// a draw's vertices, as shader inputs or already through the shaders
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index 617c3c5..bef44d7 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -1909,7 +1909,8 @@ impl Hardware {
+ 
+     /// does it run vertex shaders
+     pub(crate) fn shades(&self) -> bool {
+-        self.shades
++        // OPFG: the wider view is made where the CPU shades (raster.rs, set_top_view)
++        self.shades && super::top_squeeze().is_none()
+     }
+ 
+     /// how many times the console's res it draws at
+-- 
+2.55.0.windows.2
+

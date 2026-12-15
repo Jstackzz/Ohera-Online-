@@ -1,0 +1,198 @@
+From e43c7a055b1d55a69a43683416e9f2c0f703945d Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 00:07:23 -0500
+Subject: [PATCH 40/81] Rollback: the team rule takes the library's own ids
+ (opfg_ids)
+
+A library names the ids of its program's fighters, assists and guests (ighters=0..25;assists=25..155);
+One Piece's stay the default for a library that names none. Dragon Ball's own fighters are 0..24.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/link.rs | 12 +++-
+ crates/zakuro-core/src/rollback/net.rs  | 73 ++++++++++++++++++++++---
+ 2 files changed, 76 insertions(+), 9 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/link.rs b/crates/zakuro-core/src/rollback/link.rs
+index 5e01439..264dd09 100644
+--- a/crates/zakuro-core/src/rollback/link.rs
++++ b/crates/zakuro-core/src/rollback/link.rs
+@@ -60,6 +60,8 @@ pub struct Link {
+     pub build: [u8; 16],
+     /// the lib's own list of the memory that is the fight's simulation (`opfg_sim`, see regions.rs for how it reads)
+     pub sim: Option<&'static str>,
++    /// the lib's own ids of fighters, assists and guests (`opfg_ids`), One Piece's when it names none
++    pub ids: super::net::Ids,
+ }
+ 
+ // the struct is the lib's own static, there as long as the lib is loaded, and only the thread running the console touches it
+@@ -118,8 +120,16 @@ impl Link {
+         // a C string of the lib, which stays loaded for good
+         let text = unsafe { GetProcAddress(module, b"opfg_sim\0".as_ptr()) } as *const core::ffi::c_char;
+         let sim = (!text.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(text) }.to_str().ok()).flatten();
++        let text = unsafe { GetProcAddress(module, b"opfg_ids\0".as_ptr()) } as *const core::ffi::c_char;
++        let ids = match (!text.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(text) }.to_str().ok()).flatten() {
++            Some(text) => super::net::Ids::parse(text).unwrap_or_else(|| {
++                log::warn!("{}: its opfg_ids cannot be read ({text}), One Piece's are taken", path.display());
++                super::net::Ids::default()
++            }),
++            None => super::net::Ids::default(),
++        };
+         log::info!("the game's hand-written functions are linked, build id {}", String::from_utf8_lossy(&build));
+-        Some(Link { at, build, sim })
++        Some(Link { at, build, sim, ids })
+     }
+ 
+     #[cfg(not(windows))]
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index db1e5b9..f1e30e7 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -75,10 +75,44 @@ const SLACK: u32 = 30;
+ const HASHES: usize = 1024;
+ /// no fighter, no assist
+ const NOBODY: u16 = 0xFFFF;
+-/// the ids of this game's fighters, of its assists, and of the other game's fighters as guests
+-const FIGHTERS: std::ops::Range<u16> = 500..523;
+-const ASSISTS: std::ops::Range<u16> = 523..625;
+-const GUESTS: std::ops::Range<u16> = 200..300;
++/// the ids of a program's own fighters, of its assists, and of the other game's fighters as guests, each from..to
++/// (to not included). The library names its own (`opfg_ids`, `fighters=500..523;assists=523..625;guests=200..300`);
++/// One Piece's are the default, for a library that names none
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Ids {
++    pub fighters: (u16, u16),
++    pub assists: (u16, u16),
++    pub guests: (u16, u16),
++}
++
++impl Default for Ids {
++    fn default() -> Ids {
++        Ids { fighters: (500, 523), assists: (523, 625), guests: (200, 300) }
++    }
++}
++
++impl Ids {
++    /// `name=from..to;...`, the names the library leaves out keep the default; None for a text it cannot read
++    pub fn parse(text: &str) -> Option<Ids> {
++        let mut ids = Ids::default();
++        for part in text.split(';').map(str::trim).filter(|part| !part.is_empty()) {
++            let (name, range) = part.split_once('=')?;
++            let (from, to) = range.split_once("..")?;
++            let range = (from.trim().parse().ok()?, to.trim().parse().ok()?);
++            match name.trim() {
++                "fighters" => ids.fighters = range,
++                "assists" => ids.assists = range,
++                "guests" => ids.guests = range,
++                _ => return None,
++            }
++        }
++        Some(ids)
++    }
++
++    fn has(range: (u16, u16), id: u16) -> bool {
++        (range.0..range.1).contains(&id)
++    }
++}
+ 
+ /// a team as the game's own network header carries it: ids of 500 and up are this game's fighters and assists,
+ /// 200 + n is fighter n of the other game, 0xFFFF is an empty place
+@@ -110,6 +144,11 @@ impl Team {
+     /// the game's own rule for a team (its character select keeps it; nothing in the fight does, and a fight w/ a
+     /// team outside it does not load): three columns, each one fighter or two assists
+     pub fn check(&self) -> Result<(), String> {
++        self.check_ids(&Ids::default())
++    }
++
++    /// the same rule w/ a program's own ids
++    pub fn check_ids(&self, ids: &Ids) -> Result<(), String> {
+         let count = |ids: &[u16]| -> Result<usize, String> {
+             let count = ids.iter().take_while(|&&id| id != NOBODY).count();
+             match ids[count..].iter().all(|&id| id == NOBODY) {
+@@ -121,10 +160,10 @@ impl Team {
+         if fighters == 0 {
+             return Err("no fighter".into());
+         }
+-        if let Some(id) = self.fighters[..fighters].iter().find(|&&id| !(FIGHTERS.contains(&id) || GUESTS.contains(&id))) {
++        if let Some(id) = self.fighters[..fighters].iter().find(|&&id| !(Ids::has(ids.fighters, id) || Ids::has(ids.guests, id))) {
+             return Err(format!("{id} is not a fighter"));
+         }
+-        if let Some(id) = self.assists[..assists].iter().find(|&&id| !ASSISTS.contains(&id)) {
++        if let Some(id) = self.assists[..assists].iter().find(|&&id| !Ids::has(ids.assists, id)) {
+             return Err(format!("{id} is not an assist"));
+         }
+         let all: Vec<u16> = self.fighters[..fighters].iter().chain(&self.assists[..assists]).copied().collect();
+@@ -676,6 +715,8 @@ pub(crate) struct Net {
+     began: Instant,
+     hash_every: u32,
+     sim: Option<Regions>,
++    /// the program's ids, for the team rule
++    ids: Ids,
+     log: Option<File>,
+     logged_words: u32,
+     logged_hashes: usize,
+@@ -1094,6 +1135,7 @@ impl Net {
+             began: Instant::now(),
+             hash_every: var_number("OPFG_TEST_HASH", 30) as u32,
+             sim: var("OPFG_SIM").and_then(|spec| Regions::parse(&spec)),
++            ids: Ids::default(),
+             log: std::env::var_os("OPFG_TEST_LOG").and_then(|file| File::create(file).ok()),
+             logged_words: 0,
+             logged_hashes: 0,
+@@ -1221,6 +1263,7 @@ impl Net {
+         net.about = Some(about.clone());
+         net.greeted = Some((String::from_utf8_lossy(&build).into_owned(), token));
+         net.press = true;
++        net.ids = link.ids;
+         if net.sim.is_none() {
+             net.sim = link.sim.and_then(Regions::parse);
+         }
+@@ -1276,6 +1319,7 @@ impl Net {
+         let mut net = Net::new(0, (setup.view & 1) as u32, fight, Play::Watch(Box::new(watch)), Stage::Connecting);
+         net.press = true;
+         net.results = link.results;
++        net.ids = link.ids;
+         if net.sim.is_none() {
+             net.sim = link.sim.and_then(Regions::parse);
+         }
+@@ -1389,7 +1433,7 @@ impl Net {
+         teams[1 - self.side] = theirs.team;
+         for (side, team) in teams.iter().enumerate() {
+             // the same words on both sides
+-            team.check().map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))?;
++            team.check_ids(&self.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))?;
+         }
+         self.fight = Fight { teams: Some(teams), stage: host.stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
+         self.write(format!("# agreed: {:?}", self.fight));
+@@ -1710,7 +1754,7 @@ impl Net {
+                         })
+                     } else {
+                         record.teams.iter().enumerate().try_for_each(|(side, team)| {
+-                            team.check().map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))
++                            team.check_ids(&link.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))
+                         })
+                     };
+                     self.fight = Fight { teams: Some(record.teams), stage: record.stage, seeds: [[0; 2]; 2], rounds: record.rounds, time: record.time };
+@@ -2241,6 +2285,19 @@ mod tests {
+         assert!(watch.take().is_err());
+     }
+ 
++    #[test]
++    fn a_program_names_its_own_ids() {
++        let dbz = Ids::parse("fighters=0..25;assists=25..155").unwrap();
++        assert_eq!(dbz.guests, Ids::default().guests);
++        let goku = Team::parse("0+1/25+26").unwrap();
++        assert!(goku.check_ids(&dbz).is_ok());
++        assert_eq!(goku.check(), Err("0 is not a fighter".into()));
++        assert!(Team::parse("500+501/523").unwrap().check_ids(&dbz).is_err());
++        assert!(Team::parse("500+501/523").unwrap().check().is_ok());
++        assert_eq!(Ids::parse(""), Some(Ids::default()));
++        assert_eq!(Ids::parse("fighters=0..25;people=1..2"), None);
++    }
++
+     #[test]
+     fn a_team_is_written_as_it_is_read() {
+         for text in ["500", "500+501+502", "503/530+531+532+533", "520+521/594", "200+500/523+524"] {
+-- 
+2.55.0.windows.2
+

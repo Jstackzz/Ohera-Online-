@@ -1,0 +1,1810 @@
+From 78d9803da8ce71fc78576d7dbe81eb6c0496fcb3 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 10:31:19 -0500
+Subject: [PATCH 03/81] OPFG: rollback checkpoints, going back, silent frames
+ and the sync test
+
+Memory the system notes writes to (VirtualAlloc MEM_WRITE_WATCH), a shadow of it and
+per frame undo records; everything else thru postcard; the memory map shared till its
+version changes. Frames run again draw, fill and transfer nothing into video memory.
+OPFG_SYNCTEST=N goes back N frames b4 every frame, runs them again and compares memory,
+state (hash maps sorted) and sound byte for byte.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/examples/boot.rs           |   4 +
+ crates/zakuro-core/src/lib.rs                 |  27 +-
+ crates/zakuro-core/src/memory/mod.rs          |  20 +-
+ crates/zakuro-core/src/memory/physical.rs     | 155 ++-
+ crates/zakuro-core/src/rollback.rs            |  12 +
+ crates/zakuro-core/src/rollback/canon.rs      | 255 +++++
+ crates/zakuro-core/src/rollback/checkpoint.rs | 928 ++++++++++++++++++
+ crates/zakuro-core/src/state/mod.rs           |   5 +-
+ crates/zakuro-gpu/src/lib.rs                  |  27 +-
+ crates/zakuro-gpu/src/raster.rs               |  10 +
+ crates/zakuro-gpu/src/state.rs                |  25 +-
+ 11 files changed, 1453 insertions(+), 15 deletions(-)
+ create mode 100644 crates/zakuro-core/src/rollback/canon.rs
+ create mode 100644 crates/zakuro-core/src/rollback/checkpoint.rs
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 51e23f2..3ff4ed9 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -546,6 +546,10 @@ fn main() {
+         }
+     }
+ 
++    // OPFG_SYNCTEST=frames (read by the core) goes back that many frames b4 every frame and runs them again
++    if let Some(report) = system.rollback_report() {
++        println!("{report}");
++    }
+     // ZAKURO_MAPS=1 lists the memory map
+     if std::env::var("ZAKURO_MAPS").is_ok() {
+         println!("mappings:");
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index e612f08..fd82654 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -211,6 +211,9 @@ pub struct System {
+     /// instrs the interpreter ran for lack of recompiled code vs ones recompiled code ran, to see how much the lib covers
+     pub interpreted_instructions: u64,
+     pub recompiled_instructions: u64,
++
++    /// checkpoints kept to go back to, and the sync test, see rollback (OPFG Rollback's addition)
++    pub(crate) rollback: Option<Box<rollback::Rollback>>,
+ }
+ 
+ /// cycles per frame of the screens, they refresh at 268111856 / 4481136 so ~59.83 Hz not 60
+@@ -289,6 +292,7 @@ impl System {
+             hints: None,
+             interpreted_instructions: 0,
+             recompiled_instructions: 0,
++            rollback: rollback::Rollback::from_env(),
+         }
+     }
+ 
+@@ -325,6 +329,14 @@ impl System {
+ 
+     /// runs one frame of emulation
+     pub fn run_frame(&mut self) -> FrameOutcome {
++        if self.rollback.as_ref().is_some_and(|rollback| rollback.syncs()) {
++            return self.sync_frame();
++        }
++        self.run_frame_plain()
++    }
++
++    /// the frame itself, w/o the sync test around it
++    pub(crate) fn run_frame_plain(&mut self) -> FrameOutcome {
+         // HID samples its inputs on its own, pressed or not
+         let input = self.services.hid.input;
+         self.idle_interrupted(false);
+@@ -951,11 +963,14 @@ impl System {
+             }
+         }
+ 
+-        self.renderer.end_frame();
++        // a frame run again after going back shows nothing
++        if !self.gpu.silent {
++            self.renderer.end_frame();
++        }
+ 
+         // grab any buffer swap the game queued straight in GSP shared memory b4 the LCDs latch whatever's configured
+         services::gsp::refresh(self);
+-        if self.gpu.interpolates() {
++        if self.gpu.interpolates() && !self.gpu.silent {
+             self.pace();
+         }
+ 
+@@ -1017,7 +1032,11 @@ impl System {
+         self.idle_interrupted(false);
+         // the whole opening froze till this ran every 4.9 ms, goddamn audio timing
+         if self.services.dsp.running {
++            let start = self.gpu.silent.then(std::time::Instant::now);
+             services::dsp::advance(self);
++            if let Some(start) = start {
++                rollback::spent(1, start);
++            }
+             services::dsp::signal_semaphore(self);
+         }
+         // devices reporting at a title set rate, this is fine enough for them
+@@ -1079,8 +1098,12 @@ impl System {
+             linear_base,
+             memory: &mut self.memory,
+         };
++        let start = self.gpu.silent.then(std::time::Instant::now);
+         self.gpu
+             .process_command_list(&mut guest, self.renderer.as_mut(), paddr, size);
++        if let Some(start) = start {
++            rollback::spent(0, start);
++        }
+     }
+ 
+     /// makes guest memory hold what the host GPU drew over a range, b4 smth other than a draw touches it
+diff --git a/crates/zakuro-core/src/memory/mod.rs b/crates/zakuro-core/src/memory/mod.rs
+index 260a872..ac15894 100644
+--- a/crates/zakuro-core/src/memory/mod.rs
++++ b/crates/zakuro-core/src/memory/mod.rs
+@@ -99,6 +99,8 @@ pub struct Memory {
+     watched: zakuro_common::hash::IntMap<u32, u64>,
+     /// watches so far
+     watches: u64,
++    /// goes up whenever the map changes, w/ phys's, see version
++    version: u64,
+ }
+ 
+ /// what the cpu's writes wrote over, byte by byte
+@@ -137,7 +139,7 @@ pub struct GpuSync {
+ unsafe impl Send for Memory {}
+ 
+ /// what a saved state keeps of the memory map, the memory's bytes aside
+-#[derive(serde::Serialize, serde::Deserialize)]
++#[derive(Clone, serde::Serialize, serde::Deserialize)]
+ pub struct MapState {
+     mappings: Vec<Mapping>,
+     /// each mapped page and the physical pages its reads and writes go to, NO_PAGE where they go nowhere
+@@ -163,6 +165,7 @@ impl Memory {
+ 
+     /// the memory map as a saved state had it, nothing the GPU drew held back from the cpu
+     pub fn load_map(&mut self, state: MapState) -> Result<(), String> {
++        self.version += 1;
+         if !self.phys.set_allocation(state.allocated, state.regions) {
+             return Err("the console's memory is not the size the state has".into());
+         }
+@@ -212,9 +215,21 @@ impl Memory {
+             write_log: None,
+             watched: zakuro_common::hash::IntMap::default(),
+             watches: 0,
++            version: 0,
+         }
+     }
+ 
++    /// a number that's another one whenever the memory map or what's allocated changed, so a rollback checkpoint
++    /// only keeps the map again when it did
++    pub fn version(&self) -> u64 {
++        self.version + self.phys.version
++    }
++
++    /// an addr the title has a physical one mapped at, for reports
++    pub fn virtual_of(&self, paddr: u32) -> Option<VAddr> {
++        aliases(&self.mappings, paddr >> PAGE_BITS).next().map(|page| page + (paddr & PAGE_MASK))
++    }
++
+     /// watches the physical pages under a range for writes from now on (the cpu's thru every addr mapping them)
+     /// and gives what unchanged_physical takes to tell if one came since
+     /// the GPU keeps decoded textures this way instead of rereading them every command list to see if they changed
+@@ -361,6 +376,7 @@ impl Memory {
+         permission: Permission,
+         state: MemoryState,
+     ) {
++        self.version += 1;
+         // services hand out blocks sized to their contents not to a page, so round up instead of refusing
+         let vaddr = vaddr & !PAGE_MASK;
+         let size = (size + PAGE_MASK) & !PAGE_MASK;
+@@ -402,6 +418,7 @@ impl Memory {
+ 
+     /// maps the physical pages behind source at destination too, so both addrs name the same memory
+     pub fn mirror(&mut self, destination: VAddr, source: VAddr, size: u32) -> bool {
++        self.version += 1;
+         let size = (size + PAGE_MASK) & !PAGE_MASK;
+         let mut done = 0;
+         while done < size {
+@@ -425,6 +442,7 @@ impl Memory {
+     }
+ 
+     pub fn unmap(&mut self, vaddr: VAddr, size: u32) {
++        self.version += 1;
+         for page in 0..size / PAGE_SIZE {
+             let index = ((vaddr + page * PAGE_SIZE) >> PAGE_BITS) as usize;
+             self.read_table[index] = std::ptr::null_mut();
+diff --git a/crates/zakuro-core/src/memory/physical.rs b/crates/zakuro-core/src/memory/physical.rs
+index 1f6cc10..c96dfa2 100644
+--- a/crates/zakuro-core/src/memory/physical.rs
++++ b/crates/zakuro-core/src/memory/physical.rs
+@@ -17,18 +17,150 @@ pub struct PhysicalBlock {
+     pub size: u32,
+ }
+ 
++/// one of the console's memories, zeroed
++/// on Windows the system notes which of its pages get written, by anything (the interpreter, recompiled code, services, the GPU),
++/// which is how a rollback checkpoint knows what changed w/o comparing it all, see crate::rollback (OPFG Rollback's addition)
++pub struct Ram {
++    pointer: *mut u8,
++    len: usize,
++    watched: bool,
++    /// where the system lists the written pages
++    scratch: Vec<usize>,
++}
++
++// safe bc the memory is the Ram's own and goes w/ it
++unsafe impl Send for Ram {}
++
++#[cfg(windows)]
++mod sys {
++    use std::ffi::c_void;
++
++    pub const MEM_COMMIT: u32 = 0x1000;
++    pub const MEM_RESERVE: u32 = 0x2000;
++    pub const MEM_WRITE_WATCH: u32 = 0x0020_0000;
++    pub const MEM_RELEASE: u32 = 0x8000;
++    pub const PAGE_READWRITE: u32 = 4;
++    pub const WRITE_WATCH_FLAG_RESET: u32 = 1;
++
++    #[link(name = "kernel32")]
++    extern "system" {
++        pub fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
++        pub fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
++        pub fn GetWriteWatch(flags: u32, base: *const c_void, size: usize, addresses: *mut usize, count: *mut usize, granularity: *mut u32) -> u32;
++        pub fn ResetWriteWatch(base: *const c_void, size: usize) -> u32;
++    }
++}
++
++impl Ram {
++    pub fn new(len: usize) -> Ram {
++        #[cfg(windows)]
++        {
++            // safe bc it asks the system for new memory
++            let pointer = unsafe {
++                sys::VirtualAlloc(std::ptr::null_mut(), len, sys::MEM_COMMIT | sys::MEM_RESERVE | sys::MEM_WRITE_WATCH, sys::PAGE_READWRITE)
++            } as *mut u8;
++            if !pointer.is_null() {
++                return Ram { pointer, len, watched: true, scratch: vec![0; len.div_ceil(PAGE_SIZE as usize)] };
++            }
++            log::warn!("no write watched memory from the system, checkpoints compare memory instead");
++        }
++        let block: Box<[u8]> = vec![0; len].into_boxed_slice();
++        Ram { pointer: Box::into_raw(block) as *mut u8, len, watched: false, scratch: Vec::new() }
++    }
++
++    /// does the system note the writes, when not dirty gives nothing and a checkpoint has to compare
++    pub fn watched(&self) -> bool {
++        self.watched
++    }
++
++    /// adds the pages written since the last reset to pages (their numbers within this memory, in order) and resets when asked
++    /// false when the system doesn't note writes here
++    pub fn dirty(&mut self, reset: bool, pages: &mut Vec<u32>) -> bool {
++        if !self.watched {
++            return false;
++        }
++        #[cfg(windows)]
++        {
++            let mut count = self.scratch.len();
++            let mut granularity = 0u32;
++            // safe bc the range is this memory and the list has room for every page of it
++            let failed = unsafe {
++                sys::GetWriteWatch(
++                    if reset { sys::WRITE_WATCH_FLAG_RESET } else { 0 },
++                    self.pointer as *const _,
++                    self.len,
++                    self.scratch.as_mut_ptr(),
++                    &mut count,
++                    &mut granularity,
++                )
++            };
++            if failed != 0 || granularity != PAGE_SIZE {
++                return false;
++            }
++            let base = self.pointer as usize;
++            pages.extend(self.scratch[..count].iter().map(|address| ((address - base) / PAGE_SIZE as usize) as u32));
++            true
++        }
++        #[cfg(not(windows))]
++        {
++            let _ = (reset, pages);
++            false
++        }
++    }
++
++    /// forgets the writes so far
++    pub fn reset_dirty(&mut self) {
++        #[cfg(windows)]
++        if self.watched {
++            // safe bc the range is this memory
++            unsafe { sys::ResetWriteWatch(self.pointer as *const _, self.len) };
++        }
++    }
++}
++
++impl std::ops::Deref for Ram {
++    type Target = [u8];
++
++    fn deref(&self) -> &[u8] {
++        // safe bc the memory is len bytes, the Ram's own
++        unsafe { std::slice::from_raw_parts(self.pointer, self.len) }
++    }
++}
++
++impl std::ops::DerefMut for Ram {
++    fn deref_mut(&mut self) -> &mut [u8] {
++        // safe, same as deref
++        unsafe { std::slice::from_raw_parts_mut(self.pointer, self.len) }
++    }
++}
++
++impl Drop for Ram {
++    fn drop(&mut self) {
++        #[cfg(windows)]
++        if self.watched {
++            // safe bc VirtualAlloc gave the memory
++            unsafe { sys::VirtualFree(self.pointer as *mut _, 0, sys::MEM_RELEASE) };
++            return;
++        }
++        // safe bc a boxed slice of len bytes gave the memory
++        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.pointer, self.len)) });
++    }
++}
++
+ /// backing store for all physical memory the cpu can reach
+ pub struct PhysicalMemory {
+-    pub fcram: Box<[u8]>,
+-    pub vram: Box<[u8]>,
+-    pub dsp_ram: Box<[u8]>,
++    pub fcram: Ram,
++    pub vram: Ram,
++    pub dsp_ram: Ram,
+     /// AXI WRAM
+-    pub axi_wram: Box<[u8]>,
++    pub axi_wram: Ram,
+ 
+     /// a bit per FCRAM page, set when allocated
+     allocated: Vec<bool>,
+     /// region bounds as page indices into allocated
+     regions: [(u32, u32); 3],
++    /// goes up whenever what's allocated changes, see Memory::version
++    pub(crate) version: u64,
+ }
+ 
+ impl PhysicalMemory {
+@@ -46,16 +178,17 @@ impl PhysicalMemory {
+         let base_pages = base / PAGE_SIZE;
+ 
+         PhysicalMemory {
+-            fcram: vec![0; total as usize].into_boxed_slice(),
+-            vram: vec![0; VRAM_SIZE as usize].into_boxed_slice(),
+-            dsp_ram: vec![0; DSP_RAM_SIZE as usize].into_boxed_slice(),
+-            axi_wram: vec![0; AXI_WRAM_SIZE as usize].into_boxed_slice(),
++            fcram: Ram::new(total as usize),
++            vram: Ram::new(VRAM_SIZE as usize),
++            dsp_ram: Ram::new(DSP_RAM_SIZE as usize),
++            axi_wram: Ram::new(AXI_WRAM_SIZE as usize),
+             allocated: vec![false; pages],
+             regions: [
+                 (0, app_pages),
+                 (app_pages, system_pages),
+                 (app_pages + system_pages, base_pages),
+             ],
++            version: 0,
+         }
+     }
+ 
+@@ -98,6 +231,7 @@ impl PhysicalMemory {
+ 
+     /// allocates size bytes of physically contiguous FCRAM
+     pub fn allocate(&mut self, region: MemoryRegion, size: u32) -> Option<PhysicalBlock> {
++        self.version += 1;
+         let needed = (align_up(size, PAGE_SIZE) / PAGE_SIZE) as usize;
+         if needed == 0 {
+             return Some(PhysicalBlock {
+@@ -133,6 +267,7 @@ impl PhysicalMemory {
+     /// allocates size bytes of physically contiguous FCRAM from the region's top, where the kernel puts a process's code, stack and heap
+     /// the bottom stays for the linear heap, so it hands out the same addrs as the console (cheats count on that)
+     pub fn allocate_top(&mut self, region: MemoryRegion, size: u32) -> Option<PhysicalBlock> {
++        self.version += 1;
+         let needed = (align_up(size, PAGE_SIZE) / PAGE_SIZE) as usize;
+         if needed == 0 {
+             return Some(PhysicalBlock {
+@@ -165,6 +300,7 @@ impl PhysicalMemory {
+     }
+ 
+     pub fn free(&mut self, block: PhysicalBlock) {
++        self.version += 1;
+         let first = ((block.addr - FCRAM_PADDR) / PAGE_SIZE) as usize;
+         let count = (block.size / PAGE_SIZE) as usize;
+         let end = (first + count).min(self.allocated.len());
+@@ -200,11 +336,12 @@ impl PhysicalMemory {
+         }
+         self.allocated = allocated;
+         self.regions = regions;
++        self.version += 1;
+         true
+     }
+ 
+     pub fn host_slice_mut(&mut self, paddr: u32, size: u32) -> Option<&mut [u8]> {
+-        let (base, store): (u32, &mut Box<[u8]>) = match paddr {
++        let (base, store): (u32, &mut Ram) = match paddr {
+             p if (VRAM_PADDR..VRAM_PADDR + VRAM_SIZE).contains(&p) => (VRAM_PADDR, &mut self.vram),
+             p if (DSP_RAM_PADDR..DSP_RAM_PADDR + DSP_RAM_SIZE).contains(&p) => {
+                 (DSP_RAM_PADDR, &mut self.dsp_ram)
+diff --git a/crates/zakuro-core/src/rollback.rs b/crates/zakuro-core/src/rollback.rs
+index a78ca20..f2e666b 100644
+--- a/crates/zakuro-core/src/rollback.rs
++++ b/crates/zakuro-core/src/rollback.rs
+@@ -1,6 +1,18 @@
+ //! what rollback netplay needs of the console: a fast hash of state, checkpoints kept in memory and frames run again w/o showing anything
+ //! (OPFG Rollback's addition, not upstream's)
+ 
++mod canon;
++mod checkpoint;
++
++pub use checkpoint::{Rollback, Stats, Times};
++
++/// ns the frames run again spent on the GPU's command lists and on the DSP's sound so far, to see what such a frame costs
++pub static SPENT: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
++
++pub(crate) fn spent(what: usize, since: std::time::Instant) {
++    SPENT[what].fetch_add(since.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// a fast 64 bit hash of bytes, the same on every machine (little endian words, no host specifics)
+ /// four lanes of multiply and fold, not for anything adversarial
+ pub fn hash64(bytes: &[u8]) -> u64 {
+diff --git a/crates/zakuro-core/src/rollback/canon.rs b/crates/zakuro-core/src/rollback/canon.rs
+new file mode 100644
+index 0000000..e9496c3
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback/canon.rs
+@@ -0,0 +1,255 @@
++//! state written so that equal states give equal bytes, for comparing two of them
++//! postcard writes a hash map in the order the map happens to walk, which differs between a map that lived thru the frames
++//! and one read back from a checkpoint, so here a map's entries go out sorted
++//! the bytes only get compared, nothing reads them back
++
++use serde::ser::{self, Serialize};
++
++/// a value's bytes, the same for equal values
++pub(crate) fn bytes<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
++    let mut canon = Canon { out: Vec::new() };
++    // nothing in the console's state fails to write, and a part that did would just compare as what got out
++    let _ = value.serialize(&mut canon);
++    canon.out
++}
++
++pub(crate) struct Canon {
++    out: Vec<u8>,
++}
++
++#[derive(Debug)]
++pub(crate) struct Failed(String);
++
++impl std::fmt::Display for Failed {
++    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
++        f.write_str(&self.0)
++    }
++}
++
++impl std::error::Error for Failed {}
++
++impl ser::Error for Failed {
++    fn custom<T: std::fmt::Display>(message: T) -> Failed {
++        Failed(message.to_string())
++    }
++}
++
++macro_rules! numbers {
++    ($($name:ident: $kind:ty,)*) => {
++        $(fn $name(self, value: $kind) -> Result<(), Failed> {
++            self.out.extend_from_slice(&value.to_le_bytes());
++            Ok(())
++        })*
++    };
++}
++
++impl<'a> ser::Serializer for &'a mut Canon {
++    type Ok = ();
++    type Error = Failed;
++    type SerializeSeq = Self;
++    type SerializeTuple = Self;
++    type SerializeTupleStruct = Self;
++    type SerializeTupleVariant = Self;
++    type SerializeMap = Entries<'a>;
++    type SerializeStruct = Self;
++    type SerializeStructVariant = Self;
++
++    numbers! {
++        serialize_i8: i8, serialize_i16: i16, serialize_i32: i32, serialize_i64: i64, serialize_i128: i128,
++        serialize_u8: u8, serialize_u16: u16, serialize_u32: u32, serialize_u64: u64, serialize_u128: u128,
++    }
++
++    fn serialize_bool(self, value: bool) -> Result<(), Failed> {
++        self.out.push(value as u8);
++        Ok(())
++    }
++
++    fn serialize_f32(self, value: f32) -> Result<(), Failed> {
++        self.out.extend_from_slice(&value.to_bits().to_le_bytes());
++        Ok(())
++    }
++
++    fn serialize_f64(self, value: f64) -> Result<(), Failed> {
++        self.out.extend_from_slice(&value.to_bits().to_le_bytes());
++        Ok(())
++    }
++
++    fn serialize_char(self, value: char) -> Result<(), Failed> {
++        self.serialize_u32(value as u32)
++    }
++
++    fn serialize_str(self, value: &str) -> Result<(), Failed> {
++        self.serialize_bytes(value.as_bytes())
++    }
++
++    fn serialize_bytes(self, value: &[u8]) -> Result<(), Failed> {
++        self.out.extend_from_slice(&(value.len() as u64).to_le_bytes());
++        self.out.extend_from_slice(value);
++        Ok(())
++    }
++
++    fn serialize_none(self) -> Result<(), Failed> {
++        self.out.push(0);
++        Ok(())
++    }
++
++    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), Failed> {
++        self.out.push(1);
++        value.serialize(self)
++    }
++
++    fn serialize_unit(self) -> Result<(), Failed> {
++        Ok(())
++    }
++
++    fn serialize_unit_struct(self, _: &'static str) -> Result<(), Failed> {
++        Ok(())
++    }
++
++    fn serialize_unit_variant(self, _: &'static str, index: u32, _: &'static str) -> Result<(), Failed> {
++        self.serialize_u32(index)
++    }
++
++    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, value: &T) -> Result<(), Failed> {
++        value.serialize(self)
++    }
++
++    fn serialize_newtype_variant<T: Serialize + ?Sized>(self, _: &'static str, index: u32, _: &'static str, value: &T) -> Result<(), Failed> {
++        self.out.extend_from_slice(&index.to_le_bytes());
++        value.serialize(self)
++    }
++
++    fn serialize_seq(self, len: Option<usize>) -> Result<Self, Failed> {
++        self.out.extend_from_slice(&(len.map_or(u64::MAX, |len| len as u64)).to_le_bytes());
++        Ok(self)
++    }
++
++    fn serialize_tuple(self, _: usize) -> Result<Self, Failed> {
++        Ok(self)
++    }
++
++    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, Failed> {
++        Ok(self)
++    }
++
++    fn serialize_tuple_variant(self, _: &'static str, index: u32, _: &'static str, _: usize) -> Result<Self, Failed> {
++        self.out.extend_from_slice(&index.to_le_bytes());
++        Ok(self)
++    }
++
++    fn serialize_map(self, _: Option<usize>) -> Result<Entries<'a>, Failed> {
++        Ok(Entries { canon: self, entries: Vec::new(), key: Vec::new() })
++    }
++
++    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, Failed> {
++        Ok(self)
++    }
++
++    fn serialize_struct_variant(self, _: &'static str, index: u32, _: &'static str, _: usize) -> Result<Self, Failed> {
++        self.out.extend_from_slice(&index.to_le_bytes());
++        Ok(self)
++    }
++
++    fn is_human_readable(&self) -> bool {
++        false
++    }
++}
++
++macro_rules! elements {
++    ($($trait:ident: $method:ident,)*) => {
++        $(impl ser::$trait for &mut Canon {
++            type Ok = ();
++            type Error = Failed;
++
++            fn $method<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Failed> {
++                value.serialize(&mut **self)
++            }
++
++            fn end(self) -> Result<(), Failed> {
++                Ok(())
++            }
++        })*
++    };
++}
++
++elements! {
++    SerializeSeq: serialize_element,
++    SerializeTuple: serialize_element,
++    SerializeTupleStruct: serialize_field,
++    SerializeTupleVariant: serialize_field,
++}
++
++macro_rules! fields {
++    ($($trait:ident,)*) => {
++        $(impl ser::$trait for &mut Canon {
++            type Ok = ();
++            type Error = Failed;
++
++            fn serialize_field<T: Serialize + ?Sized>(&mut self, _: &'static str, value: &T) -> Result<(), Failed> {
++                value.serialize(&mut **self)
++            }
++
++            fn end(self) -> Result<(), Failed> {
++                Ok(())
++            }
++        })*
++    };
++}
++
++fields! {
++    SerializeStruct,
++    SerializeStructVariant,
++}
++
++/// a map's entries, each key and value in its own bytes till all are in and can go out in the keys' order
++pub(crate) struct Entries<'a> {
++    canon: &'a mut Canon,
++    entries: Vec<(Vec<u8>, Vec<u8>)>,
++    key: Vec<u8>,
++}
++
++impl ser::SerializeMap for Entries<'_> {
++    type Ok = ();
++    type Error = Failed;
++
++    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Failed> {
++        self.key = bytes(key);
++        Ok(())
++    }
++
++    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Failed> {
++        self.entries.push((std::mem::take(&mut self.key), bytes(value)));
++        Ok(())
++    }
++
++    fn end(mut self) -> Result<(), Failed> {
++        self.entries.sort();
++        self.canon.out.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
++        for (key, value) in &self.entries {
++            self.canon.out.extend_from_slice(key);
++            self.canon.out.extend_from_slice(value);
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    /// two maps holding the same entries, filled in another order and grown differently, give the same bytes
++    #[test]
++    fn maps_come_out_sorted() {
++        let mut one = std::collections::HashMap::new();
++        let mut other = std::collections::HashMap::with_capacity(4096);
++        for key in 0..300u32 {
++            one.insert(key, format!("value {key}"));
++        }
++        for key in (0..300u32).rev() {
++            other.insert(key, format!("value {key}"));
++        }
++        other.insert(900, String::new());
++        other.remove(&900);
++        assert_eq!(super::bytes(&one), super::bytes(&other));
++        other.insert(7, "other".into());
++        assert_ne!(super::bytes(&one), super::bytes(&other));
++    }
++}
+diff --git a/crates/zakuro-core/src/rollback/checkpoint.rs b/crates/zakuro-core/src/rollback/checkpoint.rs
+new file mode 100644
+index 0000000..e25fcc6
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback/checkpoint.rs
+@@ -0,0 +1,928 @@
++//! checkpoints of the console kept in memory, one per frame, going back to one, frames run again w/o showing anything,
++//! and the sync test that goes back and runs frames again b4 every frame to see that they end the same
++//!
++//! a save state (crate::state) takes ~50 ms and 12 MB, a checkpoint has to take well under a ms, so it only keeps what changed:
++//! - memory: the system notes which pages get written (memory::physical::Ram), a shadow holds memory as of the newest checkpoint,
++//!   and each checkpoint keeps what the pages written till the next one held (from the shadow), going back copies those in again
++//! - everything else (cpu, kernel, services, GPU registers) is small and goes thru postcard whole
++//! - the memory map hardly ever changes, checkpoints share one till it does
++//! - video memory is left out: only pictures live there, a frame run again draws nothing and the next shown one draws all of it
++
++use std::collections::VecDeque;
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++
++use serde::{Deserialize, Serialize};
++use zakuro_common::memory_map::{AXI_WRAM_PADDR, DSP_RAM_PADDR, FCRAM_PADDR};
++
++use super::canon;
++use crate::memory::physical::Ram;
++use crate::memory::MapState;
++use crate::services::fs::SavedFile;
++use crate::services::hid::InputState;
++use crate::{FrameOutcome, System, HISTORY_LENGTH};
++
++const PAGE: usize = 4096;
++/// where each checkpointed memory starts, FCRAM, the DSP's and AXI WRAM in that order
++const BASES: [u32; 3] = [FCRAM_PADDR, DSP_RAM_PADDR, AXI_WRAM_PADDR];
++/// what the parts compared by the sync test are called
++const PARTS: [&str; 7] = ["cpu", "kernel", "services", "files", "cro", "gpu", "console"];
++/// mismatches written out in full, the rest only get counted
++const NOTES: usize = 200;
++
++/// a page of one of the memories, the memory in the top bits
++fn key(memory: usize, page: u32) -> u32 {
++    (memory as u32) << 28 | page
++}
++
++fn split(key: u32) -> (usize, usize) {
++    ((key >> 28) as usize, (key & 0x0FFF_FFFF) as usize * PAGE)
++}
++
++fn rams(phys: &mut crate::memory::PhysicalMemory) -> [&mut Ram; 3] {
++    [&mut phys.fcram, &mut phys.dsp_ram, &mut phys.axi_wram]
++}
++
++/// everything but memory and its map, as a checkpoint writes it
++#[derive(Serialize)]
++struct PartsRef<'a> {
++    cpu: &'a zakuro_cpu::Cpu,
++    kernel: &'a crate::kernel::Kernel,
++    services: &'a crate::services::ServiceState,
++    files: Vec<(u32, SavedFile)>,
++    cro: &'a crate::cro::CroManager,
++    gpu: zakuro_gpu::state::GpuState,
++    console: Console,
++}
++
++/// same, read back
++#[derive(Deserialize)]
++struct Parts {
++    cpu: zakuro_cpu::Cpu,
++    kernel: crate::kernel::Kernel,
++    services: crate::services::ServiceState,
++    files: Vec<(u32, SavedFile)>,
++    cro: crate::cro::CroManager,
++    gpu: zakuro_gpu::state::GpuState,
++    console: Console,
++}
++
++/// the system's own, like a save state's but w/ only the lengths of what just grows
++#[derive(Clone, Serialize, Deserialize)]
++struct Console {
++    exited: bool,
++    broke: bool,
++    debug_output: u64,
++    fatal_errors: u64,
++    lcd_force_black: bool,
++    frames: u64,
++    next_frame_boundary: u64,
++    next_audio_frame: u64,
++    next_preempt: u64,
++    #[serde(with = "crate::state::arrays")]
++    history: [u32; HISTORY_LENGTH],
++    history_index: u64,
++    interpreted_instructions: u64,
++    recompiled_instructions: u64,
++}
++
++/// how long smth took each time
++#[derive(Default, Clone)]
++pub struct Times {
++    /// in 100 ns
++    samples: Vec<u32>,
++}
++
++impl Times {
++    fn add(&mut self, elapsed: Duration) {
++        if self.samples.len() < 4_000_000 {
++            self.samples.push((elapsed.as_nanos() / 100).min(u32::MAX as u128) as u32);
++        }
++    }
++
++    pub fn count(&self) -> usize {
++        self.samples.len()
++    }
++
++    /// the median, the 95th and 99th percentile and the worst, in ms
++    pub fn spread(&self) -> [f64; 4] {
++        if self.samples.is_empty() {
++            return [0.0; 4];
++        }
++        let mut sorted = self.samples.clone();
++        sorted.sort_unstable();
++        let at = |percent: usize| sorted[(sorted.len() * percent / 100).min(sorted.len() - 1)] as f64 / 10_000.0;
++        [at(50), at(95), at(99), sorted[sorted.len() - 1] as f64 / 10_000.0]
++    }
++
++    pub fn mean(&self) -> f64 {
++        self.samples.iter().map(|&sample| sample as f64).sum::<f64>() / self.samples.len().max(1) as f64 / 10_000.0
++    }
++
++    fn line(&self) -> String {
++        let [median, high, higher, worst] = self.spread();
++        format!("median {median:.3} ms, mean {:.3}, 95% {high:.3}, 99% {higher:.3}, worst {worst:.3} ({} times)", self.mean(), self.count())
++    }
++}
++
++/// what the checkpoints cost and what the sync test found
++#[derive(Default, Clone)]
++pub struct Stats {
++    pub checkpoints: u64,
++    /// pages the checkpoints found written, all together and the most in one
++    pub pages: u64,
++    pub most_pages: u32,
++    /// bytes of the last checkpoint's parts
++    pub parts_bytes: usize,
++    /// times the memory map had changed and got kept again
++    pub maps: u64,
++    /// a whole checkpoint
++    pub checkpoint: Times,
++    /// its halves, finding and copying the written pages, and writing the parts
++    pub tracking: Times,
++    pub parts: Times,
++    /// going back, however many frames
++    pub rewind: Times,
++    pub rewound_pages: u64,
++    /// a frame run again w/o showing anything
++    pub silent: Times,
++    /// the sync test: frames it went back from, and all it adds to one (checkpoint, going back, the frames again and comparing)
++    pub checked: u64,
++    pub overhead: Times,
++    /// of that, what only a test pays, writing the parts out again in sorted bytes and comparing
++    pub comparing: Times,
++    pub wrong_frames: u64,
++    pub wrong_pages: u64,
++    pub wrong_parts: u64,
++    pub wrong_sound: u64,
++}
++
++#[derive(Default)]
++struct Checkpoint {
++    /// frames done when it was taken
++    frame: u64,
++    /// what the buttons were set to, the input the next frame runs w/
++    input: InputState,
++    parts: Vec<u8>,
++    /// the parts in sorted bytes, only while the sync test runs
++    canon: Vec<Vec<u8>>,
++    /// the memory map and its version
++    map: Option<(u64, Arc<MapState>)>,
++    /// the pages written from this checkpoint till the next and what they held at this one, none yet for the newest
++    pages: Vec<u32>,
++    bytes: Vec<u8>,
++    /// the samples the frame after it played, how many and their hash, once it ran
++    sound: Option<(usize, u64)>,
++}
++
++pub struct Rollback {
++    /// frames a rewind can go back at most
++    depth: usize,
++    /// frames the sync test goes back and runs again b4 every frame, none when whoever turned checkpoints on drives them
++    sync: Option<usize>,
++    /// the first frame it does
++    sync_from: u64,
++    /// the memories as of the newest checkpoint, empty till the first
++    shadow: Vec<Vec<u8>>,
++    /// oldest first
++    ring: VecDeque<Checkpoint>,
++    /// ones dropped, for their buffers
++    spare: Vec<Checkpoint>,
++    scratch: Vec<u32>,
++    /// per page of each memory, the last sync check that listed it
++    stamps: Vec<Vec<u32>>,
++    check: u32,
++    /// same for going back, the last time that put the page back
++    marks: Vec<Vec<u32>>,
++    mark: u32,
++    restored: Vec<u32>,
++    /// a word of the title's set to a value while a frame runs again, its own switch for a frame w/o drawing
++    quiet: Option<(u32, u32)>,
++    expected_pages: Vec<u32>,
++    expected_bytes: Vec<u8>,
++    /// the newest map kept
++    map: Option<(u64, Arc<MapState>)>,
++    /// what the frame's sync check spent on what only a test does
++    test: Duration,
++    /// when the sync test checked its first frame, for how many it gets thru a second
++    started: Option<Instant>,
++    /// mismatches and errors, in words
++    pub notes: Vec<String>,
++    log: Option<std::fs::File>,
++    pub stats: Stats,
++}
++
++impl Rollback {
++    fn new(depth: usize) -> Rollback {
++        Rollback {
++            depth,
++            sync: None,
++            sync_from: 0,
++            shadow: Vec::new(),
++            ring: VecDeque::new(),
++            spare: Vec::new(),
++            scratch: Vec::new(),
++            stamps: Vec::new(),
++            check: 0,
++            marks: Vec::new(),
++            mark: 0,
++            restored: Vec::new(),
++            quiet: quiet_from_env(),
++            expected_pages: Vec::new(),
++            expected_bytes: Vec::new(),
++            map: None,
++            test: Duration::ZERO,
++            started: None,
++            notes: Vec::new(),
++            log: None,
++            stats: Stats::default(),
++        }
++    }
++
++    /// the sync test when the environment asks for it: `OPFG_SYNCTEST=frames` goes back that many frames b4 every frame,
++    /// from frame `OPFG_SYNCTEST_FROM` on, and `OPFG_ROLLBACK_LOG=file` gets what it finds and what it costs
++    pub(crate) fn from_env() -> Option<Box<Rollback>> {
++        let frames: usize = std::env::var("OPFG_SYNCTEST").ok()?.trim().parse().ok().filter(|frames| (1..=120).contains(frames))?;
++        let mut rollback = Rollback::new(frames);
++        rollback.sync = Some(frames);
++        rollback.sync_from = std::env::var("OPFG_SYNCTEST_FROM").ok().and_then(|from| from.trim().parse().ok()).unwrap_or(0);
++        rollback.log = std::env::var_os("OPFG_ROLLBACK_LOG").and_then(|file| std::fs::File::create(file).ok());
++        Some(Box::new(rollback))
++    }
++
++    pub(crate) fn syncs(&self) -> bool {
++        self.sync.is_some()
++    }
++
++    /// drops every checkpoint, the next one starts over (the console got put to another state behind their back)
++    pub(crate) fn forget(&mut self) {
++        self.shadow.clear();
++        self.stamps.clear();
++        self.marks.clear();
++        self.spare.extend(self.ring.drain(..));
++        self.map = None;
++    }
++
++    fn note(&mut self, note: String) {
++        log::error!("{note}");
++        self.write(&note);
++        if self.notes.len() < NOTES {
++            self.notes.push(note);
++        }
++    }
++
++    fn write(&mut self, line: &str) {
++        use std::io::Write;
++        if let Some(log) = &mut self.log {
++            let _ = writeln!(log, "{line}");
++        }
++    }
++
++    /// what the checkpoints cost and what the sync test found, in lines
++    pub fn report(&self) -> String {
++        let stats = &self.stats;
++        let mut lines = vec![
++            format!(
++                "ROLLBACK checkpoints: {}, written pages per frame {:.1} on average and {} at most, parts {} bytes, the memory map kept {} times",
++                stats.checkpoints,
++                stats.pages as f64 / stats.checkpoints.max(1) as f64,
++                stats.most_pages,
++                stats.parts_bytes,
++                stats.maps
++            ),
++            format!("ROLLBACK checkpoint: {}", stats.checkpoint.line()),
++            format!("ROLLBACK   of it the written pages: {}", stats.tracking.line()),
++            format!("ROLLBACK   of it the parts: {}", stats.parts.line()),
++            format!(
++                "ROLLBACK going back: {}, {:.1} pages put back on average",
++                stats.rewind.line(),
++                stats.rewound_pages as f64 / stats.rewind.count().max(1) as f64
++            ),
++            format!("ROLLBACK frame run again: {}", stats.silent.line()),
++            format!(
++                "ROLLBACK   of it the GPU's command lists {:.3} ms and the DSP's sound {:.3} ms on average",
++                super::SPENT[0].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / stats.silent.count().max(1) as f64,
++                super::SPENT[1].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / stats.silent.count().max(1) as f64
++            ),
++        ];
++        if let Some(frames) = self.sync {
++            lines.push(format!(
++                "SYNC test going back {frames} frames b4 every frame from frame {} on: {} frames checked, {} came out different ({} pages, {} parts, {} frames of sound)",
++                self.sync_from, stats.checked, stats.wrong_frames, stats.wrong_pages, stats.wrong_parts, stats.wrong_sound
++            ));
++            let seconds = self.started.map_or(0.0, |started| started.elapsed().as_secs_f64());
++            lines.push(format!(
++                "SYNC {} frames checked in {seconds:.1} s, {:.1} a second",
++                stats.checked,
++                stats.checked as f64 / seconds.max(0.001)
++            ));
++            lines.push(format!("SYNC all it adds to a frame: {}", stats.overhead.line()));
++            lines.push(format!("SYNC   of it what only the test pays (comparing): {}", stats.comparing.line()));
++            lines.push(format!("SYNC {}", if stats.wrong_frames == 0 && stats.checked > 0 { "PASSED" } else { "FAILED" }));
++        }
++        lines.join("\n")
++    }
++}
++
++impl Drop for Rollback {
++    fn drop(&mut self) {
++        if self.log.is_some() {
++            let report = self.report();
++            self.write(&report);
++        }
++    }
++}
++
++/// `OPFG_QUIET=addr:value`, see Rollback::quiet
++fn quiet_from_env() -> Option<(u32, u32)> {
++    let spec = std::env::var("OPFG_QUIET").ok()?;
++    let (addr, value) = spec.split_once(':')?;
++    let number = |text: &str| match text.trim().strip_prefix("0x") {
++        Some(hex) => u32::from_str_radix(hex, 16).ok(),
++        None => text.trim().parse().ok(),
++    };
++    Some((number(addr)?, number(value)?))
++}
++
++/// how many samples and their hash
++fn played(samples: &[[i16; 2]]) -> (usize, u64) {
++    let hash = samples.iter().fold(0, |hash, [left, right]| super::combine(hash, (*left as u16 as u64) << 16 | *right as u16 as u64));
++    (samples.len(), hash)
++}
++
++/// where two pages first differ and how many of their bytes do
++fn differ(expected: &[u8], actual: &[u8]) -> (usize, usize) {
++    let first = expected.iter().zip(actual).position(|(expected, actual)| expected != actual).unwrap_or(0);
++    (first, expected.iter().zip(actual).filter(|(expected, actual)| expected != actual).count())
++}
++
++impl System {
++    /// keeps checkpoints from now on, as many as going back `depth` frames takes, [System::rollback_checkpoint] takes one
++    /// false when the system doesn't note writes to memory here (only Windows does so far)
++    pub fn rollback_start(&mut self, depth: usize) -> bool {
++        let watched = rams(&mut self.memory.phys).iter().all(|ram| ram.watched());
++        self.rollback = watched.then(|| Box::new(Rollback::new(depth.max(1))));
++        watched
++    }
++
++    pub fn rollback_stop(&mut self) {
++        self.rollback = None;
++    }
++
++    /// what the checkpoints cost so far, and what the sync test found
++    pub fn rollback_stats(&self) -> Option<&Stats> {
++        self.rollback.as_ref().map(|rollback| &rollback.stats)
++    }
++
++    /// same in lines, w/ every mismatch the sync test wrote down
++    pub fn rollback_report(&self) -> Option<String> {
++        self.rollback.as_ref().map(|rollback| {
++            let mut report = rollback.notes.join("\n");
++            if !report.is_empty() {
++                report.push('\n');
++            }
++            report + &rollback.report()
++        })
++    }
++
++    /// takes a checkpoint of the console as it stands between frames, w/ the input set for the next frame
++    pub fn rollback_checkpoint(&mut self) -> Result<(), String> {
++        let mut rollback = self.rollback.take().ok_or("checkpoints are off")?;
++        let done = self.checkpoint(&mut rollback, false);
++        self.rollback = Some(rollback);
++        done
++    }
++
++    /// puts the console back like the checkpoint `frames` b4 the newest had it (0 for the newest itself), which becomes the newest
++    pub fn rollback_rewind(&mut self, frames: usize) -> Result<(), String> {
++        let mut rollback = self.rollback.take().ok_or("checkpoints are off")?;
++        let done = self.rewind(&mut rollback, frames);
++        self.rollback = Some(rollback);
++        done
++    }
++
++    /// runs a frame w/o drawing or playing anything, for the frames run again after going back
++    /// the sound it would have played comes back, for whoever wants to tell what changed
++    pub fn run_frame_silent(&mut self) -> (FrameOutcome, Vec<[i16; 2]>) {
++        let before = self.services.dsp.output.len();
++        let was = std::mem::replace(&mut self.gpu.silent, true);
++        let quiet = self.rollback.as_ref().and_then(|rollback| rollback.quiet);
++        let outcome = self.run_frame_quiet(quiet);
++        self.gpu.silent = was;
++        (outcome, self.services.dsp.output.split_off(before.min(self.services.dsp.output.len())))
++    }
++
++    /// compared says the sync test will compare this one, so its parts get written in sorted bytes too
++    fn checkpoint(&mut self, rollback: &mut Rollback, compared: bool) -> Result<(), String> {
++        let start = Instant::now();
++        let phys = &mut self.memory.phys;
++        if rollback.shadow.is_empty() {
++            for ram in rams(phys) {
++                if !ram.watched() {
++                    return Err("the system does not note writes to memory here".into());
++                }
++                ram.reset_dirty();
++                rollback.shadow.push(ram.to_vec());
++                rollback.stamps.push(vec![0; ram.len() / PAGE]);
++                rollback.marks.push(vec![0; ram.len() / PAGE]);
++            }
++            rollback.spare.extend(rollback.ring.drain(..));
++        } else {
++            rollback.scratch.clear();
++            for (memory, ram) in rams(phys).into_iter().enumerate() {
++                let from = rollback.scratch.len();
++                if !ram.dirty(true, &mut rollback.scratch) {
++                    return Err("the system stopped noting writes to memory".into());
++                }
++                for page in &mut rollback.scratch[from..] {
++                    *page = key(memory, *page);
++                }
++            }
++            let rams = rams(phys);
++            let mut previous = rollback.ring.back_mut();
++            for &key in &rollback.scratch {
++                let (memory, at) = split(key);
++                let shadow = &mut rollback.shadow[memory][at..at + PAGE];
++                if let Some(previous) = &mut previous {
++                    previous.pages.push(key);
++                    previous.bytes.extend_from_slice(shadow);
++                }
++                shadow.copy_from_slice(&rams[memory][at..at + PAGE]);
++            }
++            rollback.stats.pages += rollback.scratch.len() as u64;
++            rollback.stats.most_pages = rollback.stats.most_pages.max(rollback.scratch.len() as u32);
++        }
++        let tracked = start.elapsed();
++
++        let mut checkpoint = rollback.spare.pop().unwrap_or_default();
++        checkpoint.frame = self.frames;
++        checkpoint.input = self.services.hid.input;
++        checkpoint.pages.clear();
++        checkpoint.bytes.clear();
++        checkpoint.sound = None;
++        checkpoint.canon.clear();
++        let wrote = self.save_parts(&mut checkpoint.parts);
++        let parts = start.elapsed() - tracked;
++        let compare = Instant::now();
++        if compared {
++            checkpoint.canon = self.canon_parts();
++        }
++        let comparing = compare.elapsed();
++        let version = self.memory.version();
++        if rollback.map.as_ref().map(|(kept, _)| *kept) != Some(version) {
++            rollback.map = Some((version, Arc::new(self.memory.save_map())));
++            rollback.stats.maps += 1;
++        }
++        checkpoint.map = rollback.map.clone();
++        rollback.stats.parts_bytes = checkpoint.parts.len();
++        rollback.ring.push_back(checkpoint);
++        while rollback.ring.len() > rollback.depth + 1 {
++            rollback.spare.extend(rollback.ring.pop_front());
++        }
++        rollback.stats.checkpoints += 1;
++        rollback.stats.tracking.add(tracked);
++        rollback.stats.parts.add(parts);
++        rollback.stats.checkpoint.add(start.elapsed() - comparing);
++        rollback.test += comparing;
++        wrote
++    }
++
++    /// a frame w/ the title's own switch for not drawing set, when there is one
++    /// the word goes back to what it held unless the title wrote it meanwhile
++    fn run_frame_quiet(&mut self, quiet: Option<(u32, u32)>) -> FrameOutcome {
++        let Some((addr, value)) = quiet else { return self.run_frame_plain() };
++        let old = self.memory.peek32(addr);
++        self.memory.write_bytes(addr, &value.to_le_bytes());
++        let outcome = self.run_frame_plain();
++        if self.memory.peek32(addr) == value {
++            self.memory.write_bytes(addr, &old.to_le_bytes());
++        }
++        outcome
++    }
++
++    fn rewind(&mut self, rollback: &mut Rollback, frames: usize) -> Result<(), String> {
++        if frames >= rollback.ring.len() {
++            return Err(format!("going back {frames} frames, w/ only {} kept", rollback.ring.len().saturating_sub(1)));
++        }
++        let start = Instant::now();
++        self.idle_interrupted(true);
++        self.spin.forget();
++
++        // every page written since the checkpoint it goes back to, once: what the oldest frame that wrote it kept of it,
++        // and for the ones only written since the newest checkpoint what the shadow has
++        rollback.mark += 1;
++        let mark = rollback.mark;
++        rollback.restored.clear();
++        rollback.scratch.clear();
++        let phys = &mut self.memory.phys;
++        for (memory, ram) in rams(phys).into_iter().enumerate() {
++            let from = rollback.scratch.len();
++            ram.dirty(false, &mut rollback.scratch);
++            for page in &mut rollback.scratch[from..] {
++                *page = key(memory, *page);
++            }
++        }
++        let rams = rams(phys);
++        let len = rollback.ring.len();
++        for position in len - 1 - frames..len - 1 {
++            let checkpoint = &mut rollback.ring[position];
++            for (index, &key) in checkpoint.pages.iter().enumerate() {
++                let (memory, at) = split(key);
++                if std::mem::replace(&mut rollback.marks[memory][at / PAGE], mark) != mark {
++                    let old = &checkpoint.bytes[index * PAGE..(index + 1) * PAGE];
++                    rams[memory][at..at + PAGE].copy_from_slice(old);
++                    rollback.shadow[memory][at..at + PAGE].copy_from_slice(old);
++                    rollback.restored.push(key);
++                }
++            }
++            checkpoint.pages.clear();
++            checkpoint.bytes.clear();
++            checkpoint.sound = None;
++        }
++        for &key in &rollback.scratch {
++            let (memory, at) = split(key);
++            if std::mem::replace(&mut rollback.marks[memory][at / PAGE], mark) != mark {
++                rams[memory][at..at + PAGE].copy_from_slice(&rollback.shadow[memory][at..at + PAGE]);
++                rollback.restored.push(key);
++            }
++        }
++        for _ in 0..frames {
++            rollback.spare.extend(rollback.ring.pop_back());
++        }
++        for ram in rams {
++            ram.reset_dirty();
++        }
++        // whatever kept a copy of those pages (the GPU its decoded textures) has to look again
++        for &key in &rollback.restored {
++            let (memory, at) = split(key);
++            self.memory.wrote_physical(BASES[memory] + at as u32, PAGE as u32);
++        }
++        rollback.stats.rewound_pages += rollback.restored.len() as u64;
++
++        let target = rollback.ring.back_mut().expect("checked above");
++        let mut loaded = self.load_parts(&target.parts);
++        if let Some((version, map)) = target.map.clone() {
++            if version != self.memory.version() {
++                // the map changed since, rare enough (a title loading smth) to take the slow way a save state does
++                let linear_base = self.kernel.linear_base;
++                self.gpu.write_back_all(&mut crate::GuestMemory { memory: &mut self.memory, linear_base, writes: 0 });
++                loaded = loaded.and(self.memory.load_map((*map).clone()));
++                self.gpu.forget_drawing();
++                let kept = Some((self.memory.version(), map.clone()));
++                target.map = kept.clone();
++                rollback.map = kept;
++            }
++        }
++        rollback.stats.rewind.add(start.elapsed());
++        loaded
++    }
++
++    /// everything but memory and its map, as a checkpoint keeps it
++    fn save_parts(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
++        let parts = self.parts()?;
++        out.clear();
++        *out = postcard::to_extend(&parts, std::mem::take(out)).map_err(|error| format!("the checkpoint could not be written, {error}"))?;
++        Ok(())
++    }
++
++    fn parts(&self) -> Result<PartsRef<'_>, String> {
++        let (images, layers) = crate::state::images(self);
++        let mut files = Vec::with_capacity(self.services.fs.files.len());
++        for (&handle, file) in &self.services.fs.files {
++            let saved = file.save((&images, &layers)).ok_or_else(|| format!("the open file {} reads from no image of the game's", file.path))?;
++            files.push((handle, saved));
++        }
++        files.sort_by_key(|(handle, _)| *handle);
++        Ok(PartsRef {
++            cpu: &self.cpu,
++            kernel: &self.kernel,
++            services: &self.services,
++            files,
++            cro: &self.cro,
++            gpu: self.gpu.save_registers(),
++            console: Console {
++                exited: self.exited,
++                broke: self.broke,
++                debug_output: self.debug_output.len() as u64,
++                fatal_errors: self.fatal_errors.len() as u64,
++                lcd_force_black: self.lcd_force_black,
++                frames: self.frames,
++                next_frame_boundary: self.next_frame_boundary,
++                next_audio_frame: self.next_audio_frame,
++                next_preempt: self.next_preempt,
++                history: self.history,
++                history_index: self.history_index as u64,
++                interpreted_instructions: self.interpreted_instructions,
++                recompiled_instructions: self.recompiled_instructions,
++            },
++        })
++    }
++
++    /// the parts in bytes that are the same for the same state, in the order of PARTS
++    /// w/o what the console only keeps for its own reports (the last instrs and how many ran where),
++    /// which skipping an idle loop sooner or later changes and the title never sees
++    fn canon_parts(&self) -> Vec<Vec<u8>> {
++        let Ok(parts) = self.parts() else { return Vec::new() };
++        let console = Console { history: [0; HISTORY_LENGTH], history_index: 0, interpreted_instructions: 0, recompiled_instructions: 0, ..parts.console };
++        vec![
++            canon::bytes(parts.cpu),
++            canon::bytes(parts.kernel),
++            canon::bytes(parts.services),
++            canon::bytes(&parts.files),
++            canon::bytes(parts.cro),
++            canon::bytes(&parts.gpu),
++            canon::bytes(&console),
++        ]
++    }
++
++    /// puts everything but memory and its map back like a checkpoint had it
++    /// the host's side stays: what the GPU drew and decoded, the sound not yet taken, the files' folder
++    fn load_parts(&mut self, bytes: &[u8]) -> Result<(), String> {
++        let parts: Parts = postcard::from_bytes(bytes).map_err(|error| format!("the checkpoint could not be read, {error}"))?;
++        let (images, layers) = crate::state::images(self);
++        let mut files = std::collections::HashMap::new();
++        for (handle, file) in parts.files {
++            let file = file.open((&images, &layers)).ok_or("an open file of the checkpoint reads from no image of the game's")?;
++            files.insert(handle, file);
++        }
++        self.cpu = parts.cpu;
++        self.kernel = parts.kernel;
++        let user_dir = std::mem::take(&mut self.services.fs.user_dir);
++        let output = std::mem::take(&mut self.services.dsp.output);
++        self.services = parts.services;
++        self.services.fs.user_dir = user_dir;
++        self.services.fs.files = files;
++        self.services.dsp.output = output;
++        if !(self.cro.modules.is_empty() && parts.cro.modules.is_empty()) {
++            // the recompiled code of the modules goes where the checkpoint has them
++            if let Some(library) = &mut self.recompiled {
++                for module in &self.cro.modules {
++                    library.place(&module.name, 0, &mut self.memory);
++                }
++                for module in &parts.cro.modules {
++                    library.place(&module.name, module.base, &mut self.memory);
++                }
++            }
++        }
++        self.cro = parts.cro;
++        self.gpu.load_registers(&parts.gpu)?;
++        let console = parts.console;
++        self.exited = console.exited;
++        self.broke = console.broke;
++        self.debug_output.truncate(console.debug_output as usize);
++        self.fatal_errors.truncate(console.fatal_errors as usize);
++        self.lcd_force_black = console.lcd_force_black;
++        self.frames = console.frames;
++        self.next_frame_boundary = console.next_frame_boundary;
++        self.next_audio_frame = console.next_audio_frame;
++        self.next_preempt = console.next_preempt;
++        self.history = console.history;
++        self.history_index = console.history_index as usize % HISTORY_LENGTH;
++        self.interpreted_instructions = console.interpreted_instructions;
++        self.recompiled_instructions = console.recompiled_instructions;
++        Ok(())
++    }
++
++    /// a frame w/ the sync test on: a checkpoint, back `frames` frames, those frames again w/o showing anything, a look at
++    /// whether the console is where it was, and then the frame itself
++    pub(crate) fn sync_frame(&mut self) -> FrameOutcome {
++        let mut rollback = self.rollback.take().expect("the sync test is on");
++        if let Some(frames) = rollback.sync.filter(|_| self.frames >= rollback.sync_from && !self.exited && !self.broke) {
++            let start = Instant::now();
++            rollback.test = Duration::ZERO;
++            match self.checkpoint(&mut rollback, true) {
++                Ok(()) if rollback.ring.len() > frames => self.sync_check(&mut rollback, frames),
++                Ok(()) => {}
++                Err(error) => {
++                    rollback.note(format!("SYNC frame {}: no checkpoint, {error}", self.frames));
++                    rollback.forget();
++                }
++            }
++            rollback.stats.overhead.add(start.elapsed());
++            let test = rollback.test;
++            rollback.stats.comparing.add(test);
++            if rollback.stats.checked > 0 && rollback.stats.checked.is_multiple_of(600) {
++                let report = rollback.report();
++                rollback.write(&report);
++            }
++        }
++        let before = self.services.dsp.output.len();
++        let outcome = self.run_frame_plain();
++        if let Some(newest) = rollback.ring.back_mut().filter(|newest| newest.frame + 1 == self.frames) {
++            newest.sound = Some(played(&self.services.dsp.output[before.min(self.services.dsp.output.len())..]));
++        }
++        self.rollback = Some(rollback);
++        outcome
++    }
++
++    fn sync_check(&mut self, rollback: &mut Rollback, frames: usize) {
++        let len = rollback.ring.len();
++        let now = self.frames;
++        // what memory has to hold again after the frames: every page they wrote, as it is now
++        rollback.check += 1;
++        let check = rollback.check;
++        let mut expected_pages = std::mem::take(&mut rollback.expected_pages);
++        let mut expected_bytes = std::mem::take(&mut rollback.expected_bytes);
++        expected_pages.clear();
++        expected_bytes.clear();
++        for checkpoint in rollback.ring.range(len - 1 - frames..len - 1) {
++            for &key in &checkpoint.pages {
++                let (memory, at) = split(key);
++                if std::mem::replace(&mut rollback.stamps[memory][at / PAGE], check) != check {
++                    expected_pages.push(key);
++                    expected_bytes.extend_from_slice(&rollback.shadow[memory][at..at + PAGE]);
++                }
++            }
++        }
++        let newest = rollback.ring.back().expect("there are checkpoints");
++        let expected_parts = newest.parts.clone();
++        let expected_canon = newest.canon.clone();
++        let expected_map = newest.map.as_ref().map(|(version, _)| *version);
++        let inputs: Vec<InputState> = rollback.ring.range(len - frames..).map(|checkpoint| checkpoint.input).collect();
++        let sounds: Vec<Option<(usize, u64)>> = rollback.ring.range(len - 1 - frames..len - 1).map(|checkpoint| checkpoint.sound).collect();
++
++        let mut wrong = false;
++        rollback.started.get_or_insert_with(Instant::now);
++        if let Err(error) = self.rewind(rollback, frames) {
++            rollback.note(format!("SYNC frame {now}: could not go back, {error}"));
++            rollback.forget();
++            return;
++        }
++        self.gpu.silent = true;
++        for index in 0..frames {
++            let before = self.services.dsp.output.len();
++            let start = Instant::now();
++            let outcome = self.run_frame_quiet(rollback.quiet);
++            rollback.stats.silent.add(start.elapsed());
++            let sound = played(&self.services.dsp.output[before.min(self.services.dsp.output.len())..]);
++            self.services.dsp.output.truncate(before);
++            if sounds[index].is_some_and(|expected| expected != sound) {
++                rollback.stats.wrong_sound += 1;
++                wrong = true;
++                rollback.note(format!(
++                    "SYNC frame {now}: frame {} run again played {} samples (hash {:016x}), not the {} (hash {:016x}) it played first",
++                    now - (frames - index) as u64,
++                    sound.0,
++                    sound.1,
++                    sounds[index].unwrap().0,
++                    sounds[index].unwrap().1
++                ));
++            }
++            if let Some(newest) = rollback.ring.back_mut() {
++                newest.sound = Some(sound);
++            }
++            self.set_input(inputs[index]);
++            let kept = self.checkpoint(rollback, index + 1 == frames);
++            if outcome != FrameOutcome::Completed || kept.is_err() {
++                self.gpu.silent = false;
++                rollback.note(format!("SYNC frame {now}: frame {} run again ended w/ {outcome:?} {kept:?}", now - (frames - index) as u64));
++                rollback.forget();
++                return;
++            }
++        }
++        self.gpu.silent = false;
++
++        let start = Instant::now();
++        let mut wrong_pages = 0u64;
++        let fix = |system: &mut System, rollback: &mut Rollback, key: u32, expected: &[u8], why: &str| {
++            let (memory, at) = split(key);
++            let actual = &rollback.shadow[memory][at..at + PAGE];
++            let (first, count) = differ(expected, actual);
++            let paddr = BASES[memory] + at as u32;
++            let vaddr = system.memory.virtual_of(paddr);
++            let from = first.min(PAGE - 8);
++            let note = format!(
++                "SYNC frame {now}: page 0x{paddr:08X} (at 0x{:08X}) {why}, {count} bytes differ from +0x{first:03X}: {:02X?} and not {:02X?}",
++                vaddr.unwrap_or(0),
++                &actual[from..from + 8],
++                &expected[from..from + 8]
++            );
++            rollback.note(note);
++            // and on as if nothing happened, so one difference doesn't show again in every frame after
++            rollback.shadow[memory][at..at + PAGE].copy_from_slice(expected);
++            rams(&mut system.memory.phys)[memory][at..at + PAGE].copy_from_slice(expected);
++            system.memory.wrote_physical(paddr, PAGE as u32);
++        };
++        for (index, &key) in expected_pages.iter().enumerate() {
++            let (memory, at) = split(key);
++            let expected = &expected_bytes[index * PAGE..(index + 1) * PAGE];
++            if rollback.shadow[memory][at..at + PAGE] != *expected {
++                wrong_pages += 1;
++                fix(self, rollback, key, expected, "came out different");
++            }
++        }
++        // pages only the frames run again wrote must hold what they held b4 them
++        let len = rollback.ring.len();
++        for position in len.saturating_sub(1 + frames)..len - 1 {
++            for index in 0..rollback.ring[position].pages.len() {
++                let key = rollback.ring[position].pages[index];
++                let (memory, at) = split(key);
++                if std::mem::replace(&mut rollback.stamps[memory][at / PAGE], check) != check
++                    && rollback.shadow[memory][at..at + PAGE] != rollback.ring[position].bytes[index * PAGE..(index + 1) * PAGE]
++                {
++                    wrong_pages += 1;
++                    let expected = rollback.ring[position].bytes[index * PAGE..(index + 1) * PAGE].to_vec();
++                    fix(self, rollback, key, &expected, "got written only when run again");
++                }
++            }
++        }
++        let mut wrong_parts = 0u64;
++        let actual = &rollback.ring.back().expect("there are checkpoints").canon;
++        let mut notes = Vec::new();
++        for (index, name) in PARTS.iter().enumerate() {
++            let (Some(expected), Some(actual)) = (expected_canon.get(index), actual.get(index)) else { continue };
++            if expected != actual {
++                wrong_parts += 1;
++                let (first, count) = differ(expected, actual);
++                notes.push(format!(
++                    "SYNC frame {now}: the {name} came out different, {} and {} bytes, {count} differ from byte {first}",
++                    actual.len(),
++                    expected.len()
++                ));
++            }
++        }
++        let map = rollback.ring.back().and_then(|newest| newest.map.as_ref().map(|(version, _)| *version));
++        if map != expected_map {
++            // not wrong by itself, the map gets a new version whenever smth maps or frees, the same pages or not
++            log::debug!("the memory map changed in the frames run again");
++        }
++        for note in notes {
++            rollback.note(note);
++        }
++        if wrong_parts > 0 {
++            if let Err(error) = self.load_parts(&expected_parts) {
++                rollback.note(format!("SYNC frame {now}: could not put the parts back, {error}"));
++            }
++            if let Some(newest) = rollback.ring.back_mut() {
++                newest.parts = expected_parts;
++                newest.canon = expected_canon;
++            }
++        }
++        rollback.expected_pages = expected_pages;
++        rollback.expected_bytes = expected_bytes;
++        rollback.stats.checked += 1;
++        rollback.stats.wrong_pages += wrong_pages;
++        rollback.stats.wrong_parts += wrong_parts;
++        if wrong || wrong_pages > 0 || wrong_parts > 0 {
++            rollback.stats.wrong_frames += 1;
++        }
++        rollback.test += start.elapsed();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::memory::{MemoryRegion, MemoryState, Permission};
++    use crate::services::tests::system_with_thread;
++
++    /// going back puts memory, registers and the frame count back like the checkpoint had them, whatever got written since,
++    /// and the checkpoint it went back to is the one to go on and to go further back from
++    #[test]
++    fn going_back_puts_everything_back() {
++        let (mut system, _) = system_with_thread();
++        if !system.rollback_start(4) {
++            // no write watched memory on this system
++            return;
++        }
++        let page = system.memory.phys.allocate(MemoryRegion::Application, 0x2000).unwrap();
++        system.memory.map(0x0800_0000, page.addr, 0x2000, Permission::RW, MemoryState::Private);
++        system.memory.write_bytes(0x0800_0000, b"0000");
++        system.cpu.regs[3] = 0;
++        system.frames = 0;
++        system.rollback_checkpoint().unwrap();
++        for frame in 1..=3u8 {
++            system.memory.write_bytes(0x0800_0000 + frame as u32 * 0x400, &[frame; 4]);
++            system.memory.write_bytes(0x0800_0000, &[b'0' + frame; 4]);
++            system.cpu.regs[3] = frame as u32;
++            system.frames += 1;
++            system.rollback_checkpoint().unwrap();
++        }
++        system.memory.write_bytes(0x0800_1000, b"late");
++        let read = |system: &mut crate::System, addr: u32| {
++            let mut bytes = [0u8; 4];
++            system.memory.read_bytes(addr, &mut bytes);
++            bytes
++        };
++
++        system.rollback_rewind(2).unwrap();
++        assert_eq!(&read(&mut system, 0x0800_0000), b"1111");
++        assert_eq!(read(&mut system, 0x0800_0400), [1; 4]);
++        assert_eq!(read(&mut system, 0x0800_0800), [0; 4]);
++        assert_eq!(read(&mut system, 0x0800_0C00), [0; 4]);
++        assert_eq!(read(&mut system, 0x0800_1000), [0; 4]);
++        assert_eq!((system.cpu.regs[3], system.frames), (1, 1));
++
++        // another frame from there, undone by going back to the newest checkpoint itself
++        system.memory.write_bytes(0x0800_0000, b"more");
++        system.frames += 1;
++        system.rollback_checkpoint().unwrap();
++        system.memory.write_bytes(0x0800_0000, b"gone");
++        system.rollback_rewind(0).unwrap();
++        assert_eq!(&read(&mut system, 0x0800_0000), b"more");
++        system.rollback_rewind(2).unwrap();
++        assert_eq!(&read(&mut system, 0x0800_0000), b"0000");
++        assert_eq!(read(&mut system, 0x0800_0400), [0; 4]);
++        assert_eq!((system.cpu.regs[3], system.frames), (0, 0));
++        assert!(system.rollback_rewind(1).is_err(), "nothing kept b4 the oldest");
++    }
++}
+diff --git a/crates/zakuro-core/src/state/mod.rs b/crates/zakuro-core/src/state/mod.rs
+index 50cfbc3..e6921d8 100644
+--- a/crates/zakuro-core/src/state/mod.rs
++++ b/crates/zakuro-core/src/state/mod.rs
+@@ -73,7 +73,7 @@ struct Console {
+ /// the ROM images and RomFS layers the title's files read, in the order a state names them by
+ type Images = (Vec<Arc<zakuro_fs::RomImage>>, Vec<Arc<zakuro_fs::layered::Layered>>);
+ 
+-fn images(system: &System) -> Images {
++pub(crate) fn images(system: &System) -> Images {
+     let (mut images, mut layers) = (Vec::new(), Vec::new());
+     if let Some(title) = &system.title {
+         images.push(title.shared_image());
+@@ -148,6 +148,9 @@ impl System {
+ 
+     /// puts the console back like a save state had it, nothing changes when the state isn't one this game and this Zakuro can take
+     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
++        if let Some(rollback) = &mut self.rollback {
++            rollback.forget();
++        }
+         self.idle_interrupted(true);
+         self.spin.forget();
+         let mut reader = Reader(bytes);
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 2b4a1e9..d8bdff5 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -194,6 +194,9 @@ pub struct Gpu {
+     /// the vertex work of each draw the walk ahead got to, in order, none
+     /// for one it handed out nothing for
+     ahead: std::collections::VecDeque<Option<raster::Handed>>,
++    /// nothing gets drawn, filled or transferred while set, command lists only move the registers and shader units on
++    /// for frames run again after a rollback, whose pictures nobody sees (OPFG Rollback's addition)
++    pub silent: bool,
+ }
+ 
+ /// number of external register words we track (0x1EF00000 to 0x1EF04000)
+@@ -231,6 +234,7 @@ impl Gpu {
+             scout: None,
+             scouting: false,
+             ahead: std::collections::VecDeque::new(),
++            silent: false,
+         }
+     }
+ 
+@@ -327,6 +331,11 @@ impl Gpu {
+         if end <= start {
+             return;
+         }
++        // a frame run again fills no picture, but a title can fill other memory this way too and that has to happen
++        if self.silent && in_vram(start) {
++            self.fills += 1;
++            return;
++        }
+         let length = (end - start) as usize;
+         let address = memory.translate(start);
+         #[cfg(feature = "vulkan")]
+@@ -376,6 +385,10 @@ impl Gpu {
+         output_dimensions: u32,
+         flags: u32,
+     ) {
++        if self.silent && in_vram(output_paddr) {
++            self.transfers += 1;
++            return;
++        }
+         let input_width = input_dimensions & 0xFFFF;
+         let input_height = input_dimensions >> 16;
+ 
+@@ -626,7 +639,7 @@ impl Gpu {
+     ) {
+         let start = std::time::Instant::now();
+         self.resources.textures.begin_list();
+-        if self.resources.hands_out() && memory.writes().is_some() {
++        if self.resources.hands_out() && memory.writes().is_some() && !self.silent {
+             self.scout(memory, paddr, size);
+         }
+         self.run_command_list(memory, renderer, paddr, size);
+@@ -1102,6 +1115,9 @@ impl Gpu {
+             return;
+         }
+         self.draw_calls += 1;
++        if self.silent {
++            return;
++        }
+         renderer.draw(DrawCall {
+             indexed,
+             registers: &self.internal,
+@@ -1162,6 +1178,9 @@ impl Gpu {
+             return;
+         }
+         self.draw_calls += 1;
++        if self.silent {
++            return;
++        }
+         self.vertices_drawn += vertices.len() as u64;
+         self.prepare_shaders();
+         raster::draw_immediate(
+@@ -2382,3 +2401,9 @@ mod tests {
+         assert_eq!(&memory.0[0x200..start], &[0; 6], "nothing before where it starts");
+     }
+ }
++
++/// is a physical addr in video memory, where only pictures live
++fn in_vram(paddr: u32) -> bool {
++    use zakuro_common::memory_map::{VRAM_PADDR, VRAM_SIZE};
++    (VRAM_PADDR..VRAM_PADDR + VRAM_SIZE).contains(&paddr)
++}
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 97e2f48..8c57c77 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1473,6 +1473,16 @@ impl Resources {
+         false
+     }
+ 
++    /// drops what the last draws left to the next, the registers having been put back like a checkpoint had them
++    pub(crate) fn forget_last(&mut self) {
++        self.tex_env = Default::default();
++        self.lighting = Default::default();
++        #[cfg(feature = "vulkan")]
++        {
++            self.semantics = Default::default();
++        }
++    }
++
+     /// drops the textures decoded, what the last draws left to the next and what the host's GPU drew,
+     /// memory having been put back like a save state had it
+     pub(crate) fn forget(&mut self) {
+diff --git a/crates/zakuro-gpu/src/state.rs b/crates/zakuro-gpu/src/state.rs
+index 3638ca3..00f3b97 100644
+--- a/crates/zakuro-gpu/src/state.rs
++++ b/crates/zakuro-gpu/src/state.rs
+@@ -75,6 +75,30 @@ impl Gpu {
+ 
+     /// puts the GPU back like a save state had it, after memory, and drops everything the host's GPU drew, that comes from memory again
+     pub fn load_state(&mut self, state: &GpuState) -> Result<(), String> {
++        self.restore(state)?;
++        self.forget_drawing();
++        Ok(())
++    }
++
++    /// what a rollback checkpoint keeps of the GPU, the same as a save state minus the counters,
++    /// which frames run again w/o drawing count differently (OPFG Rollback's addition)
++    pub fn save_registers(&self) -> GpuState {
++        GpuState { counters: [0; 5], ..self.save_state() }
++    }
++
++    /// puts the registers, shader units and tables back like a checkpoint had them and keeps everything the host's GPU drew and
++    /// decoded: a rollback goes a few frames back and its frames run again draw nothing, the next real frame draws over it all
++    /// (decoded textures stay right bc putting memory back ends their watches like any other write)
++    pub fn load_registers(&mut self, state: &GpuState) -> Result<(), String> {
++        let counters = [self.command_lists, self.draw_calls, self.fills, self.transfers, self.vertices_drawn];
++        let loaded = self.restore(state);
++        self.resources.forget_last();
++        [self.command_lists, self.draw_calls, self.fills, self.transfers, self.vertices_drawn] = counters;
++        loaded
++    }
++
++    /// the registers, shader units and tables of a state
++    fn restore(&mut self, state: &GpuState) -> Result<(), String> {
+         let fits = state.external.len() == self.external.len()
+             && state.internal.len() == self.internal.len()
+             && state.fixed_attributes.len() == self.fixed_attributes.len()
+@@ -108,7 +132,6 @@ impl Gpu {
+         if !tables {
+             return Err("the lookup tables do not fit".into());
+         }
+-        self.forget_drawing();
+         Ok(())
+     }
+ 
+-- 
+2.55.0.windows.2
+

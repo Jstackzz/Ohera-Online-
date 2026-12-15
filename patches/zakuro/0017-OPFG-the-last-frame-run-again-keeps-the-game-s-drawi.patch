@@ -1,0 +1,167 @@
+From b2e09015fc74215f6bba2ff17ea9c904409aee1d Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 06:22:33 -0500
+Subject: [PATCH 17/81] OPFG: the last frame run again keeps the game's
+ drawing: no black picture after a correction
+
+The game makes a frame's picture out of what the frame before it prepared in its drawing. With the drawing
+skipped in every frame run again, the frame shown after a correction came out black (779 of 3,253 pictures
+on a 30:10:20 line). The newest frame that had its first run is now run again with the game's drawing on
+(the host still draws and plays nothing); earlier ones skip it as before. OPFG_TEST_SHOW=skip gives the old
+behaviour for a test.
+
+For the test: ZAKURO_SCREEN_LOG=file in the boot example writes what the top screen shows after every frame
+(frame, fight frame, frames run again so far, hash, 40 x 24 grey picture); System::session_frame() and
+session_again().
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/examples/boot.rs           | 30 +++++++++++++++++++
+ crates/zakuro-core/src/rollback/checkpoint.rs |  9 +++++-
+ crates/zakuro-core/src/rollback/net.rs        | 25 +++++++++++++++-
+ 3 files changed, 62 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 7d5c5c1..49210d9 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -172,6 +172,11 @@ fn main() {
+         log::set_max_level(log::LevelFilter::Info);
+     }
+ 
++    // OPFG: what the top screen shows after every frame, small: ZAKURO_SCREEN_LOG=file gets a record a frame of
++    // the frame run, the fight's frame (0xFFFFFFFF outside one), the frames a session ran again so far, a hash of the
++    // picture and the picture as 40 x 24 grey
++    let mut screen_log = std::env::var("ZAKURO_SCREEN_LOG").ok().and_then(|path| std::fs::File::create(path).ok());
++
+     // everything the console played, written to a WAV at the end, ZAKURO_WAV=/tmp/zakuro.wav
+     let wav = std::env::var("ZAKURO_WAV").ok();
+     let mut audio: Vec<[i16; 2]> = Vec::new();
+@@ -443,6 +448,31 @@ fn main() {
+             }
+         }
+         frame_times.push(frame_start.elapsed());
++        if let Some(log) = &mut screen_log {
++            use std::io::Write;
++            let (pixels, width, height) = system.read_screen_scaled(zakuro_common::Screen::Top);
++            let (width, height) = (width as usize, height as usize);
++            let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ *byte as u64).wrapping_mul(0x0100_0000_01b3));
++            let mut record = Vec::with_capacity(20 + 960);
++            record.extend_from_slice(&(executed as u32).to_le_bytes());
++            record.extend_from_slice(&system.session_frame().unwrap_or(u32::MAX).to_le_bytes());
++            record.extend_from_slice(&system.session_again().unwrap_or(0).to_le_bytes());
++            record.extend_from_slice(&hash.to_le_bytes());
++            for row in 0..24 {
++                for column in 0..40 {
++                    let (mut sum, mut count) = (0u64, 0u64);
++                    for y in row * height / 24..(row + 1) * height / 24 {
++                        for x in column * width / 40..(column + 1) * width / 40 {
++                            let at = (y * width + x) * 4;
++                            sum += pixels[at] as u64 + pixels[at + 1] as u64 + pixels[at + 2] as u64;
++                            count += 3;
++                        }
++                    }
++                    record.push((sum / count.max(1)) as u8);
++                }
++            }
++            let _ = log.write_all(&record);
++        }
+         if let Some((count, team)) = system.session_pick().filter(|(count, _)| *count != session_picked) {
+             session_picked = count;
+             println!("pick: frame {executed}: stage select {count}, {team:?}");
+diff --git a/crates/zakuro-core/src/rollback/checkpoint.rs b/crates/zakuro-core/src/rollback/checkpoint.rs
+index baa124e..d474378 100644
+--- a/crates/zakuro-core/src/rollback/checkpoint.rs
++++ b/crates/zakuro-core/src/rollback/checkpoint.rs
+@@ -457,9 +457,16 @@ impl System {
+     /// runs a frame w/o drawing or playing anything, for the frames run again after going back
+     /// the sound it would have played comes back, for whoever wants to tell what changed
+     pub fn run_frame_silent(&mut self) -> (FrameOutcome, Vec<[i16; 2]>) {
++        self.run_frame_again(false)
++    }
++
++    /// a frame run again. `drawn`: the title's own drawing is not switched off for it (the host still draws and
++    /// plays nothing). for the last frame b4 one that is shown: a title can make a frame's picture out of what
++    /// the frame b4 it prepared in its drawing, and w/ that skipped the next picture is empty
++    pub fn run_frame_again(&mut self, drawn: bool) -> (FrameOutcome, Vec<[i16; 2]>) {
+         let before = self.services.dsp.output.len();
+         let was = std::mem::replace(&mut self.gpu.silent, true);
+-        let quiet = self.rollback.as_ref().and_then(|rollback| rollback.quiet);
++        let quiet = self.rollback.as_ref().and_then(|rollback| rollback.quiet).filter(|_| !drawn);
+         let start = Instant::now();
+         let outcome = self.run_frame_quiet(quiet);
+         if let Some(rollback) = &mut self.rollback {
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index bc9ae96..a23368a 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -386,6 +386,8 @@ struct Marks {
+     exit: Option<u32>,
+     /// the fight as its last frame left it, for the log
+     judged: Option<Judged>,
++    /// the newest frame that had its first run: the last one a correction runs again, b4 a frame that is shown
++    newest: Option<u32>,
+ }
+ 
+ /// what the fight's judge and the fighters' life say, read after a frame while the object manager is there
+@@ -597,6 +599,8 @@ struct Console<'a> {
+     marks: &'a mut Marks,
+     sound: &'a mut Sound,
+     desync_at: Option<u32>,
++    /// OPFG_TEST_SHOW=skip: every frame run again skips the game's drawing, as b4 the black pictures were found
++    skip_all: bool,
+ }
+ 
+ impl Console<'_> {
+@@ -644,7 +648,10 @@ impl Game for Console<'_> {
+         self.system.set_input(InputState::default());
+         if again {
+             // what it would have played is dropped: the frame was heard when it ran first
+-            let (outcome, samples) = self.system.run_frame_silent();
++            // the game makes a frame's picture out of what the frame b4 it prepared in its drawing: w/ that skipped
++            // in the last frame run again, the frame shown next came out black. so that one keeps the game's drawing
++            let drawn = self.marks.newest == Some(frame) && !self.skip_all;
++            let (outcome, samples) = self.system.run_frame_again(drawn);
+             self.sound.ran_again(frame, &samples);
+             if outcome != FrameOutcome::Completed {
+                 self.outcome = outcome;
+@@ -655,6 +662,7 @@ impl Game for Console<'_> {
+             let output = &mut self.system.services.dsp.output;
+             let from = before.min(output.len());
+             self.sound.first_run(frame, &mut output[from..]);
++            self.marks.newest = Some(frame);
+         }
+         if self.link.results != results {
+             self.marks.result = Some((frame, self.link.winner));
+@@ -1149,6 +1157,7 @@ impl Net {
+             marks: &mut self.marks,
+             sound: &mut self.sound,
+             desync_at: self.desync_at,
++            skip_all: var("OPFG_TEST_SHOW").as_deref() == Some("skip"),
+         };
+         let tick = live.peer.tick(&mut console, &mut live.link, word, now);
+         let outcome = console.outcome;
+@@ -1391,6 +1400,20 @@ impl System {
+         }
+     }
+ 
++    /// frames of the fight run so far, w/ a session or a test's straight play on (a test tells w/ it which frame
++    /// of the fight a picture shows)
++    pub fn session_frame(&self) -> Option<u32> {
++        self.net.as_ref().filter(|net| net.stage == Stage::Match).map(|net| net.frame)
++    }
++
++    /// frames a session ran again so far (a test tells w/ it how deep a tick's correction went)
++    pub fn session_again(&self) -> Option<u32> {
++        match &self.net.as_ref()?.play {
++            Play::Session(live) => Some(live.peer.stats.frames_again as u32),
++            _ => None,
++        }
++    }
++
+     /// one line of counts for a log
+     pub fn session_report(&self) -> Option<String> {
+         self.net_report()
+-- 
+2.55.0.windows.2
+

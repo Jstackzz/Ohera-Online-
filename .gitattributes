@@ -1,0 +1,2 @@
+# a script for cmd.exe needs its own line ends, also in a ZIP of the sources
+*.cmd text eol=crlf

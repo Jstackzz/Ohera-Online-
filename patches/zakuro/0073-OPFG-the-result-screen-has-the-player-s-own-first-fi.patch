@@ -1,0 +1,152 @@
+From c79c07b64d500512a022fd0bf817633bd5369bf8 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 04:36:41 -0500
+Subject: [PATCH 73/81] OPFG: the result screen has the player's own first
+ fighter, a guest's card for one of the other game
+
+The game's poster is the save's captain, Luffy for everybody online. The library sets it to the
+first fighter of the player's team and hides it for a fighter of the other game, whose card the
+app draws in its place. The room's line YOU ARE WATCHING fits its box.
+---
+ crates/zakuro/src/faces.rs  |  6 ++++++
+ crates/zakuro/src/lib.rs    | 43 ++++++++++++++++++++++++++++++++++---
+ crates/zakuro/src/online.rs |  4 +++-
+ crates/zakuro/src/select.rs |  5 ++---
+ 4 files changed, 51 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro/src/faces.rs b/crates/zakuro/src/faces.rs
+index 617d0c5..1e31789 100644
+--- a/crates/zakuro/src/faces.rs
++++ b/crates/zakuro/src/faces.rs
+@@ -77,6 +77,12 @@ pub fn name(id: u32) -> Option<&'static str> {
+ /// in place of a side: a fighter's whole card, the picture of its plate on One Piece's select. asked for Dragon
+ /// Ball's fighters only, whose plates the game leaves empty (it has their names in no table of that screen)
+ pub const CARD: usize = 2;
++/// the part of a fighter's card file w/ the card: 100 x 160 of 128 x 256
++pub const CARD_PART: egui::Rect = egui::Rect { min: egui::pos2(0.0, 0.0), max: egui::pos2(100.0 / 128.0, 160.0 / 256.0) };
++/// the other game's fighters
++pub const GUEST_FIGHTERS: std::ops::Range<u32> = 200..225;
++/// where the card stands on the result screen (of 400 x 240): left of the wanted paper, under the RESULTS ribbon
++pub const POSTER: [f32; 4] = [5.0, 44.0, 85.0, 136.0];
+ 
+ /// what a picture is kept by: an assist's card is the same on both sides, a fighter's card has no side
+ fn key(id: u32, side: usize) -> (u32, usize) {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 77872fe..94b9b64 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -144,6 +144,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         showing: scene::Showing::default(),
+         hud: None,
+         faces: faces::Faces::default(),
++        poster: None,
+         cards: cards::Cards::default(),
+         story_rows: false,
+         orientation: settings.orientation,
+@@ -511,6 +512,8 @@ struct App {
+     story_rows: bool,
+     /// OPFG: the faces on it, from the game's own files
+     faces: faces::Faces,
++    /// OPFG: the fighter of the other game whose card stands for the poster on the result screen
++    poster: Option<u32>,
+     /// OPFG: the cards' buttons of a fight, and the motions made b4 them
+     cards: cards::Cards,
+     orientation: Orientation,
+@@ -1366,6 +1369,22 @@ impl App {
+             (Some(game), scene::Showing::Fight { paused: true }) if paused => select::Pause::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Pause),
+             _ => None,
+         };
++        // OPFG: the result screen of a match online has the poster of the player's own first fighter; the game has none of
++        // a fighter of the other game, and the library leaves the place empty (overrides\op-jp\opfg_net.c): its card
++        let poster = match (&self.game, showing) {
++            (Some(game), scene::Showing::Result) if self.layout == Screens::Follow => {
++                let link = game.system.game_link().filter(|link| link.net != 0 && link.teams != 0);
++                link.map(|link| link.team[link.side as usize & 1].fighters[0]).filter(|id| faces::GUEST_FIGHTERS.contains(id))
++            }
++            _ => None,
++        };
++        if poster != self.poster {
++            if let (Some(id), Some(title)) = (poster, self.game.as_ref().and_then(|game| game.system.title.as_ref())) {
++                self.faces.want(title, std::iter::once((id, faces::CARD)));
++                log::info!(target: "opfg::select", "the result's poster is {}'s card", faces::name(id).unwrap_or("?"));
++            }
++            self.poster = poster;
++        }
+         if listed != self.listed {
+             match &listed {
+                 Some(list) => log::info!(target: "opfg::select", "our list: {list}"),
+@@ -2483,9 +2502,14 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (asked, top))
+         });
+-        let (hud, online, online_select, after, listed, asked) = match cover {
+-            Some(_) => (None, None, None, None, None, None),
+-            None => (hud, online, online_select, after, listed, asked),
++        let poster = self.poster.filter(|_| self.game.is_some() && matches!(self.screen_layout(), zakuro_gpu::ScreenLayout::TopOnly | zakuro_gpu::ScreenLayout::TopBeside)).zip(self.window.as_ref()).and_then(|(id, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (id, top))
++        });
++        let (hud, online, online_select, after, listed, asked, poster) = match cover {
++            Some(_) => (None, None, None, None, None, None, None),
++            None => (hud, online, online_select, after, listed, asked, poster),
+         };
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+@@ -2543,6 +2567,19 @@ impl App {
+                             }
+                         }
+                     }
++                    if let Some((id, top)) = &poster {
++                        if let Some(texture) = faces.texture(ui.ctx(), *id, faces::CARD) {
++                            let points = ui.ctx().pixels_per_point();
++                            let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                            let (left, unit) = hud::place(top.x, top.width, top.height);
++                            let rect = |[x, y, w, h]: [f32; 4]| {
++                                egui::Rect::from_min_size(egui::pos2((left + x * unit) / points, (top.y + y * unit) / points), egui::vec2(w * unit / points, h * unit / points))
++                            };
++                            let [x, y, w, h] = faces::POSTER;
++                            painter.rect_filled(rect([x - 2.0, y - 2.0, w + 4.0, h + 4.0]), 0.0, egui::Color32::from_rgb(0xE8, 0xB8, 0x30));
++                            painter.image(texture, rect([x, y, w, h]), faces::CARD_PART, egui::Color32::WHITE);
++                        }
++                    }
+                     if let Some((list, top)) = &listed {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 182d406..46ea18f 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -1566,7 +1566,9 @@ pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32, letters: Opt
+     if !view.panel.is_empty() {
+         let y = rows_at + 62.0;
+         canvas.framed(box_at, y, 172.0, 68.0, RED, 0.92);
+-        canvas.text_in(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], 13.0, GOLD, 120.0);
++        // smaller where it is long ("YOU ARE WATCHING")
++        let size = 13.0f32.min(13.0 * 120.0 / canvas.width(&view.panel[0], 13.0).max(1.0));
++        canvas.text(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], size, GOLD);
+         canvas.dots(box_at + 136.0, y + 10.0, view.dots);
+         for (index, line) in view.panel.iter().skip(1).take(3).enumerate() {
+             canvas.text_in(box_at + 10.0, y + 30.0 + index as f32 * 12.0, Align2::LEFT_CENTER, line, 9.0, WHITE, 152.0);
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 8a1dc09..e0f1aca 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -844,12 +844,11 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                     canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
+                 }
+             }
+-            // a Dragon Ball fighter's plate, which the game leaves empty: its card (100 x 160 of the file's 128 x 256)
++            // a Dragon Ball fighter's plate, which the game leaves empty: its card
+             for (column, &id) in members.guests.iter().enumerate() {
+                 let (first, step, y, width, height) = PLATE;
+                 if let Some(texture) = Some(id).filter(|&id| id != 0).and_then(|id| face(id, crate::faces::CARD)) {
+-                    let part = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0 / 128.0, 160.0 / 256.0));
+-                    painter.image(texture, canvas.rect(first + column as f32 * step, y, width, height), part, Color32::WHITE);
++                    painter.image(texture, canvas.rect(first + column as f32 * step, y, width, height), crate::faces::CARD_PART, Color32::WHITE);
+                 }
+             }
+             // a Dragon Ball assist's plate, the half of a column, where the game has no picture either: its face
+-- 
+2.55.0.windows.2
+

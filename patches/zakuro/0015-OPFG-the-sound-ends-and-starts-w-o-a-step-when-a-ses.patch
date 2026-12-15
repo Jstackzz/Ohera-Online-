@@ -1,0 +1,207 @@
+From 23efdabd4653d0784a8e0d004723e3aa9edd5b7b Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 22:09:07 -0500
+Subject: [PATCH 15/81] OPFG: the sound ends and starts w/o a step when a
+ session's wait empties the queue
+
+A tick of a rollback session that waits runs no frame and gives no samples.
+The queue covers a short wait as it is. Its last 128 samples now go quiet down
+to nothing and it comes back in as slowly, so a wait longer than the queue is
+silence w/o a click on either side; and running dry in a tick that gave no
+sound is not counted as the emulation falling behind.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro/src/audio.rs | 107 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 102 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro/src/audio.rs b/crates/zakuro/src/audio.rs
+index a65f40b..8163bd3 100644
+--- a/crates/zakuro/src/audio.rs
++++ b/crates/zakuro/src/audio.rs
+@@ -16,6 +16,10 @@ const RESUME: usize = TARGET / 4;
+ const STRETCH_BELOW: usize = TARGET / 2;
+ /// how much faster or slower than the rates say playback may go to keep the queue near its target, too little to hear
+ const DRIFT: f64 = 0.005;
++/// OPFG: how many of the console's samples the sound takes to go quiet before a queue's end and to come back after,
++/// about 4 ms. a rollback session's tick that waits for the other player runs no frame and gives no samples: the queue
++/// covers a short wait, and when a long one empties it the sound ends and starts again w/o a step
++const FADE: usize = 128;
+ 
+ /// the console's samples waiting to be played
+ struct Queue {
+@@ -32,6 +36,11 @@ struct Queue {
+     underruns: u64,
+     /// how much a queue that ran dry waits for before it plays again
+     refill: usize,
++    /// OPFG: how loud the queue plays, 1 unless its end is near or it has just started again
++    gain: f32,
++    /// OPFG: the game's last frame gave no sound (a tick of a session that waits): running dry then isn't the emulation
++    /// falling behind, and isn't counted
++    idle: bool,
+ }
+ 
+ impl Queue {
+@@ -39,7 +48,9 @@ impl Queue {
+     fn next(&mut self) -> [f32; 2] {
+         if !self.starved && self.samples.len() < 2 {
+             self.starved = true;
+-            self.underruns += 1;
++            if !self.idle {
++                self.underruns += 1;
++            }
+         }
+         if self.starved {
+             if self.samples.len() < self.refill {
+@@ -48,10 +59,15 @@ impl Queue {
+             }
+             self.starved = false;
+             self.refill = RESUME;
++            // OPFG: back in from silence
++            self.gain = 0.0;
+         }
+         let (a, b) = (self.samples[0], self.samples[1]);
+         let t = self.fraction as f32;
+-        let out = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
++        // OPFG: quieter over the queue's last samples, down to nothing at its end, and up again as slowly
++        let room = (self.samples.len() - 2) as f32 / FADE as f32;
++        self.gain = (self.gain + (self.step / FADE as f64) as f32).min(1.0).min(room);
++        let out = [(a[0] + (b[0] - a[0]) * t) * self.gain, (a[1] + (b[1] - a[1]) * t) * self.gain];
+         self.last = out;
+         // a longer queue plays a little faster, a shorter one slower
+         let error = (self.samples.len() as f64 - TARGET as f64) / TARGET as f64;
+@@ -204,6 +220,8 @@ impl Audio {
+             last: [0.0; 2],
+             underruns: 0,
+             refill: RESUME,
++            gain: 0.0,
++            idle: false,
+         }));
+         let stream = match format {
+             SampleFormat::F32 => stream::<f32>(&device, &config, queue.clone()),
+@@ -245,6 +263,8 @@ impl Audio {
+         let scale = self.volume.get() / 32768.0;
+         let samples: Vec<[f32; 2]> = samples.iter().map(|s| s.map(|v| v as f32 * scale)).collect();
+         let Ok(mut queue) = self.queue.lock() else { return };
++        // OPFG: a frame w/o sound is a session's tick that waits
++        queue.idle = samples.is_empty();
+         enqueue(&mut queue, &mut self.stretch.borrow_mut(), &samples);
+     }
+ }
+@@ -305,7 +325,19 @@ mod tests {
+             last: [0.0; 2],
+             underruns: 0,
+             refill: RESUME,
++            gain: 1.0,
++            idle: false,
++        }
++    }
++
++    /// OPFG: a queue that starts again comes in from silence over FADE samples, then plays what it holds
++    fn after_the_fade(queue: &mut Queue) -> [f32; 2] {
++        let first = queue.next();
++        assert!(first[0].abs() < 0.05, "it comes in from silence, not at once: {first:?}");
++        for _ in 0..FADE {
++            queue.next();
+         }
++        queue.next()
+     }
+ 
+     /// a tone at 440 Hz, the console's rate
+@@ -440,14 +472,14 @@ mod tests {
+         queue.samples.extend((0..RESUME).map(|_| [1.0, 1.0]));
+         assert!(queue.next()[0] < 0.5, "what is enough after running dry is not after a hold");
+         queue.samples.extend((0..TARGET).map(|_| [1.0, 1.0]));
+-        assert_eq!(queue.next(), [1.0, 1.0]);
++        assert_eq!(after_the_fade(&mut queue), [1.0, 1.0]);
+         assert_eq!(queue.underruns, 0);
+         // running dry later gets counted, and waits for the usual amount
+         queue.samples.clear();
+         queue.next();
+         assert_eq!(queue.underruns, 1);
+         queue.samples.extend((0..RESUME).map(|_| [1.0, 1.0]));
+-        assert_eq!(queue.next(), [1.0, 1.0]);
++        assert_eq!(after_the_fade(&mut queue), [1.0, 1.0]);
+     }
+ 
+     /// a game starting or stopping drops what the last one queued, and the new sound plays once there's enough of it
+@@ -457,10 +489,75 @@ mod tests {
+         queue.clear();
+         queue.next();
+         queue.samples.extend((0..TARGET).map(|_| [-1.0, -1.0]));
+-        assert_eq!(queue.next(), [-1.0, -1.0]);
++        assert_eq!(after_the_fade(&mut queue), [-1.0, -1.0]);
+         assert_eq!(queue.underruns, 0);
+     }
+ 
++    /// OPFG: what the output plays over ticks of a rollback session, as the app feeds it: a frame's sound each tick,
++    /// none in a tick that waits (`waits` says which). the biggest step between two output samples, how many output
++    /// samples were silent, how often the queue counted running dry
++    fn session(ticks: usize, waits: impl Fn(usize) -> bool) -> (f32, usize, u64) {
++        const CONSOLE: f64 = 32728.498;
++        const OUTPUT: f64 = 48000.0;
++        let mut queue = queue(0, CONSOLE / OUTPUT);
++        queue.starved = true;
++        let mut stretch = Stretch::new();
++        // a tone that goes on w/o a break, however long the session
++        let tone = |i: usize| {
++            let v = (std::f64::consts::TAU * 440.0 * i as f64 / 32728.0).sin() as f32 * 0.5;
++            [v, v]
++        };
++        let (mut at, mut frame) = (0, 0usize);
++        let (mut last, mut step, mut silent) = ([0.0f32; 2], 0.0f32, 0);
++        for tick in 0..ticks {
++            let mut chunk: Vec<[f32; 2]> = Vec::new();
++            if !waits(tick) {
++                let count = (CONSOLE * (frame + 1) as f64 / 60.0) as usize - (CONSOLE * frame as f64 / 60.0) as usize;
++                chunk = (0..count).map(|i| tone(at + i)).collect();
++                at += count;
++                frame += 1;
++            }
++            // as Audio::push does
++            queue.idle = chunk.is_empty();
++            enqueue(&mut queue, &mut stretch, &chunk);
++            for _ in 0..(OUTPUT / 60.0) as usize {
++                let out = queue.next();
++                // the first second is the queue filling up
++                if tick >= 60 {
++                    step = step.max((out[0] - last[0]).abs());
++                    silent += (out[0] == 0.0 && last[0] == 0.0) as usize;
++                }
++                last = out;
++            }
++        }
++        (step, silent, queue.underruns)
++    }
++
++    /// the biggest step of the tone itself at the output's rate: 0.5 * 2 pi * 440 / 48000
++    const TONE_STEP: f32 = 0.0288;
++
++    /// OPFG: a tick that waits now and then, as a session has them when one side runs ahead: the queue covers it, the
++    /// sound never stops and nothing is counted as falling behind
++    #[test]
++    fn a_tick_that_waits_is_covered_by_the_queue() {
++        let (step, silent, underruns) = session(1800, |tick| tick % 40 == 0);
++        eprintln!("a wait every 40th tick: biggest step {step:.4} (the tone's own {TONE_STEP}), {silent} silent samples");
++        assert_eq!(silent, 0, "the sound stopped");
++        assert_eq!(underruns, 0);
++        assert!(step < TONE_STEP * 2.0, "a step of {step}: a click");
++    }
++
++    /// OPFG: a wait longer than the queue (the other player's line stalls for 20 ticks, a third of a second): the sound
++    /// goes quiet and comes back w/o a step, and that isn't the emulation falling behind
++    #[test]
++    fn a_long_wait_ends_and_starts_the_sound_without_a_click() {
++        let (step, silent, underruns) = session(1800, |tick| (600..620).contains(&tick) || (1200..1220).contains(&tick));
++        eprintln!("two waits of 20 ticks: biggest step {step:.4} (the tone's own {TONE_STEP}), {silent} silent samples");
++        assert!(silent > 0, "the queue was to run dry in this test");
++        assert_eq!(underruns, 0);
++        assert!(step < TONE_STEP * 2.0, "a step of {step}: a click");
++    }
++
+     /// how far behind the picture the sound is, in ms,
+     /// after each second of a minute where the console makes exactly as much sound as the output plays,
+     /// but now and then a frame comes late and the next ones catch up, like when the emulation hitches
+-- 
+2.55.0.windows.2
+

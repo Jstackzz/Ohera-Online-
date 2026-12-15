@@ -1,0 +1,301 @@
+# One Piece: Great Pirate Colosseum 1.1.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# Fighter, assist, ship, stage and move names: our English only (established One Piece / Dragon Ball
+# English names where they exist). Format: <string id>|<English>; \n is a line break, ^n; is the game's own.
+# Ids are the GRTX record ids (0x89 hash of the string's label). No game text is kept here.
+
+# --- One Piece characters (battle, assist and crew characters)
+96a05545|Sakazuki
+96a0a943|Alvida
+96a1cb64|Scratchmen Apoo
+96a25dff|Arlong
+96a2a0db|Portgas D. Ace
+96c4b50d|Baby 5
+96c4b580|Miss Baccarat
+96c4b941|Jesus Burgess
+96c4bb64|Vander Decken IX
+96c4bd98|Bartolomeo
+96c5e1c5|Bepo
+96c6ff85|Nefertari Vivi
+96c7de2e|Blue Gilly
+96c7e16b|Bellamy
+96c8bdd1|Mr. 2 (Bon Clay)
+96c8c005|Borsalino (Kizaru)
+96c99a55|Brook
+96ca720e|Buggy
+96ebf2fb|Caesar Clown
+96ebf6bc|Karoo
+96ebf8da|Capone “Gang” Bege
+96ebf9e6|Carina
+96ebfc06|Cavendish
+96edf989|Tony Tony Chopper
+96eff3d4|Koby
+96f0d6a6|Crocodile
+96f1b10a|Toy Soldier
+97133a93|Mr. 1 (Daz Bonez)
+971577b2|Diamante
+971578bc|Dice
+971730ae|Doc Q
+97173251|Donquixote Doflamingo
+971738a5|Monkey D. Dragon
+97180b89|X Drake
+9718e7fb|Duval
+973e24c3|Enel
+9740b67a|Emporio Ivankov
+9766843e|Franky
+976764fd|Issho (Fujitora)
+9788eb51|Monkey D. Garp
+978a0908|Gedatsu
+978ceb07|Going Merry
+978ea5a4|Gloriosa
+97b01f9b|Hatchan
+97b022d5|Hajrudin
+97b02579|Boa Hancock
+97b0279f|Haredas
+97b14ce1|Heracles
+97b422a3|Hody Jones
+97b4264e|Basil Hawkins
+97d83900|Ideo
+97db1eac|Inuarashi
+97fe9850|Jack
+97ffc842|Jewelry Bonney
+9800e8b2|Jinbe
+9802a71c|Jozu
+9825d7d8|Kaido
+9825da8b|Kanjuro
+9826fd25|Camie
+98282409|Killer
+9828250e|Kinemon
+9829d60c|Koala
+982b9b42|Kuzan
+982b944d|Bartholomew Kuma
+984d12ab|Laffitte
+9852cb54|Rob Lucci
+9852ccff|Monkey D. Luffy
+9853f579|Silvers Rayleigh
+98745346|Mansherry
+9874555e|Marguerite
+98745562|Marco
+98745570|Boa Marigold
+987459a4|Magellan
+98769a94|Dracule Mihawk
+98785527|Momonosuke
+987857ce|Gecko Moria
+987980c9|Madam Shyarly
+9879c112|Mr. 3 (Galdino)
+989b8f0c|Nami
+989cb344|Nekomamushi
+989f41c1|Fake Nami
+98a06e78|Fake Robin
+98c6d086|Orlumbus
+98c885c5|Ohm
+98eb2bf6|Pekoms
+98eb2fb5|Perona
+98ec512c|Pica
+98ec52d1|Senor Pink
+99387e56|Raise Max
+99399fcd|Rebecca
+9939a6cc|Leo
+993c7cfb|Nico Robin
+995fb6ec|Sabo
+995fbaa5|Sai
+995fbd53|Sanji
+995fc08e|Satori
+9960e294|Sengoku
+9961b799|Shanks
+9961b9b4|Sheepshead
+99620a04|Edward Newgate
+99620a0e|Shiryu
+99620a87|Sicilian
+99632da9|Smoker
+99640221|Spandam
+99649887|Shirahoshi
+9964e14b|Thousand Sunny
+996573df|Sugar
+996695fa|Shamba
+9966a0b2|Shura
+9986f9a3|Tanaka-san
+9986fc58|Tashigi
+9988190b|Marshall D. Teach
+998821a2|Gild Tesoro
+9988fea6|Boa Sandersonia
+99893dbf|Elizabeth
+998a20bd|Trafalgar Law
+998afb03|Trebol
+99b1107c|Eustass “Captain” Kid
+99b1603f|Urouge
+99b35e46|Usopp
+99d57263|Van Augur
+99fca954|Wadatsumi
+99fcaeb1|Wanda
+9a01895e|Vergo
+9a766859|Roronoa Zoro
+
+# --- Dragon Ball characters added by the DBZ 1.6.0 data (Cross Battle); style of the official list
+2fd0e331|Broly (S. Saiyan 4)
+2fd12c8c|Krillin (Police)
+2fd24c6c|Gohan (S. Saiyan 4)
+2fd409a7|Mira
+2fd40a42|Sergeant Murasaki
+2fd4a012|Goku & Gohan
+2fd5b910|Super Baby 2
+2fd5b99b|Goku (Farmer)
+2fd5bdd2|Sukesan
+2fd5bf78|Champa
+2fd60727|Supreme Kai of Time
+2fd60959|Towa
+2fd69614|Vados
+2fd697a0|Vegeta (Dance)
+
+# --- Stages
+143b936b|Corrida Colosseum
+143b936c|Gyoncorde Plaza
+143b936d|Marineford
+143b936e|Runaway Sea Train
+143b936f|Sabaody Archipelago
+143b9370|Punk Hazard
+143b9371|Alabasta
+143b9372|Skypiea
+143b9373|Impel Down
+143b93f3|Thriller Bark
+143b93f4|Gran Tesoro
+143b93f5|Zou
+143b93f6|Broken Ships
+143b93f7|Limited Island
+143b93f8|Limited Legacy
+ab7567e0|Plains
+ab7567e1|Cell Games
+ab7567e2|Wasteland
+d817e900|Limited Island
+d817e901|Limited Legacy
+
+# --- Devil Fruits
+f84e5af9|Magu Magu Fruit
+fb0dbca0|Mera Mera Fruit
+
+# --- Moves (special moves and assist attacks)
+5953d2cf|Meteor Volcano
+59561e65|Fire Pillar
+59783b22|Barrier Bull
+597d17df|Swing Song: Blizzard Slash
+599f7990|High-Speed Movement
+59a17713|Carving Hoof: Cherry Blizzard
+59caafdb|Birdcage
+5a1a01c8|Coup de Vent
+5a1ae287|Meteor
+5a63a303|Slave Arrow
+5ab4663c|7,000 Brick Roundhouse Kick
+5b0648de|Tempest Kick: Gaicho
+5b064a89|Gum-Gum Elephant Gun
+5b4f0c96|Thundercloud Rod
+5beffa85|Mil Fleur: Campo de Flores
+5c133476|Dragon Breath
+5c133add|Diable Jambe: Flambage Shot
+5c3b9695|Black Hole
+5c3b9f2c|Gon Tidal
+5c3d9e47|Counter Shock
+5c66dbd0|Green Star: Impact Wolf
+5d29e5e3|Six Paths Crossroads
+a021239f|Hound Bite: Crimson Lotus
+a0236f35|Flame Commandment: Flame Emperor
+a0458bf2|Homage Fist: Bari-Bari Elephant Gun
+a06cca60|Rommel Kamaitachi
+a06ec7e3|Carving Hoof: Palm Tree
+a09800ab|16 Holy Bullets: Divine Punishment
+a0e75298|General Cannon
+a0e83357|Meteorite
+a130f3d3|Love-Love Mellow
+a181b70c|Burai-Kan
+a1d399ae|Max Six King Gun
+a1d39b59|Gum-Gum King Kong Gun
+a21c5d66|Thunder Breed Tempo
+a2bd4b55|Mil Fleur: Gigantesco Mano “Stomp”
+a2e08546|Flame Dragon King
+a2e08bad|Memories of Hell
+a308e765|Black Hole: Liberation
+a308effc|Gon Inferno
+a30aef17|Gamma Knife
+a331ded6|Crush
+a3342ca0|Meteor Shower Charge
+a3f736b3|Great Three Thousand Worlds
+f850a68f|Cross Fire
+f872c34c|Barrier Crash
+f877a009|Dawn Song: Coup Droit
+f89a01ba|Eat a Rose
+f89bff3d|Horn Cannon 11
+f8b64756|Great Eruption
+f8b892ec|Fire Fist
+fb75a8fd|Fire Fist
+f8c53805|Overheat
+f8daafa9|Homage Fist: Bari-Bari Pistol
+f8df8c66|Quintotius Fantasia
+a04a68af|Quintotius Fantasia^nChamasie Edition
+f901ee17|Beautiful Sword: Stardust Prince
+f903eb9a|Monster Strengthening
+f91489f2|Franky Iron Boxing
+f9156ab1|Anti-Gravity
+f92d2462|Flapping Thread
+f95e2b2d|Perfume Femur: Spin Air
+f97c764f|Franky Radical Beam
+f97d570e|Gravity Blade: Raging Tiger
+f9aeee66|Spear Wave
+f9c6178a|Perfume Femur
+fa00d108|Flying Finger Pistol: Pluck
+fa00d2b3|Gum-Gum Storm
+fa16dac3|Ocean Current Shoulder Throw
+fa4994c0|Milky Ball
+fa68bd65|Tempest Kick
+fa68bf10|Gum-Gum Elephant Gatling
+fab1811d|Gust Sword
+faea82af|Mil Fleur: Phalaenopsis
+fb0dc307|Diable Jambe: Grill Shot
+fb361ebf|Black Vortex
+fb362756|Maschera Multaria
+fb382671|Shambles
+fb526f0c|Mil Fleur: Gigantesco Mano “Spank”
+fb5f1630|Repel (Large)
+fb6163fa|Green Star: Bamboo Javelin Forest
+fb75af64|Diable Jambe: Iron Pan Spectre
+fb9e0b1c|Heaven and Earth Rumble
+fb9e13b3|Gold Splash
+fba012ce|Death Blade
+fbc7028d|Repel: Extreme
+fbc95057|Green Star: Skull Bomb Grass
+fc246e0d|Black Rope: Great Dragon Twister
+fc8c5a6a|1080 Pound Phoenix
+
+# --- Battle system terms used in move lists (One Piece names, not the Dragon Ball ones)
+027ce86f|Call D-Assist
+320eb0ba|Rio Gigant Combo
+46a0d60e|High Combo
+4e0f4b26|Van Combo
+5393eadd|(after Gear Combo)
+7f63c25d|Gigant Combo
+9494d223|Jet Combo
+a013aa3c|Gear Combo 2
+b172a72d|Sneak Trick
+bda3d20f|Gear Cancel
+bfa7d3c4|*Gear Cancel possible
+c4f86850|*Only during Pinch Chance
+d21cb511|Counter Edge
+fa0f2d31|Counter Edge
+da5e64f6|Sonic Slide
+dcec75bc|Grand Combo
+eceb3b98|Buster Soul
+fac15a71|Arc Magnum
+fbb96628|Reject Attack
+fd00ef91|Gaon Combo 3
+8c6da1d1|*Knocks the opponent into the air
+8ceb323d|Touch (D-Assist panel)
+9402b77e|(during Pinch Chance)
+5c1d4e8f|(when hit during Pinch Chance)
+6c52505e|(on hit)
+86a5eceb|(also in air)
+d4a1c0be|(also in air)
+8953d40c|(command unlocked)
+ab125b01|Uses 50% of gauge
+b0915c48|Uses 25% of gauge
+bce77036|Uses 50% of gauge
+d6f50abf|Uses 25% of gauge
+c809782d|Uses 100% of gauge
+ecd09bba|Uses 200% of gauge
+77af4b95|Special Engine

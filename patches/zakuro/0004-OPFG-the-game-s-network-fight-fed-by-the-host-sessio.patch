@@ -1,0 +1,1110 @@
+From 127a697c1a63babd0a6f718182a4eed022a0e737 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 18:45:56 -0500
+Subject: [PATCH 04/81] OPFG: the game's network fight fed by the host,
+ sessions with rollback
+
+rollback/link.rs: the struct the recompiled library's hand-written functions
+share with the host (opfg_link), found by name in the library.
+rollback/net.rs: OPFG_NET starts a mode 5 fight and feeds both sides a word a
+frame: straight from a log or two made up players, or through an opfg-session
+peer (ghost over a lagged pipe, or UDP) with checkpoints, going back and frames
+run again.
+rollback/regions.rs: named memory ranges for a state hash of the simulation.
+checkpoint.rs: the words travel with a checkpoint; OPFG_QUIET=link runs the
+frames again with the title's own no-draw frame and counts what differs.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ Cargo.lock                                    |   5 +
+ Cargo.toml                                    |   2 +
+ crates/zakuro-core/Cargo.toml                 |   1 +
+ crates/zakuro-core/examples/boot.rs           |   7 +
+ crates/zakuro-core/src/lib.rs                 |  13 +
+ crates/zakuro-core/src/loader.rs              |   2 +
+ crates/zakuro-core/src/rollback.rs            |   6 +
+ crates/zakuro-core/src/rollback/checkpoint.rs | 122 +++-
+ crates/zakuro-core/src/rollback/link.rs       | 104 ++++
+ crates/zakuro-core/src/rollback/net.rs        | 522 ++++++++++++++++++
+ crates/zakuro-core/src/rollback/regions.rs    |  53 ++
+ 11 files changed, 822 insertions(+), 15 deletions(-)
+ create mode 100644 crates/zakuro-core/src/rollback/link.rs
+ create mode 100644 crates/zakuro-core/src/rollback/net.rs
+ create mode 100644 crates/zakuro-core/src/rollback/regions.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index b883996..8c7645d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2784,6 +2784,10 @@ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+ 
++[[package]]
++name = "opfg-session"
++version = "0.1.0"
++
+ [[package]]
+ name = "orbclient"
+ version = "0.3.55"
+@@ -4692,6 +4696,7 @@ dependencies = [
+  "env_logger",
+  "log",
+  "lz4_flex",
++ "opfg-session",
+  "postcard",
+  "rayon",
+  "recomp-abi",
+diff --git a/Cargo.toml b/Cargo.toml
+index e4aba14..de795c7 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -28,6 +28,8 @@ thiserror = "2"
+ bitflags = { version = "2", features = ["serde"] }
+ serde = { version = "1", features = ["derive"] }
+ recomp-abi = { git = "https://github.com/fearkov/3dsrecomp" }
++# OPFG Rollback's session layer, kept in the OPFG repository (netplay\session); the path is this machine's layout
++opfg-session = { path = "../../../opfg-wt/rollback/netplay/session" }
+ rayon = "1"
+ memmap2 = "0.9"
+ bytemuck = { version = "1", features = ["derive"] }
+diff --git a/crates/zakuro-core/Cargo.toml b/crates/zakuro-core/Cargo.toml
+index 36dd150..d8c0de5 100644
+--- a/crates/zakuro-core/Cargo.toml
++++ b/crates/zakuro-core/Cargo.toml
+@@ -22,6 +22,7 @@ sha1 = "0.11.0"
+ thiserror.workspace = true
+ bitflags.workspace = true
+ recomp-abi.workspace = true
++opfg-session.workspace = true
+ rayon.workspace = true
+ ab_glyph = "0.2"
+ 
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 3ff4ed9..b423389 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -550,6 +550,13 @@ fn main() {
+     if let Some(report) = system.rollback_report() {
+         println!("{report}");
+     }
++    // OPFG_NET=side (read by the core) starts a network fight fed by the host, see rollback/net.rs
++    if let Some(report) = system.net_report() {
++        println!("{report}");
++    }
++    if let Some(link) = system.game_link() {
++        println!("link: {:?}", *link);
++    }
+     // ZAKURO_MAPS=1 lists the memory map
+     if std::env::var("ZAKURO_MAPS").is_ok() {
+         println!("mappings:");
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index fd82654..6bac04e 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -214,6 +214,9 @@ pub struct System {
+ 
+     /// checkpoints kept to go back to, and the sync test, see rollback (OPFG Rollback's addition)
+     pub(crate) rollback: Option<Box<rollback::Rollback>>,
++    /// the link to the game's hand-written functions in the recompiled lib, and the network fight they make (same)
++    pub(crate) link: Option<rollback::Link>,
++    pub(crate) net: Option<Box<rollback::net::Net>>,
+ }
+ 
+ /// cycles per frame of the screens, they refresh at 268111856 / 4481136 so ~59.83 Hz not 60
+@@ -293,6 +296,8 @@ impl System {
+             interpreted_instructions: 0,
+             recompiled_instructions: 0,
+             rollback: rollback::Rollback::from_env(),
++            link: None,
++            net: rollback::net::Net::from_env(),
+         }
+     }
+ 
+@@ -329,6 +334,14 @@ impl System {
+ 
+     /// runs one frame of emulation
+     pub fn run_frame(&mut self) -> FrameOutcome {
++        if self.net.is_some() {
++            return self.net_frame();
++        }
++        self.run_frame_synced()
++    }
++
++    /// a frame w/ the sync test around it when that is on
++    pub(crate) fn run_frame_synced(&mut self) -> FrameOutcome {
+         if self.rollback.as_ref().is_some_and(|rollback| rollback.syncs()) {
+             return self.sync_frame();
+         }
+diff --git a/crates/zakuro-core/src/loader.rs b/crates/zakuro-core/src/loader.rs
+index b06a27c..a76549f 100644
+--- a/crates/zakuro-core/src/loader.rs
++++ b/crates/zakuro-core/src/loader.rs
+@@ -185,6 +185,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+                     );
+                 }
+                 system.recompiled = Some(library);
++                system.link = crate::rollback::Link::find(&path);
+                 let text = exheader_text(&title);
+                 system.hints = Some(crate::hints::Hints::new(&path, text));
+             }
+@@ -256,6 +257,7 @@ pub fn swap_recompiled(system: &mut System, path: &std::path::Path) -> Result<()
+     }
+     system.hints = Some(crate::hints::Hints::new(path, text));
+     system.recompiled = Some(library);
++    system.link = crate::rollback::Link::find(path);
+     Ok(())
+ }
+ 
+diff --git a/crates/zakuro-core/src/rollback.rs b/crates/zakuro-core/src/rollback.rs
+index f2e666b..4e48719 100644
+--- a/crates/zakuro-core/src/rollback.rs
++++ b/crates/zakuro-core/src/rollback.rs
+@@ -3,8 +3,14 @@
+ 
+ mod canon;
+ mod checkpoint;
++pub mod link;
++pub(crate) mod net;
++pub mod regions;
+ 
+ pub use checkpoint::{Rollback, Stats, Times};
++pub use link::{GameLink, Link};
++pub use net::encode;
++pub use regions::Regions;
+ 
+ /// ns the frames run again spent on the GPU's command lists and on the DSP's sound so far, to see what such a frame costs
+ pub static SPENT: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+diff --git a/crates/zakuro-core/src/rollback/checkpoint.rs b/crates/zakuro-core/src/rollback/checkpoint.rs
+index e25fcc6..e62cfcf 100644
+--- a/crates/zakuro-core/src/rollback/checkpoint.rs
++++ b/crates/zakuro-core/src/rollback/checkpoint.rs
+@@ -155,6 +155,8 @@ pub struct Stats {
+     pub wrong_pages: u64,
+     pub wrong_parts: u64,
+     pub wrong_sound: u64,
++    /// pages that came out different from frames run again w/o the title's drawing (Quiet::Link), counted and left
++    pub loose_pages: u64,
+ }
+ 
+ #[derive(Default)]
+@@ -163,6 +165,8 @@ struct Checkpoint {
+     frame: u64,
+     /// what the buttons were set to, the input the next frame runs w/
+     input: InputState,
++    /// and the words the game's hand-written network functions hand it, when the lib has them
++    words: [u32; 2],
+     parts: Vec<u8>,
+     /// the parts in sorted bytes, only while the sync test runs
+     canon: Vec<Vec<u8>>,
+@@ -175,6 +179,17 @@ struct Checkpoint {
+     sound: Option<(usize, u64)>,
+ }
+ 
++/// how a frame run again keeps the title from drawing, `OPFG_QUIET`
++#[derive(Debug, Clone, Copy)]
++pub(crate) enum Quiet {
++    /// `addr:value`: a word of the title's set to a value while the frame runs
++    Poke(u32, u32),
++    /// `link` or `link2`: the title's hand-written functions get told (GameLink::quiet 1 or 2), and its update runs w/o its drawing
++    /// such frames leave what the drawing keeps in memory behind, so the sync test only counts what differs then and goes on
++    /// from the frames run again, like a real correction does
++    Link(u32),
++}
++
+ pub struct Rollback {
+     /// frames a rewind can go back at most
+     depth: usize,
+@@ -196,8 +211,10 @@ pub struct Rollback {
+     marks: Vec<Vec<u32>>,
+     mark: u32,
+     restored: Vec<u32>,
+-    /// a word of the title's set to a value while a frame runs again, its own switch for a frame w/o drawing
+-    quiet: Option<(u32, u32)>,
++    /// what a frame run again does to keep the title from drawing, see Quiet
++    quiet: Option<Quiet>,
++    /// w/ Quiet::Link the frames run again leave other memory than the first run: which pages (virtual) and how often
++    loose: std::collections::BTreeMap<u32, u64>,
+     expected_pages: Vec<u32>,
+     expected_bytes: Vec<u8>,
+     /// the newest map kept
+@@ -228,6 +245,7 @@ impl Rollback {
+             mark: 0,
+             restored: Vec::new(),
+             quiet: quiet_from_env(),
++            loose: std::collections::BTreeMap::new(),
+             expected_pages: Vec::new(),
+             expected_bytes: Vec::new(),
+             map: None,
+@@ -318,7 +336,30 @@ impl Rollback {
+             ));
+             lines.push(format!("SYNC all it adds to a frame: {}", stats.overhead.line()));
+             lines.push(format!("SYNC   of it what only the test pays (comparing): {}", stats.comparing.line()));
+-            lines.push(format!("SYNC {}", if stats.wrong_frames == 0 && stats.checked > 0 { "PASSED" } else { "FAILED" }));
++            if matches!(self.quiet, Some(Quiet::Link(_))) {
++                lines.push(format!(
++                    "SYNC w/ the title's drawing off in frames run again ({:?}): {:.1} pages a frame came out different, {} distinct pages, nothing put back; where:",
++                    self.quiet,
++                    stats.loose_pages as f64 / stats.checked.max(1) as f64,
++                    self.loose.len()
++                ));
++                // runs of neighbouring pages in a line
++                let mut runs: Vec<(u32, u32, u64)> = Vec::new();
++                for (&page, &count) in &self.loose {
++                    match runs.last_mut() {
++                        Some((_, end, total)) if *end == page => {
++                            *end = page + PAGE as u32;
++                            *total += count;
++                        }
++                        _ => runs.push((page, page + PAGE as u32, count)),
++                    }
++                }
++                for (start, end, count) in runs {
++                    lines.push(format!("SYNC   0x{start:08X}..0x{end:08X} {count}"));
++                }
++            } else {
++                lines.push(format!("SYNC {}", if stats.wrong_frames == 0 && stats.checked > 0 { "PASSED" } else { "FAILED" }));
++            }
+         }
+         lines.join("\n")
+     }
+@@ -333,15 +374,20 @@ impl Drop for Rollback {
+     }
+ }
+ 
+-/// `OPFG_QUIET=addr:value`, see Rollback::quiet
+-fn quiet_from_env() -> Option<(u32, u32)> {
++/// `OPFG_QUIET=addr:value`, `link` or `link2`, see Quiet
++fn quiet_from_env() -> Option<Quiet> {
+     let spec = std::env::var("OPFG_QUIET").ok()?;
++    match spec.trim() {
++        "link" | "link1" => return Some(Quiet::Link(1)),
++        "link2" => return Some(Quiet::Link(2)),
++        _ => {}
++    }
+     let (addr, value) = spec.split_once(':')?;
+     let number = |text: &str| match text.trim().strip_prefix("0x") {
+         Some(hex) => u32::from_str_radix(hex, 16).ok(),
+         None => text.trim().parse().ok(),
+     };
+-    Some((number(addr)?, number(value)?))
++    Some(Quiet::Poke(number(addr)?, number(value)?))
+ }
+ 
+ /// how many samples and their hash
+@@ -407,7 +453,11 @@ impl System {
+         let before = self.services.dsp.output.len();
+         let was = std::mem::replace(&mut self.gpu.silent, true);
+         let quiet = self.rollback.as_ref().and_then(|rollback| rollback.quiet);
++        let start = Instant::now();
+         let outcome = self.run_frame_quiet(quiet);
++        if let Some(rollback) = &mut self.rollback {
++            rollback.stats.silent.add(start.elapsed());
++        }
+         self.gpu.silent = was;
+         (outcome, self.services.dsp.output.split_off(before.min(self.services.dsp.output.len())))
+     }
+@@ -457,6 +507,7 @@ impl System {
+         let mut checkpoint = rollback.spare.pop().unwrap_or_default();
+         checkpoint.frame = self.frames;
+         checkpoint.input = self.services.hid.input;
++        checkpoint.words = self.link.map_or([0; 2], |link| link.input);
+         checkpoint.pages.clear();
+         checkpoint.bytes.clear();
+         checkpoint.sound = None;
+@@ -488,16 +539,30 @@ impl System {
+     }
+ 
+     /// a frame w/ the title's own switch for not drawing set, when there is one
+-    /// the word goes back to what it held unless the title wrote it meanwhile
+-    fn run_frame_quiet(&mut self, quiet: Option<(u32, u32)>) -> FrameOutcome {
+-        let Some((addr, value)) = quiet else { return self.run_frame_plain() };
+-        let old = self.memory.peek32(addr);
+-        self.memory.write_bytes(addr, &value.to_le_bytes());
+-        let outcome = self.run_frame_plain();
+-        if self.memory.peek32(addr) == value {
+-            self.memory.write_bytes(addr, &old.to_le_bytes());
++    /// a poked word goes back to what it held unless the title wrote it meanwhile
++    fn run_frame_quiet(&mut self, quiet: Option<Quiet>) -> FrameOutcome {
++        match quiet {
++            None => self.run_frame_plain(),
++            Some(Quiet::Poke(addr, value)) => {
++                let old = self.memory.peek32(addr);
++                self.memory.write_bytes(addr, &value.to_le_bytes());
++                let outcome = self.run_frame_plain();
++                if self.memory.peek32(addr) == value {
++                    self.memory.write_bytes(addr, &old.to_le_bytes());
++                }
++                outcome
++            }
++            Some(Quiet::Link(level)) => {
++                if let Some(mut link) = self.link {
++                    link.quiet = level;
++                }
++                let outcome = self.run_frame_plain();
++                if let Some(mut link) = self.link {
++                    link.quiet = 0;
++                }
++                outcome
++            }
+         }
+-        outcome
+     }
+ 
+     fn rewind(&mut self, rollback: &mut Rollback, frames: usize) -> Result<(), String> {
+@@ -739,6 +804,7 @@ impl System {
+         let expected_canon = newest.canon.clone();
+         let expected_map = newest.map.as_ref().map(|(version, _)| *version);
+         let inputs: Vec<InputState> = rollback.ring.range(len - frames..).map(|checkpoint| checkpoint.input).collect();
++        let words: Vec<[u32; 2]> = rollback.ring.range(len - 1 - frames..).map(|checkpoint| checkpoint.words).collect();
+         let sounds: Vec<Option<(usize, u64)>> = rollback.ring.range(len - 1 - frames..len - 1).map(|checkpoint| checkpoint.sound).collect();
+ 
+         let mut wrong = false;
+@@ -749,6 +815,9 @@ impl System {
+             return;
+         }
+         self.gpu.silent = true;
++        if let Some(mut link) = self.link {
++            link.input = words[0];
++        }
+         for index in 0..frames {
+             let before = self.services.dsp.output.len();
+             let start = Instant::now();
+@@ -771,7 +840,11 @@ impl System {
+             if let Some(newest) = rollback.ring.back_mut() {
+                 newest.sound = Some(sound);
+             }
++            // what the next frame runs w/, b4 the checkpoint that keeps it
+             self.set_input(inputs[index]);
++            if let Some(mut link) = self.link {
++                link.input = words[index + 1];
++            }
+             let kept = self.checkpoint(rollback, index + 1 == frames);
+             if outcome != FrameOutcome::Completed || kept.is_err() {
+                 self.gpu.silent = false;
+@@ -782,6 +855,25 @@ impl System {
+         }
+         self.gpu.silent = false;
+ 
++        if matches!(rollback.quiet, Some(Quiet::Link(_))) {
++            // the title did not draw in the frames run again: memory its drawing keeps came out different, and stays so
++            let mut loose = 0u64;
++            for (index, &key) in expected_pages.iter().enumerate() {
++                let (memory, at) = split(key);
++                if rollback.shadow[memory][at..at + PAGE] != expected_bytes[index * PAGE..(index + 1) * PAGE] {
++                    let paddr = BASES[memory] + at as u32;
++                    *rollback.loose.entry(self.memory.virtual_of(paddr).unwrap_or(paddr) & !(PAGE as u32 - 1)).or_default() += 1;
++                    loose += 1;
++                }
++            }
++            rollback.expected_pages = expected_pages;
++            rollback.expected_bytes = expected_bytes;
++            rollback.stats.checked += 1;
++            rollback.stats.loose_pages += loose;
++            rollback.stats.wrong_sound += wrong as u64;
++            return;
++        }
++
+         let start = Instant::now();
+         let mut wrong_pages = 0u64;
+         let fix = |system: &mut System, rollback: &mut Rollback, key: u32, expected: &[u8], why: &str| {
+diff --git a/crates/zakuro-core/src/rollback/link.rs b/crates/zakuro-core/src/rollback/link.rs
+new file mode 100644
+index 0000000..2a38db0
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback/link.rs
+@@ -0,0 +1,104 @@
++//! the struct the game's hand-written functions share w/ the host, exported from the recompiled lib as `opfg_link`
++//! (overrides\<game>\opfg_link.h in the OPFG repo is the C side: change both together)
++
++use std::path::Path;
++
++/// what the C side calls `struct opfg_link`, field for field
++#[repr(C)]
++#[derive(Debug, Clone, Copy, Default)]
++pub struct GameLink {
++    pub version: u32,
++    // host -> game
++    pub net: u32,
++    pub side: u32,
++    pub seed: [[u32; 2]; 2],
++    pub round_time: u32,
++    pub ready: u32,
++    pub hold: u32,
++    pub quiet: u32,
++    pub input: [u32; 2],
++    pub after: u32,
++    // game -> host
++    pub started: u32,
++    pub waiting: u32,
++    pub sent: u32,
++    pub sent_side: u32,
++    pub sends: u32,
++    pub gets: [u32; 2],
++    pub results: u32,
++    pub problem: u32,
++}
++
++/// the version of the struct this code knows
++pub const VERSION: u32 = 2;
++
++/// where the lib keeps its GameLink, and the build id it carries
++/// one lib is one struct: two consoles in a process running the same lib would share it
++#[derive(Clone, Copy)]
++pub struct Link {
++    at: *mut GameLink,
++    pub build: [u8; 16],
++}
++
++// the struct is the lib's own static, there as long as the lib is loaded, and only the thread running the console touches it
++unsafe impl Send for Link {}
++unsafe impl Sync for Link {}
++
++impl std::ops::Deref for Link {
++    type Target = GameLink;
++    fn deref(&self) -> &GameLink {
++        unsafe { &*self.at }
++    }
++}
++
++impl std::ops::DerefMut for Link {
++    fn deref_mut(&mut self) -> &mut GameLink {
++        unsafe { &mut *self.at }
++    }
++}
++
++impl Link {
++    /// None when the lib at path has no such struct (a lib built w/o the overrides) or another version of it
++    #[cfg(windows)]
++    pub(crate) fn find(path: &Path) -> Option<Link> {
++        use std::os::windows::ffi::OsStrExt;
++        #[link(name = "kernel32")]
++        extern "system" {
++            fn LoadLibraryW(name: *const u16) -> *mut core::ffi::c_void;
++            fn GetProcAddress(module: *mut core::ffi::c_void, name: *const u8) -> *mut core::ffi::c_void;
++        }
++        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
++        // the lib is loaded already: this gets the same module, and keeps it loaded for good
++        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
++        if module.is_null() {
++            return None;
++        }
++        let at = unsafe { GetProcAddress(module, b"opfg_link\0".as_ptr()) } as *mut GameLink;
++        if at.is_null() {
++            return None;
++        }
++        let version = unsafe { (*at).version };
++        if version != VERSION {
++            log::warn!("{} has version {version} of the link to the game's hand-written functions, this build knows {VERSION}", path.display());
++            return None;
++        }
++        let mut build = [b'?'; 16];
++        let id = unsafe { GetProcAddress(module, b"opfg_build_id\0".as_ptr()) } as *const u8;
++        if !id.is_null() {
++            for (index, byte) in build.iter_mut().enumerate() {
++                let next = unsafe { *id.add(index) };
++                if next == 0 {
++                    break;
++                }
++                *byte = next;
++            }
++        }
++        log::info!("the game's hand-written functions are linked, build id {}", String::from_utf8_lossy(&build));
++        Some(Link { at, build })
++    }
++
++    #[cfg(not(windows))]
++    pub(crate) fn find(_path: &Path) -> Option<Link> {
++        None
++    }
++}
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+new file mode 100644
+index 0000000..db3449d
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -0,0 +1,522 @@
++//! the game's network versus fed by the host (OPFG Rollback's addition): two words a frame, played straight from a file or
++//! through a session that guesses the other side's words and goes back when a guess was wrong (the opfg-session crate)
++//!
++//! all of it is asked for through the environment, so the headless harness and the app do the same:
++//!   OPFG_NET=side            the next stage select starts a network fight (mode 5), the local player on that side (0 or 1)
++//!   OPFG_NET_SEEDS=a,b,c,d   the seeds of its two round records (random stream 1 and 2 of the first, then of the second)
++//!   OPFG_NET_HOLD=1          the battle scene stays in its wait (to save a state there)
++//!   OPFG_NET_WORDS=file      plays the `w frame word0 word1` lines of a log straight, neutral after the last
++//!   OPFG_NET_MASH=a,b        plays two made up players straight, the same for a pair of seeds
++//!   OPFG_NETPLAY=ghost:delay:jitter:loss[:seed]
++//!                            a session against a player made up in this process (seed), over a line w/ that lag in ms
++//!                            and that many datagrams in a thousand lost
++//!   OPFG_NETPLAY=udp:port:host:port[:delay:jitter:loss]
++//!                            a session against another instance, this one's port first; the lag is added to what is sent
++//!   OPFG_NET_LOCAL=hid|mash:seed   where the local words come from in a session (hid: the buttons held)
++//!   OPFG_NET_DELAY=frames, OPFG_NET_WINDOW=frames, OPFG_NET_HASH=frames
++//!                            the input delay (2), the most frames run on guesses (8), a state hash every so many frames (30)
++//!   OPFG_NET_PACE=1          ticks at 60 a second by itself (the harness does not pace, the app does)
++//!   OPFG_SIM=regions         what the state hash covers (see regions.rs); all writable memory w/o it
++//!   OPFG_NET_LOG=file        the confirmed words (`w`), the final state hashes (`h`) and what it all cost (`#`)
++
++use std::fs::File;
++use std::io::Write;
++use std::net::{SocketAddr, ToSocketAddrs};
++use std::time::{Duration, Instant};
++
++use opfg_session::{pipe, Config, Game, Lag, Mash, Peer, Pipe, Tick, Transport, Udp, Word, NEUTRAL};
++
++use super::link::Link;
++use super::regions::Regions;
++use crate::services::hid::{InputState, PadState};
++use crate::{FrameOutcome, System};
++
++/// passes the battle scene has to have spent in its wait b4 the fight is started: by then it runs every frame
++const WAITED: u32 = 2;
++
++enum Line {
++    Ghost { seed: u64 },
++    Udp { port: u16, peer: SocketAddr },
++}
++
++#[derive(Clone, Copy)]
++enum Local {
++    Hid,
++    Mash(Mash),
++}
++
++struct Spec {
++    line: Line,
++    lag: (u64, u64, u32),
++    local: Local,
++    delay: u32,
++    window: u32,
++}
++
++struct Ghost {
++    peer: Peer,
++    link: Lag<Pipe>,
++    source: Mash,
++}
++
++struct Live {
++    peer: Peer,
++    link: Box<dyn Transport + Send>,
++    ghost: Option<Ghost>,
++    real_time: bool,
++}
++
++enum Play {
++    /// nobody plays: neutral words, the buttons go to the game as they are and the word it makes of them gets logged
++    Probe,
++    Words(Vec<[Word; 2]>),
++    Mash([Mash; 2]),
++    Session(Spec, Option<Box<Live>>),
++}
++
++pub(crate) struct Net {
++    side: u32,
++    seeds: [[u32; 2]; 2],
++    hold: bool,
++    pace: bool,
++    play: Play,
++    running: bool,
++    /// frames of the fight run so far when played straight
++    frame: u32,
++    ticks: u64,
++    began: Instant,
++    hash_every: u32,
++    sim: Option<Regions>,
++    log: Option<File>,
++    logged_words: u32,
++    logged_hashes: usize,
++    last_sent: u32,
++    failed: Option<String>,
++}
++
++fn number(text: &str) -> Option<u64> {
++    let text = text.trim();
++    match text.strip_prefix("0x") {
++        Some(hex) => u64::from_str_radix(hex, 16).ok(),
++        None => text.parse().ok(),
++    }
++}
++
++fn numbers(text: &str) -> Option<Vec<u64>> {
++    text.split(',').map(number).collect()
++}
++
++impl Spec {
++    fn parse(spec: &str) -> Option<Spec> {
++        let var = |name: &str, or: u32| std::env::var(name).ok().and_then(|value| value.trim().parse().ok()).unwrap_or(or);
++        let parts: Vec<&str> = spec.split(':').collect();
++        let (line, rest) = match parts.first().copied()? {
++            "ghost" => (Line::Ghost { seed: parts.get(4).and_then(|seed| number(seed)).unwrap_or(2) }, parts.get(1..4)?),
++            "udp" => {
++                let port = parts.get(1)?.trim().parse().ok()?;
++                let peer = format!("{}:{}", parts.get(2)?, parts.get(3)?).to_socket_addrs().ok()?.next()?;
++                (Line::Udp { port, peer }, parts.get(4..).filter(|rest| rest.len() >= 3).unwrap_or(&["0", "0", "0"]))
++            }
++            _ => return None,
++        };
++        let local = match std::env::var("OPFG_NET_LOCAL").ok().as_deref().map(str::trim) {
++            Some(mash) if mash.starts_with("mash:") => Local::Mash(Mash::new(number(&mash[5..])?)),
++            _ => Local::Hid,
++        };
++        Some(Spec {
++            line,
++            lag: (number(rest[0])?, number(rest[1])?, number(rest[2])? as u32),
++            local,
++            delay: var("OPFG_NET_DELAY", 2),
++            window: var("OPFG_NET_WINDOW", 8).clamp(1, 60),
++        })
++    }
++}
++
++/// the `w frame word0 word1` lines of a log
++fn read_words(file: &str) -> Option<Vec<[Word; 2]>> {
++    let text = std::fs::read_to_string(file).ok()?;
++    let mut words = Vec::new();
++    for line in text.lines() {
++        let mut parts = line.split_whitespace();
++        if parts.next() != Some("w") {
++            continue;
++        }
++        let frame: usize = parts.next()?.parse().ok()?;
++        let pair = [u16::from_str_radix(parts.next()?, 16).ok()?, u16::from_str_radix(parts.next()?, 16).ok()?];
++        if frame != words.len() {
++            log::error!("{file}: frame {frame} where frame {} was due", words.len());
++            return None;
++        }
++        words.push(pair);
++    }
++    Some(words)
++}
++
++/// the battle word of the buttons held, for the game's default key settings (docs\ROLLBACK.md has how it was measured)
++/// the five touch zones of the bottom screen are the actions 1 to 5 in bits 8 to 10
++pub fn encode(input: &InputState) -> Word {
++    let held = input.buttons;
++    let any = |buttons: PadState| held.intersects(buttons);
++    let (left, right) = (any(PadState::LEFT | PadState::CIRCLE_LEFT), any(PadState::RIGHT | PadState::CIRCLE_RIGHT));
++    let (up, down) = (any(PadState::UP | PadState::CIRCLE_UP), any(PadState::DOWN | PadState::CIRCLE_DOWN));
++    // the game's own order: left b4 right, down b4 up
++    let column = if left { 0 } else if right { 2 } else { 1 };
++    let row = if down { 1 } else if up { 7 } else { 4 };
++    let mut word = (row + column) as Word;
++    for (button, bits) in BUTTONS {
++        if any(button) {
++            word |= bits;
++        }
++    }
++    if let Some((x, y)) = input.touch {
++        if let Some(zone) = ZONES.iter().position(|&(x0, y0, x1, y1)| (x0..x1).contains(&x) && (y0..y1).contains(&y)) {
++            word |= (zone as Word + 1) << 8;
++        }
++    }
++    word
++}
++
++/// which word bits a button sets w/ the default key settings
++const BUTTONS: [(PadState, Word); 6] = [
++    (PadState::Y, 0x10),
++    (PadState::X, 0x20),
++    (PadState::A, 0x40),
++    (PadState::B, 0x80),
++    (PadState::L, 0x1000),
++    (PadState::R, 0x2000),
++];
++
++/// the touch zones of the fight's bottom screen, left, top, right, bottom in its pixels, in the order of the actions
++const ZONES: [(u16, u16, u16, u16); 5] = [(6, 30, 110, 190), (110, 30, 214, 110), (110, 110, 214, 190), (214, 30, 318, 110), (214, 110, 318, 190)];
++
++/// the console as what a session drives
++struct Console<'a> {
++    system: &'a mut System,
++    link: Link,
++    sim: Option<&'a Regions>,
++    outcome: FrameOutcome,
++    failed: &'a mut Option<String>,
++}
++
++impl Console<'_> {
++    fn hash_now(&mut self) -> u64 {
++        match self.sim {
++            Some(regions) => self.system.hash_regions(regions),
++            None => self.system.hash_mapped().0,
++        }
++    }
++}
++
++impl Game for Console<'_> {
++    fn checkpoint(&mut self) {
++        if let Err(error) = self.system.rollback_checkpoint() {
++            self.failed.get_or_insert(format!("no checkpoint at frame {}, {error}", self.system.frames));
++        }
++    }
++
++    fn rewind(&mut self, frames: u32) {
++        if let Err(error) = self.system.rollback_rewind(frames as usize) {
++            self.failed.get_or_insert(format!("could not go back {frames} frames at frame {}, {error}", self.system.frames));
++        }
++    }
++
++    fn run(&mut self, _frame: u32, words: [Word; 2], again: bool) {
++        self.link.input = [words[0] as u32, words[1] as u32];
++        self.link.ready = 1;
++        // the fight gets its input from the words alone: the same console on both sides, whatever each player holds
++        self.system.set_input(InputState::default());
++        if again {
++            // what it would have played is dropped: the frame was heard when it ran first
++            let (outcome, _samples) = self.system.run_frame_silent();
++            if outcome != FrameOutcome::Completed {
++                self.outcome = outcome;
++            }
++        } else {
++            self.outcome = self.system.run_frame_plain();
++        }
++    }
++
++    fn hash(&mut self) -> u64 {
++        self.hash_now()
++    }
++}
++
++/// what the made up player on the other end of the line drives: nothing
++struct Nothing;
++
++impl Game for Nothing {
++    fn checkpoint(&mut self) {}
++    fn rewind(&mut self, _frames: u32) {}
++    fn run(&mut self, _frame: u32, _words: [Word; 2], _again: bool) {}
++    fn hash(&mut self) -> u64 {
++        0
++    }
++}
++
++impl Net {
++    pub(crate) fn from_env() -> Option<Box<Net>> {
++        let var = |name: &str| std::env::var(name).ok();
++        let side = var("OPFG_NET")?.trim().parse::<u32>().ok()? & 1;
++        let seeds = var("OPFG_NET_SEEDS")
++            .and_then(|seeds| numbers(&seeds))
++            .filter(|seeds| seeds.len() == 4)
++            .map(|seeds| [[seeds[0] as u32, seeds[1] as u32], [seeds[2] as u32, seeds[3] as u32]])
++            .unwrap_or([[0x1234_5678, 0x9ABC_DEF0], [0x0F1E_2D3C, 0x4B5A_6978]]);
++        let play = if let Some(spec) = var("OPFG_NETPLAY") {
++            match Spec::parse(&spec) {
++                Some(spec) => Play::Session(spec, None),
++                None => {
++                    log::error!("OPFG_NETPLAY={spec} is not ghost:delay:jitter:loss[:seed] or udp:port:host:port[:delay:jitter:loss]");
++                    return None;
++                }
++            }
++        } else if let Some(file) = var("OPFG_NET_WORDS") {
++            Play::Words(read_words(&file).or_else(|| {
++                log::error!("no words in {file}");
++                None
++            })?)
++        } else if let Some(seeds) = var("OPFG_NET_MASH").and_then(|seeds| numbers(&seeds)).filter(|seeds| seeds.len() == 2) {
++            Play::Mash([Mash::new(seeds[0]), Mash::new(seeds[1])])
++        } else {
++            Play::Probe
++        };
++        Some(Box::new(Net {
++            side,
++            seeds,
++            hold: std::env::var_os("OPFG_NET_HOLD").is_some(),
++            pace: std::env::var_os("OPFG_NET_PACE").is_some(),
++            play,
++            running: false,
++            frame: 0,
++            ticks: 0,
++            began: Instant::now(),
++            hash_every: var("OPFG_NET_HASH").and_then(|every| every.trim().parse().ok()).unwrap_or(30),
++            sim: var("OPFG_SIM").and_then(|spec| Regions::parse(&spec)),
++            log: std::env::var_os("OPFG_NET_LOG").and_then(|file| File::create(file).ok()),
++            logged_words: 0,
++            logged_hashes: 0,
++            last_sent: u32::MAX,
++            failed: None,
++        }))
++    }
++
++    fn write(&mut self, line: String) {
++        if let Some(log) = &mut self.log {
++            let _ = writeln!(log, "{line}");
++        }
++    }
++
++    fn hash(&self, system: &mut System) -> u64 {
++        match &self.sim {
++            Some(regions) => system.hash_regions(regions),
++            None => system.hash_mapped().0,
++        }
++    }
++
++    /// the fight is loaded and waits: from here on every frame gets its words from the host
++    fn start(&mut self, system: &mut System, link: Link) {
++        self.running = true;
++        self.began = Instant::now();
++        self.ticks = 0;
++        let token = super::combine(self.hash(system), (self.seeds[0][0] as u64) << 32 | self.seeds[1][1] as u64);
++        self.write(format!(
++            "# the fight starts at frame {} of the console, side {}, seeds {:08X?}, build {}, start state {token:016x}",
++            system.frames,
++            self.side,
++            self.seeds,
++            String::from_utf8_lossy(&link.build)
++        ));
++        let (side, hash_every) = (self.side as usize, self.hash_every);
++        if let Play::Session(spec, live) = &mut self.play {
++            if !system.rollback_start(spec.window as usize + 2) {
++                self.failed = Some("the system does not note writes to memory here, no checkpoints, no session".into());
++                return;
++            }
++            let (delay, jitter, loss) = spec.lag;
++            let config = Config { local: side, delay: spec.delay, window: spec.window, hash_every, hello: None };
++            let made = match spec.line {
++                Line::Ghost { seed } => {
++                    let (here, there) = pipe();
++                    let ghost = Ghost {
++                        peer: Peer::new(Config { local: 1 - side, hash_every: 0, ..config.clone() }),
++                        link: Lag::new(there, delay, jitter, loss, 22),
++                        source: Mash::new(seed),
++                    };
++                    Ok(Live { peer: Peer::new(config), link: Box::new(Lag::new(here, delay, jitter, loss, 21)), ghost: Some(ghost), real_time: false })
++                }
++                Line::Udp { port, peer } => Udp::open(SocketAddr::from(([0, 0, 0, 0], port)), peer).map(|udp| Live {
++                    peer: Peer::new(Config { hello: Some((link.build, token)), ..config }),
++                    link: Box::new(Lag::new(udp, delay, jitter, loss, port as u64)),
++                    ghost: None,
++                    real_time: true,
++                }),
++            };
++            match made {
++                Ok(made) => *live = Some(Box::new(made)),
++                Err(error) => self.failed = Some(format!("no session, {error}")),
++            }
++        }
++    }
++
++    fn frame(&mut self, system: &mut System) -> FrameOutcome {
++        let Some(mut link) = system.link else { return system.run_frame_plain() };
++        link.net = 1;
++        link.side = self.side;
++        link.seed = self.seeds;
++        if !self.running {
++            if self.hold || link.waiting < WAITED {
++                return system.run_frame_plain();
++            }
++            self.start(system, link);
++        }
++        if let Some(failed) = self.failed.take() {
++            log::error!("{failed}");
++            self.write(format!("# FAILED: {failed}"));
++            self.play = Play::Probe;
++        }
++        link.ready = 1;
++        let mut play = std::mem::replace(&mut self.play, Play::Probe);
++        let outcome = match &mut play {
++            Play::Probe => {
++                link.input = [NEUTRAL as u32; 2];
++                let outcome = system.run_frame_plain();
++                if link.sent != self.last_sent {
++                    self.last_sent = link.sent;
++                    let input = system.input();
++                    self.write(format!("s {} {:04x} side {} buttons {:08x} touch {:?}", self.frame, link.sent, link.sent_side, input.buttons.bits(), input.touch));
++                }
++                self.frame += 1;
++                outcome
++            }
++            Play::Words(_) | Play::Mash(_) => {
++                let words = match &play {
++                    Play::Words(words) => words.get(self.frame as usize).copied().unwrap_or([NEUTRAL; 2]),
++                    Play::Mash(sources) => [sources[0].word(self.frame), sources[1].word(self.frame)],
++                    _ => unreachable!(),
++                };
++                if self.hash_every != 0 && self.frame % self.hash_every == 0 {
++                    let hash = self.hash(system);
++                    self.write(format!("h {} {hash:016x}", self.frame));
++                }
++                self.write(format!("w {} {:04x} {:04x}", self.frame, words[0], words[1]));
++                link.input = [words[0] as u32, words[1] as u32];
++                system.set_input(InputState::default());
++                self.frame += 1;
++                system.run_frame_synced()
++            }
++            Play::Session(_, None) => system.run_frame_plain(),
++            Play::Session(spec, Some(live)) => self.session_tick(system, link, live, spec.local),
++        };
++        self.play = play;
++        self.ticks += 1;
++        if self.ticks % 600 == 0 {
++            let report = self.report();
++            self.write(format!("{report}"));
++        }
++        outcome
++    }
++
++    fn session_tick(&mut self, system: &mut System, link: Link, live: &mut Live, local: Local) -> FrameOutcome {
++        let now = if live.real_time { self.began.elapsed().as_millis() as u64 } else { self.ticks * 1000 / 60 };
++        let delay = live.peer.config.delay;
++        let word = match local {
++            Local::Hid => encode(&system.input()),
++            Local::Mash(source) => source.word(live.peer.frame() + delay),
++        };
++        let held = system.input();
++        let mut console = Console { system, link, sim: self.sim.as_ref(), outcome: FrameOutcome::Completed, failed: &mut self.failed };
++        let tick = live.peer.tick(&mut console, &mut live.link, word, now);
++        let outcome = console.outcome;
++        system.set_input(held);
++        if let Some(ghost) = &mut live.ghost {
++            let word = ghost.source.word(ghost.peer.frame() + ghost.peer.config.delay);
++            ghost.peer.tick(&mut Nothing, &mut ghost.link, word, now);
++        }
++        // what became sure since the last tick
++        let sure = live.peer.confirmed();
++        while self.logged_words < sure {
++            let words = live.peer.words_of(self.logged_words).expect("confirmed frames have both words");
++            if let Some(log) = &mut self.log {
++                let _ = writeln!(log, "w {} {:04x} {:04x}", self.logged_words, words[0], words[1]);
++            }
++            self.logged_words += 1;
++        }
++        for &(frame, hash) in &live.peer.hashes[self.logged_hashes..] {
++            if let Some(log) = &mut self.log {
++                let _ = writeln!(log, "h {frame} {hash:016x}");
++            }
++        }
++        self.logged_hashes = live.peer.hashes.len();
++        self.frame = live.peer.frame();
++        if let Some(desync) = live.peer.desync.take() {
++            self.failed = Some(format!(
++                "DESYNC: the state b4 frame {} is {:016x} here and {:016x} on the other side",
++                desync.frame, desync.ours, desync.theirs
++            ));
++        }
++        if let Some(refused) = live.peer.refused.take() {
++            self.failed = Some(format!("the other side was refused: {refused}"));
++        }
++        if live.real_time && (tick == Tick::Waited || self.pace) {
++            // a tick is a sixtieth of a second: a frame that did not run leaves the time for the other side to catch up
++            let due = self.began + Duration::from_micros((self.ticks + 1) * 1_000_000 / 60);
++            let wait = if self.pace { due.saturating_duration_since(Instant::now()) } else { Duration::from_millis(16) };
++            std::thread::sleep(wait);
++        }
++        outcome
++    }
++
++    /// what the session did so far, in a line
++    pub(crate) fn report(&self) -> String {
++        let mut line = format!("# tick {} frame {}", self.ticks, self.frame);
++        if let Play::Session(_, Some(live)) = &self.play {
++            let stats = &live.peer.stats;
++            line += &format!(
++                ", confirmed {}, waited {} (greeting {}, window {}, ahead {}), went back {} times and ran {} frames again (most {}), \
++                 guessed {} frames and {} right, sent {} and got {} messages, {} hashes compared",
++                live.peer.confirmed(),
++                stats.greeting + stats.waits_window + stats.waits_ahead,
++                stats.greeting,
++                stats.waits_window,
++                stats.waits_ahead,
++                stats.rollbacks,
++                stats.frames_again,
++                stats.longest,
++                stats.guessed,
++                stats.guessed_right,
++                stats.sent,
++                stats.received,
++                stats.compared,
++            );
++        }
++        line
++    }
++}
++
++impl Drop for Net {
++    fn drop(&mut self) {
++        let report = self.report();
++        self.write(format!("{report}"));
++    }
++}
++
++impl System {
++    /// a frame w/ the network fight driver on
++    pub(crate) fn net_frame(&mut self) -> FrameOutcome {
++        let Some(mut net) = self.net.take() else { return self.run_frame_plain() };
++        let outcome = net.frame(self);
++        self.net = Some(net);
++        outcome
++    }
++
++    /// what the network fight driver did so far, None w/o one
++    pub fn net_report(&self) -> Option<String> {
++        self.net.as_ref().map(|net| net.report())
++    }
++
++    /// the link to the game's hand-written functions, when the recompiled lib has them
++    pub fn game_link(&self) -> Option<Link> {
++        self.link
++    }
++}
+diff --git a/crates/zakuro-core/src/rollback/regions.rs b/crates/zakuro-core/src/rollback/regions.rs
+new file mode 100644
+index 0000000..ae0f3b6
+--- /dev/null
++++ b/crates/zakuro-core/src/rollback/regions.rs
+@@ -0,0 +1,53 @@
++//! ranges of guest memory by name, for hashing what a game's simulation is made of and nothing else
++
++use crate::System;
++
++/// `name=addr:len;...`, addr a number or a chain `a>b>c` standing for read32(read32(a)+b)+c, so a range can hang off a pointer
++#[derive(Debug, Clone)]
++pub struct Regions(Vec<(String, Vec<u32>, u32)>);
++
++fn number(text: &str) -> Option<u32> {
++    let text = text.trim();
++    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
++        Some(hex) => u32::from_str_radix(hex, 16).ok(),
++        None => text.parse().ok(),
++    }
++}
++
++impl Regions {
++    pub fn parse(spec: &str) -> Option<Regions> {
++        let regions = spec
++            .split(';')
++            .filter(|region| !region.trim().is_empty())
++            .map(|region| {
++                let (name, range) = region.split_once('=')?;
++                let (addr, len) = range.split_once(':')?;
++                let chain = addr.split('>').map(number).collect::<Option<Vec<u32>>>()?;
++                Some((name.trim().to_owned(), chain, number(len)?))
++            })
++            .collect::<Option<Vec<_>>>()?;
++        (!regions.is_empty()).then_some(Regions(regions))
++    }
++
++    /// where each range is right now
++    pub fn resolve(&self, system: &mut System) -> Vec<(&str, u32, u32)> {
++        self.0
++            .iter()
++            .map(|(name, chain, len)| {
++                let mut addr = chain[0];
++                for step in &chain[1..] {
++                    addr = system.memory.peek32(addr).wrapping_add(*step);
++                }
++                (name.as_str(), addr, *len)
++            })
++            .collect()
++    }
++}
++
++impl System {
++    /// one hash of all the ranges, where they are and what they hold
++    pub fn hash_regions(&mut self, regions: &Regions) -> u64 {
++        let resolved: Vec<(u32, u32)> = regions.resolve(self).into_iter().map(|(_, addr, len)| (addr, len)).collect();
++        resolved.into_iter().fold(0, |hash, (addr, len)| super::combine(super::combine(hash, addr as u64), self.hash_range(addr, len)))
++    }
++}
+-- 
+2.55.0.windows.2
+

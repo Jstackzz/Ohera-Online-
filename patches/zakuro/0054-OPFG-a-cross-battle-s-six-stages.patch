@@ -1,0 +1,384 @@
+From 60f1f8ccf8e7c46fa69dd33392e0872f2c9f5a70 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 17:31:42 -0500
+Subject: [PATCH 54/81] OPFG: a cross battle's six stages
+
+One Piece's cross battle has six stages (0..5); a fight with an id of the other
+game on a higher one never loads, on either side. The core refuses it when the
+two sides agree on the fight, and in a watcher's record, in words a player can
+read, the same on both sides (Ids::cross_stages, the library's opfg_ids may
+name another number; a program with fighters of its own and no number has no
+rule: Dragon Ball's cross battles load on its stage 7).
+
+With the switch OPFG_CROSS=1 the app keeps the stage select's cursor on those
+six and its list shows six rows. A rows list's foot says its own count (it
+said 1 / 0).
+---
+ crates/zakuro-core/src/rollback/net.rs   | 67 ++++++++++++++++++++++--
+ crates/zakuro/examples/online_picture.rs |  2 +-
+ crates/zakuro/src/lib.rs                 |  6 ++-
+ crates/zakuro/src/link.rs                | 44 ++++++++++++++--
+ crates/zakuro/src/names.rs               |  6 +++
+ crates/zakuro/src/select.rs              | 25 ++++++---
+ 6 files changed, 134 insertions(+), 16 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index d9de43e..06169db 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -113,11 +113,15 @@ pub struct Ids {
+     pub fighters: Ranges,
+     pub assists: Ranges,
+     pub guests: Ranges,
++    /// OPFG: how many stages a cross battle has in this program, 0 for no rule. One Piece's has six (0..5): a
++    /// fight w/ an id of the other game on a higher stage never loads, on either side (`cross_stages=6`; a
++    /// library that names fighters of its own and no number has no rule)
++    pub cross_stages: u16,
+ }
+ 
+ impl Default for Ids {
+     fn default() -> Ids {
+-        Ids { fighters: Ranges::one(500, 523), assists: Ranges::one(523, 625), guests: Ranges::one(200, 300) }
++        Ids { fighters: Ranges::one(500, 523), assists: Ranges::one(523, 625), guests: Ranges::one(200, 300), cross_stages: 6 }
+     }
+ }
+ 
+@@ -126,8 +130,13 @@ impl Ids {
+     /// cannot read or more than eight ranges to a name
+     pub fn parse(text: &str) -> Option<Ids> {
+         let mut ids = Ids::default();
++        let mut stages = None;
+         for part in text.split(';').map(str::trim).filter(|part| !part.is_empty()) {
+             let (name, ranges) = part.split_once('=')?;
++            if name.trim() == "cross_stages" {
++                stages = Some(ranges.trim().parse().ok()?);
++                continue;
++            }
+             let ranges = Ranges::parse(ranges)?;
+             match name.trim() {
+                 "fighters" => ids.fighters = ranges,
+@@ -136,8 +145,26 @@ impl Ids {
+                 _ => return None,
+             }
+         }
++        // the six stages are One Piece's: another program has the number it names, or no rule
++        ids.cross_stages = stages.unwrap_or(if ids.fighters == Ids::default().fighters { ids.cross_stages } else { 0 });
+         Some(ids)
+     }
++
++    /// OPFG: the team holds a fighter or an assist of the other game, which makes the fight a cross battle. One
++    /// Piece's ids are 500 and up in both programs, Dragon Ball's are below
++    pub fn cross(&self, team: &Team) -> bool {
++        let high = self.fighters.ranges[0].0 >= 500;
++        team.fighters.iter().any(|&id| id != NOBODY && self.guests.has(id)) || team.assists.iter().any(|&id| id != NOBODY && (id >= 500) != high)
++    }
++
++    /// OPFG: the stage is one the fight of these teams has. said w/ the same words on both sides, and in words a
++    /// player can read: the app shows them
++    pub fn stage_fits(&self, teams: &[Team; 2], stage: u16) -> Result<(), String> {
++        if self.cross_stages != 0 && stage >= self.cross_stages && teams.iter().any(|team| self.cross(team)) {
++            return Err(format!("a cross battle is played on the first {} stages only, and the host chose stage {}", self.cross_stages, stage + 1));
++        }
++        Ok(())
++    }
+ }
+ 
+ /// a team as the game's own network header carries it: ids of 500 and up are this game's fighters and assists,
+@@ -1477,6 +1504,8 @@ impl Net {
+             // the same words on both sides
+             team.check_ids(&self.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))?;
+         }
++        // OPFG: a stage the fight does not have would hang both sides at the load
++        self.ids.stage_fits(&teams, host.stage)?;
+         self.fight = Fight { teams: Some(teams), stage: host.stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
+         self.write(format!("# agreed: {:?}", self.fight));
+         if let Some((build, start)) = self.greeted.clone() {
+@@ -1797,9 +1826,12 @@ impl Net {
+                     } else if other_mods(&named, &record.named) {
+                         Err("the fight was played with other mods (the files in the mods folder)".to_owned())
+                     } else {
+-                        record.teams.iter().enumerate().try_for_each(|(side, team)| {
+-                            team.check_ids(&link.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1))
+-                        })
++                        record
++                            .teams
++                            .iter()
++                            .enumerate()
++                            .try_for_each(|(side, team)| team.check_ids(&link.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1)))
++                            .and_then(|()| link.ids.stage_fits(&record.teams, record.stage))
+                     };
+                     self.fight = Fight { teams: Some(record.teams), stage: record.stage, seeds: [[0; 2]; 2], rounds: record.rounds, time: record.time };
+                     fits.err().map(End::Refused)
+@@ -2333,6 +2365,33 @@ mod tests {
+         assert!(watch.take().is_err());
+     }
+ 
++    #[test]
++    fn a_cross_battle_has_six_stages_in_one_piece() {
++        let one_piece = Ids::parse("fighters=500..523;assists=523..625,25..49,51..104;guests=200..225").unwrap();
++        assert_eq!(one_piece.cross_stages, 6);
++        let team = |text: &str| Team::parse(text).unwrap();
++        let plain = [team("500"), team("501/523+524")];
++        // a plain fight has every stage
++        assert_eq!(one_piece.stage_fits(&plain, 14), Ok(()));
++        // a guest fighter, or one assist of the other game, on either side
++        for cross in [[team("200"), team("501")], [team("500"), team("501/25")], [team("500/523+100"), team("501")]] {
++            assert!(cross.iter().any(|team| one_piece.cross(team)));
++            assert_eq!(one_piece.stage_fits(&cross, 5), Ok(()));
++            assert_eq!(one_piece.stage_fits(&cross, 6), Err("a cross battle is played on the first 6 stages only, and the host chose stage 7".to_owned()));
++        }
++        assert!(!plain.iter().any(|team| one_piece.cross(team)));
++        // Dragon Ball's program names fighters of its own and no number: no rule (its cross battles load on
++        // stage 6 too), till its library names one
++        let dragon_ball = Ids::parse("fighters=0..25;assists=25..49,523..625;guests=500..523").unwrap();
++        assert_eq!(dragon_ball.cross_stages, 0);
++        let guests = [team("500/523"), team("0/25")];
++        assert!(dragon_ball.cross(&guests[0]) && !dragon_ball.cross(&guests[1]));
++        assert_eq!(dragon_ball.stage_fits(&guests, 9), Ok(()));
++        assert_eq!(Ids::parse("fighters=0..25;guests=500..523;cross_stages=4").unwrap().stage_fits(&guests, 4).is_err(), true);
++        assert_eq!(Ids::parse("cross_stages=0").unwrap().stage_fits(&[team("200"), team("501")], 9), Ok(()));
++        assert_eq!(Ids::parse("cross_stages=six"), None);
++    }
++
+     #[test]
+     fn a_program_names_its_own_ids() {
+         let dbz = Ids::parse("fighters=0..25;assists=25..155").unwrap();
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index ab2554f..4d795bf 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -67,7 +67,7 @@ fn main() {
+     // our list beside the top screen
+     let ids = |name: &str| named(name).map_or(Vec::new(), |list| list.split(',').filter(|piece| !piece.is_empty()).map(str::to_owned).collect::<Vec<_>>());
+     let list = named("list").map(|kind| match kind {
+-        "stages" => zakuro::select::List::Stages(zakuro::select::Stages { count: named("count").map_or(15, |_| number("count") as usize), first: number("first") as usize, cursor: number("cursor") as usize }),
++        "stages" => zakuro::select::List::Stages(zakuro::select::Stages { count: named("count").map_or(15, |_| number("count") as usize), first: number("first") as usize, cursor: number("cursor") as usize, cross: named("cross").is_some() }),
+         "crews" => {
+             let rows: Vec<Vec<(u32, u32)>> = ids("rows")
+                 .iter()
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e5ce652..053c9ca 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1317,7 +1317,11 @@ impl App {
+         // the list of a select screen, for our drawing of it beside the top screen
+         let listed = match (&mut self.game, showing) {
+             (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
+-            (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => select::Stages::read(&mut |addr| game.system.memory.peek32(addr)).map(select::List::Stages),
++            (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => {
++                let stages = select::Stages::read(&mut |addr| game.system.memory.peek32(addr));
++                let cross = self.link.as_ref().and_then(|link| link.cross_stages());
++                stages.map(|stages| select::List::Stages(cross.map_or(stages, |cross| stages.cross(cross as usize))))
++            }
+             (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() => {
+                 let stages = self.names.as_ref().map_or(0, |names| (1..=60).take_while(|at| names.labelled(&format!("Stage_Name{at:02}")).is_some()).count());
+                 select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr)).map(select::List::Rows)
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index bd1077c..953ef5e 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -117,6 +117,8 @@ pub struct Game {
+     stage_scroll: Option<u32>,
+     /// the first fighter alone
+     lone: &'static str,
++    /// how many stages a cross battle has (the core refuses a higher one: `Ids::cross_stages`), None for no rule
++    cross_stages: Option<u16>,
+ }
+ 
+ static ONE_PIECE: Game = Game {
+@@ -140,6 +142,7 @@ static ONE_PIECE: Game = Game {
+     stage_row: STAGE_CURSOR,
+     stage_scroll: Some(STAGE_CURSOR + 1),
+     lone: "500",
++    cross_stages: Some(6),
+ };
+ 
+ /// Dragon Ball's title
+@@ -177,6 +180,7 @@ static DRAGON_BALL: Game = Game {
+     stage_row: 0x245,
+     stage_scroll: None,
+     lone: "0",
++    cross_stages: None,
+ };
+ 
+ impl Game {
+@@ -438,6 +442,9 @@ pub struct GameLink {
+     says_again: bool,
+     /// a test presses the player's buttons (OPFG_TEST_KEYS): `keys` in cmd.txt, or a keys.txt of its own
+     test_keys: bool,
++    /// the switch of cross battles is on (OPFG_CROSS=1): a session may hold the other game's fighters, so the stage
++    /// select offers only the stages a cross battle has
++    cross: bool,
+ }
+ 
+ impl GameLink {
+@@ -542,6 +549,7 @@ impl GameLink {
+             keep: false,
+             says_again: false,
+             test_keys: std::env::var_os("OPFG_TEST_KEYS").is_some_and(|value| !value.is_empty()),
++            cross: std::env::var_os("OPFG_CROSS").is_some_and(|value| value == "1"),
+         }
+     }
+ 
+@@ -819,11 +827,32 @@ impl GameLink {
+             self.confirm = self.armed && a;
+             self.armed |= !a;
+             // the list goes up and down
+-            let moves = input.buttons & (PadState::UP | PadState::DOWN);
+-            *input = InputState { buttons: moves, circle_x: input.circle_x, circle_y: input.circle_y, ..InputState::default() };
++            let mut moves = input.buttons & (PadState::UP | PadState::DOWN);
++            let mut stick = input.circle_y;
++            if let (Some(stages), Some(cursor)) = (self.cross_stages(), self.cursor) {
++                // a cross battle's stages are the list's first ones: the cursor does not leave them (the game's own
++                // list goes on below them, and round from the first to the last), and one that stands further down
++                // is brought up
++                if cursor >= stages {
++                    (moves, stick, self.confirm) = (PadState::UP, 0.0, false);
++                } else {
++                    if cursor + 1 == stages {
++                        (moves, stick) = (moves - PadState::DOWN, 0.0);
++                    }
++                    if cursor == 0 {
++                        (moves, stick) = (moves - PadState::UP, 0.0);
++                    }
++                }
++            }
++            *input = InputState { buttons: moves, circle_x: input.circle_x, circle_y: stick, ..InputState::default() };
+         }
+     }
+ 
++    /// how many stages the stage select offers, when it is not all of the game's: a cross battle's
++    pub fn cross_stages(&self) -> Option<u16> {
++        self.of.cross_stages.filter(|_| self.cross)
++    }
++
+     /// the stage under the cursor of the game's stage select, when that screen is up
+     fn stage_cursor(&self, system: &mut System) -> Option<u16> {
+         let screen = system.memory.peek32(self.of.stage);
+@@ -1393,6 +1422,10 @@ impl GameLink {
+                         self.cursor = cursor;
+                         log::info!(target: "opfg::link", "the stage under the cursor: {cursor:?}");
+                     }
++                    // a cross battle's cursor below its stages is on its way up (`input`): no stage is chosen there
++                    if self.confirm && self.cross_stages().zip(cursor).is_some_and(|(stages, cursor)| cursor >= stages) {
++                        self.confirm = false;
++                    }
+                     if self.confirm {
+                         self.staged = Some(cursor.unwrap_or(0));
+                         log::info!(target: "opfg::link", "the player chose stage {}", cursor.unwrap_or(0));
+@@ -1406,8 +1439,11 @@ impl GameLink {
+                     At::Picking if self.staged.is_some() || late => {
+                         if self.picked && self.staged.is_none() {
+                             // the team is picked and the time is up: the stage the cursor stands on
+-                            self.staged = self.cursor;
+-                            log::info!(target: "opfg::link", "the pick's time is up on the stage select: the stage under the cursor, {:?}", self.cursor);
++                            self.staged = match (self.cross_stages(), self.cursor) {
++                                (Some(stages), Some(cursor)) => Some(cursor.min(stages - 1)),
++                                (_, cursor) => cursor,
++                            };
++                            log::info!(target: "opfg::link", "the pick's time is up on the stage select: the stage under the cursor, {:?}", self.staged);
+                         } else if !self.picked {
+                             // the time is up on the character select: what the player put into the slots is the
+                             // team, the stage the first. only w/ nothing there it is the first fighter alone
+diff --git a/crates/zakuro/src/names.rs b/crates/zakuro/src/names.rs
+index 0d65673..514665c 100644
+--- a/crates/zakuro/src/names.rs
++++ b/crates/zakuro/src/names.rs
+@@ -22,6 +22,7 @@ const INSIDE: [&str; 3] = ["font.pac", "text.fontpac", "text.txt"];
+ /// what the labels of the fighters' and assists' names start w/, and the stages'
+ const MEMBER: &str = "Chara_Name";
+ const STAGE: &str = "Stage_Name_OP";
++const CROSS_STAGE: &str = "Stage_NameExVs";
+ 
+ /// a label's id
+ fn hashed(label: &str) -> u32 {
+@@ -114,6 +115,11 @@ impl Names {
+     pub fn stage(&self, index: u32) -> Option<&str> {
+         self.labelled(&format!("{STAGE}{:02}", index + 1))
+     }
++
++    /// a cross battle's stage: it has a list of its own (six, three of them Dragon Ball's)
++    pub fn cross_stage(&self, index: u32) -> Option<&str> {
++        self.labelled(&format!("{CROSS_STAGE}{:02}", index + 1))
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index ff5f306..adac5cd 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -225,6 +225,8 @@ pub struct Stages {
+     pub count: usize,
+     pub first: usize,
+     pub cursor: usize,
++    /// a cross battle's: fewer stages, w/ names of their own
++    pub cross: bool,
+ }
+ 
+ /// a menu of Dragon Ball's (Dragon Ball Z: Extreme Butoden, Japan, 1.6.0) as rows of words beside the top screen:
+@@ -507,7 +509,13 @@ impl Stages {
+         }
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let (count, row, first) = (byte(select + STAGES) as usize, byte(select + STAGE_ROW) as usize, byte(select + STAGE_SCROLL) as usize);
+-        (count > 0 && count <= MOST && row < SHOWN && first + row < count).then_some(Stages { count, first, cursor: row })
++        (count > 0 && count <= MOST && row < SHOWN && first + row < count).then_some(Stages { count, first, cursor: row, cross: false })
++    }
++
++    /// the list of a cross battle: its stages are the first ones of the game's list (link.rs keeps the cursor there),
++    /// w/ names of their own
++    pub fn cross(self, stages: usize) -> Stages {
++        Stages { count: self.count.min(stages), cross: true, ..self }
+     }
+ }
+ 
+@@ -553,7 +561,7 @@ impl std::fmt::Display for List {
+                     None => write!(f, ", no cursor"),
+                 }
+             }
+-            List::Stages(stages) => write!(f, "stages, {} rows from {}, the cursor on stage {}", stages.count, stages.first, stages.first + stages.cursor),
++            List::Stages(stages) => write!(f, "stages{}, {} rows from {}, the cursor on stage {}", if stages.cross { " of a cross battle" } else { "" }, stages.count, stages.first, stages.first + stages.cursor),
+             List::Pause(pause) => write!(f, "the pause menu of mode {:#X}, {} rows, the cursor on row {}", pause.mode, pause.entries().len(), pause.cursor),
+             List::Rows(rows) => {
+                 let on = rows.cursor.checked_sub(rows.first).and_then(|place| rows.rows.get(place)).map_or("", |row| if row.ours.is_empty() { row.label.as_str() } else { row.ours });
+@@ -683,12 +691,12 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+         List::Stages(stages) => {
+             canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
+             canvas.text(LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, "STAGE", 11.0, INK);
+-            for place in 0..SHOWN.min(stages.count - stages.first) {
++            for place in 0..SHOWN.min(stages.count.saturating_sub(stages.first)) {
+                 let y = ROWS_TOP + place as f32 * ROW;
+                 let on = place == stages.cursor;
+                 let index = (stages.first + place) as u32;
+                 canvas.framed(left, y, right - left - 8.0, ROW - 6.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
+-                let name = names.and_then(|names| names.stage(index)).map_or_else(|| format!("STAGE {}", index + 1), str::to_owned);
++                let name = names.and_then(|names| if stages.cross { names.cross_stage(index) } else { names.stage(index) }).map_or_else(|| format!("STAGE {}", index + 1), str::to_owned);
+                 fitted(&canvas, left + (right - left - 8.0) / 2.0, y + (ROW - 6.0) / 2.0 + 0.5, Align2::CENTER_CENTER, &name, 12.0, if on { INK } else { WHITE }, right - left - 24.0);
+             }
+         }
+@@ -744,7 +752,10 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+     }
+     let foot = HEIGHT - ABOVE - 26.0;
+     if let Some(row) = cursor {
+-        canvas.text(right, foot + 4.0, Align2::RIGHT_CENTER, &format!("{} / {count}", first + row + 1), 8.5, GREY);
++        // (a list of rows hands no count to the bar at the side: its own is said here. seen as "1 / 0" in the first
++        // picture of Dragon Ball's menus)
++        let all = if let List::Rows(rows) = list { rows.count } else { count };
++        canvas.text(right, foot + 4.0, Align2::RIGHT_CENTER, &format!("{} / {all}", first + row + 1), 8.5, GREY);
+     }
+     let keys: &[&str] = match list {
+         List::Members(members) if members.confirm.is_some() || members.message.is_some() => &["A CHOOSE    B BACK"],
+@@ -1078,7 +1089,9 @@ mod tests {
+         memory.word(STAGESEL, OBJECT);
+         memory.put(OBJECT + STAGES, &[15, 4, 2]);
+         let stages = Stages::read(&mut memory.read()).expect("a list");
+-        assert_eq!(stages, Stages { count: 15, first: 2, cursor: 4 });
++        assert_eq!(stages, Stages { count: 15, first: 2, cursor: 4, cross: false });
++        // a cross battle has the first six, and the cursor on its way up from below them is not drawn past the list
++        assert_eq!(List::Stages(stages.cross(6)).to_string(), "stages of a cross battle, 6 rows from 2, the cursor on stage 6");
+         assert_eq!(List::Stages(stages).to_string(), "stages, 15 rows from 2, the cursor on stage 6");
+         // a row past the list's end is no list
+         memory.put(OBJECT + STAGES, &[15, 4, 12]);
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,5 @@
+# DRAGON BALL Z Extreme Butoden: message labels the table lacks, added for our app's lists (the game's own program
+# never asks for them). Format: <label>|@<label whose English it copies>.
+# The assist code GFR (its files are support/sup_gfr_*) has no Chara_NameGFR in the JP or the USA table; its name
+# is under Chara_NameGFZ in both (checked 2026-12-09 by the label hash).
+Chara_NameGFR|@Chara_NameGFZ

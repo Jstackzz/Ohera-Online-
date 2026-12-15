@@ -1,0 +1,1328 @@
+# One Piece: Great Pirate Colosseum 1.1.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# Build a Pirate Crew (traits, items, crew-title pieces, tutorial, scenarios): our English only. Format: <string id>|<English>; \n is a line break, ^n; and ^n are the game's own.
+# Crew-title pieces end in a space: the game joins the pieces the player picks with no separator
+# (format "%s" x 9 in code.bin), so the space keeps English words apart (inferred; check on screen).
+
+# --- traits
+0ed2d755|Level Up
+0ed2d756|Longevity
+0ed2d757|Vigor
+0ed2d758|Vitality
+0ed2d759|Reinforce
+0ed2d75a|Good Form
+0ed2d75b|Wellness
+0ed2d75c|Vigor+
+0ed2d75d|Vitality+
+0ed2d75e|Reinforce+
+0ed2d7de|Good Form+
+0ed2d7df|Wellness+
+0ed2d7e0|Power
+0ed2d7e1|All Out
+0ed2d7e2|Strong Arm
+0ed2d7e3|Ferocity
+0ed2d7e4|Accuracy
+0ed2d7e5|Guts
+0ed2d7e6|All Out+
+0ed2d7e7|Strong Arm+
+0ed2d867|Ferocity+
+0ed2d868|Accuracy+
+0ed2d869|Guts+
+0ed2d86a|Armor
+0ed2d86b|Endurance
+0ed2d86c|Calm
+0ed2d86d|Barrier
+0ed2d86e|Sturdy
+0ed2d86f|Defense
+0ed2d870|Endurance+
+0ed2d8f0|Calm+
+0ed2d8f1|Barrier+
+0ed2d8f2|Sturdy+
+0ed2d8f3|Defense+
+0ed2d8f4|Vanguard
+0ed2d8f5|Advance
+0ed2d8f6|Instinct
+0ed2d8f7|Nimble
+0ed2d8f8|Sprint
+0ed2d8f9|Sonic
+0ed2d979|Advance+
+0ed2d97a|Instinct+
+0ed2d97b|Nimble+
+0ed2d97c|Sprint+
+0ed2d97d|Sonic+
+0ed2d97e|Soul
+0ed2d97f|Spirit
+0ed2d980|Fervor
+0ed2d981|Focus
+0ed2d982|Drive
+0ed2da02|Courage
+0ed2da03|Spirit+
+0ed2da04|Fervor+
+0ed2da05|Focus+
+0ed2da06|Drive+
+0ed2da07|Courage+
+0ed2da08|Intent I
+0ed2da09|Spark I
+0ed2da0a|Belief I
+0ed2da0b|Intent II
+0ed2da8b|Spark II
+0ed2da8c|Belief II
+0ed2da8d|Intent III
+0ed2da8e|Spark III
+0ed2da8f|Belief III
+0ed2da90|Luck I
+0ed2da91|Ward I
+0ed2da92|Might I
+0ed2da93|Luck II
+0ed2da94|Ward II
+0ed2db14|Might II
+0ed2db15|Luck III
+0ed2db16|Ward III
+0ed2db17|Might III
+0ed2db18|Well-Rounded
+0ed2db19|Talentless
+0ed2db1a|Deaf Ears
+0ed2db1b|Synergy
+0ed2db1c|Human Wave
+0ed2db1d|Dependence
+0ed2db9d|Rivalry
+0ed2db9e|Like Minds
+0ed2db9f|Discord
+0ed2dba0|Indomitable
+0ed2dba1|Dire Straits
+0ed2dba2|Headlong
+0ed2dba3|Fearless
+0ed2dba4|Own Castle
+0ed2dba5|Unrivaled
+0ed2dba6|Stand Tall
+0ed2dc26|Going Solo
+0ed2dc27|Self-Reliant
+0ed2dc28|Out of Blue
+0ed2dc29|Foresight
+0ed2dc2a|Close Call
+0ed2dc2b|Last Stand
+0ed2dc2c|Wholehearted
+0ed2dc2d|Zen Mind
+0ed2dc2e|Pirate Hunt
+0ed2dc2f|Perseverance
+0ed320a6|Loyal Friend
+0ed320a7|Fair & Frail
+0ed320a8|Love Trial
+0ed320a9|United
+0ed320aa|Three Visits
+0ed320ab|Double Bill
+0ed320ac|Trinity
+0ed320ad|Rare Meeting
+0ed320ae|Mutual Love
+0ed320af|Cat Punch
+0ed3212f|Turtle Pace
+0ed32130|Devil Shroom
+0ed32131|Weak Knees
+0ed32132|Bad Stomach
+0ed32133|Whose Ship?
+0ed32134|Betrayal
+0ed32135|Ebisu
+0ed32136|Daikokuten
+0ed32137|Bishamonten
+0ed32138|Benzaiten
+0ed321b8|Fukurokuju
+0ed321b9|Jurojin
+0ed321ba|Hotei
+0ed321bb|Pride
+0ed321bc|Desire
+0ed321bd|Envy
+0ed321be|Wrath
+0ed321bf|Greed
+0ed321c0|Lust
+0ed321c1|Sloth
+1c677d20|Bad trait on escape:\n“Betrayal”
+519f883a|Bad trait on escape:\n“Turtle Pace”
+71e3fc30|Bad trait on escape:\n“Devil Shroom”
+92a1dda8|None
+92a1dda9|Parameter “HP”^n;rises by 1
+92a1ddaa|Parameter “HP”^n;rises by 2
+92a1ddab|Parameter “HP”^n;rises by 3
+92a1ddac|Parameter “Attack”^n;rises by 1
+92a1ddad|Parameter “Attack”^n;rises by 2
+92a1ddae|Parameter “Attack”^n;rises by 3
+92a1ddaf|Parameter “Defense”^n;rises by 1
+92a1ddb0|Parameter “Defense”^n;rises by 2
+92a1ddb1|Parameter “Defense”^n;rises by 3
+92a1de31|Parameter “Dash SP”^n;rises by 1
+92a1de32|Parameter “Dash SP”^n;rises by 2
+92a1de33|Parameter “Dash SP”^n;rises by 3
+92a1de34|Parameter “Special”^n;rises by 1
+92a1de35|Parameter “Special”^n;rises by 2
+92a1de36|Parameter “Special”^n;rises by 3
+92a1de37|All parameters^n;rise by 1
+92a1de38|All parameters^n;rise by 2
+92a1de39|All parameters^n;rise by 3
+92a1de3a|Special gauge is “25%”^n;at battle start
+92a1deba|Special gauge is “50%”^n;at battle start
+92a1debb|Special gauge is “100%”^n;at battle start
+92a1debc|Guard crush power^n;rises a bit
+92a1debd|Guard crush power^n;rises
+92a1debe|Guard crush power^n;rises greatly
+92a1debf|Below 10% health,^n;recover 50% health
+92a1dec0|Below 10% health,^n;recover 100% health
+92a1dec1|Below 10% health,^n;attack rises
+92a1dec2|Each hit on the enemy^n;restores your HP
+92a1dec3|Slowly recover HP^n;over time
+92a1df43|Each enemy guard raises^n;your guard crush power
+92a1df44|Emergency dodge has a longer just-dodge window
+92a1df45|Your damage^n;doubles, but over time HP^n;drains
+92a1df46|Special gauge cost is halved
+92a1df47|No special gauge cost
+92a1df48|Guard gauge is harder to break
+92a1df49|Shortens battle character cooldown
+92a1df4a|Shortens assist^n;character cooldown
+92a1df4b|Shortens cooldown of all characters
+92a1df4c|Counter Edge uses^n;rise by 1
+92a1dfcc|In Dramatic Dawn,^n;always win
+92a1dfcd|Weakens the enemy
+92a1dfce|Enemy difficulty down 1
+92a1dfcf|Enemy difficulty: min
+92a1dfd0|Enemy param “HP”^n;drops by 1
+92a1dfd1|Enemy param “Attack”^n;drops by 1
+92a1dfd2|Enemy param “Defense”^n;drops by 1
+92a1dfd3|Enemy param “Dash SP”^n;drops by 1
+92a1dfd4|Enemy param “Special”^n;drops by 1
+92a1dfd5|Enemy cannot switch^n;battle chars
+92a1e055|Enemy cannot use^n;assist chars
+9d97250d|None
+9d97250e|“Bonds” gained^n;rise slightly
+9d97250f|“Bonds” gained rise
+9d972510|“Bonds” gained rise greatly
+9d972511|“Fame” gained^n;rises slightly
+9d972512|“Fame” gained rises
+9d972513|“Fame” gained^n;rises greatly
+9d972514|“Growth Points” gained^n;rise slightly
+9d972515|“Growth Points” gained^n;rise
+9d972516|“Growth Points” gained^n;rise greatly
+9d972596|Easier to befriend Marines
+9d972597|Easier to befriend pirates
+9d972598|Easier to befriend everyone
+9d972599|With “Limited Pose”,^n;unmet-condition islands^n;can be chosen
+9d97259a|Raises “Charm” of the^n;captain
+9d97259b|Lower chance to meet^n;Marines
+9d97259c|Lower chance to meet^n;pirates
+9d97259d|At Desert Island,^n;“Fame” rises greatly
+9d97259e|At Sky Island,^n;“Fame” rises greatly
+9d97259f|At Horror Island,^n;“Fame” rises greatly
+9d97261f|At Bubble Island,^n;“Fame” rises greatly
+9d972620|At Hell Island,^n;“Fame” rises greatly
+9d972621|At Mermaid Island,^n;“Fame” rises greatly
+9d972622|At Danger Island,^n;“Fame” rises greatly
+9d972623|At Passion Island,^n;“Fame” rises greatly
+9d972624|At Elephant Island,^n;“Fame” rises greatly
+9d972625|At Slot Island,^n;“Fame” rises greatly
+9d972626|“Treasure” find rate^n;rises slightly
+9d972627|“Treasure” find rate rises
+9d972628|“Treasure” find rate^n;rises greatly
+9d9726a8|“Crew” find rate^n;rises slightly
+9d9726a9|“Crew” find rate rises
+9d9726aa|“Crew” find rate^n;rises greatly
+9d9726ab|“Trait” find rate^n;rises slightly
+9d9726ac|“Trait” find rate rises
+9d9726ad|“Trait” find rate^n;rises greatly
+9d9726ae|“Evolved Fish” find rate^n;rises slightly
+9d9726af|“Evolved Fish” find rate^n;rises
+9d9726b0|“Evolved Fish” find rate^n;rises greatly
+9d9726b1|“Mystifish” find rate^n;rises slightly
+9d972731|“Mystifish” find rate^n;rises
+9d972732|“Mystifish” find rate^n;rises greatly
+9d972733|If Ship HP falls below “10”,^n;auto-recover a little^n;Ship HP
+9d972734|If Ship HP falls below “30”,^n;auto-recover Ship HP
+9d972735|If Ship HP falls below “50”,^n;greatly auto-recover Ship HP
+9d972736|Avoid island “Accidents”^n;and recover Ship HP
+9d972737|Never fail “Accidents”^n;on islands
+9d972738|Reaching any island^n;fully heals Ship HP
+9d972739|No “Accidents”^n;while sailing
+9d97273a|Never fail “Accidents”^n;while sailing
+9d9727ba|On island escape,^n;remove all temp ship traits^n;with no risk
+9d9727bb|As a stock trait,^n;get “Longevity”
+9d9727bc|As a stock trait,^n;get “Vigor”
+9d9727bd|As a stock trait,^n;get “Vitality”
+9d9727be|As a stock trait,^n;get “Reinforce”
+9d9727bf|As a stock trait,^n;get “Good Form”
+9d9727c0|As a stock trait,^n;get “Wellness”
+9d9727c1|As a stock trait,^n;get “Vigor+”
+9d9727c2|As a stock trait,^n;get “Vitality+”
+9d9727c3|As a stock trait,^n;get “Reinforce+”
+9d972843|As a stock trait,^n;get “Good Form+”
+9d972844|As a stock trait,^n;get “Wellness+”
+9d972845|As a stock trait,^n;get “Power”
+9d972846|As a stock trait,^n;get “All Out”
+9d972847|As a stock trait,^n;get “Strong Arm”
+9d972848|As a stock trait,^n;get “Ferocity”
+9d972849|As a stock trait,^n;get “Accuracy”
+9d97284a|As a stock trait,^n;get “Guts”
+9d97284b|As a stock trait,^n;get “All Out+”
+9d97284c|As a stock trait,^n;get “Strong Arm+”
+9d9728cc|As a stock trait,^n;get “Ferocity+”
+9d9728cd|As a stock trait,^n;get “Accuracy+”
+9d9728ce|As a stock trait,^n;get “Guts+”
+9d9728cf|As a stock trait,^n;get “Armor”
+9d9728d0|As a stock trait,^n;get “Endurance”
+9d9728d1|As a stock trait,^n;get “Calm”
+9d9728d2|As a stock trait,^n;get “Barrier”
+9d9728d3|As a stock trait,^n;get “Sturdy”
+9d9728d4|As a stock trait,^n;get “Defense”
+9d9728d5|As a stock trait,^n;get “Endurance+”
+9d972955|As a stock trait,^n;get “Calm+”
+9d972956|As a stock trait,^n;get “Barrier+”
+9d972957|As a stock trait,^n;get “Sturdy+”
+9d972958|As a stock trait,^n;get “Defense+”
+9d972959|As a stock trait,^n;get “Vanguard”
+9d97295a|As a stock trait,^n;get “Advance”
+9d97295b|As a stock trait,^n;get “Instinct”
+9d97295c|As a stock trait,^n;get “Nimble”
+9d97295d|As a stock trait,^n;get “Sprint”
+9d97295e|As a stock trait,^n;get “Sonic”
+9d9729de|As a stock trait,^n;get “Advance+”
+9d9729df|As a stock trait,^n;get “Instinct+”
+9d9729e0|As a stock trait,^n;get “Nimble+”
+9d9729e1|As a stock trait,^n;get “Sprint+”
+9d9729e2|As a stock trait,^n;get “Sonic+”
+9d9729e3|As a stock trait,^n;get “Soul”
+9d9729e4|As a stock trait,^n;get “Spirit”
+9d9729e5|As a stock trait,^n;get “Fervor”
+9d9729e6|As a stock trait,^n;get “Focus”
+9d9729e7|As a stock trait,^n;get “Drive”
+9d976e5e|As a stock trait,^n;get “Courage”
+9d976e5f|As a stock trait,^n;get “Spirit+”
+9d976e60|As a stock trait,^n;get “Fervor+”
+9d976e61|As a stock trait,^n;get “Focus+”
+9d976e62|As a stock trait,^n;get “Drive+”
+9d976e63|As a stock trait,^n;get “Courage+”
+9d976e64|As a stock trait,^n;get “Intent I”
+9d976e65|As a stock trait,^n;get “Spark I”
+9d976e66|As a stock trait,^n;get “Belief I”
+9d976e67|As a stock trait,^n;get “Intent II”
+9d976ee7|As a stock trait,^n;get “Spark II”
+9d976ee8|As a stock trait,^n;get “Belief II”
+9d976ee9|As a stock trait,^n;get “Intent III”
+9d976eea|As a stock trait,^n;get “Spark III”
+9d976eeb|As a stock trait,^n;get “Belief III”
+9d976eec|As a stock trait,^n;get “Luck I”
+9d976eed|As a stock trait,^n;get “Ward I”
+9d976eee|As a stock trait,^n;get “Might I”
+9d976eef|As a stock trait,^n;get “Luck II”
+9d976ef0|As a stock trait,^n;get “Ward II”
+9d976f70|As a stock trait,^n;get “Might II”
+9d976f71|As a stock trait,^n;get “Luck III”
+9d976f72|As a stock trait,^n;get “Ward III”
+9d976f73|As a stock trait,^n;get “Might III”
+9d976f74|As a stock trait,^n;get “Well-Rounded”
+9d976f75|As a stock trait,^n;get “Talentless”
+9d976f76|As a stock trait,^n;get “Deaf Ears”
+9d976f77|As a stock trait,^n;get “Synergy”
+9d976f78|As a stock trait,^n;get “Human Wave”
+9d976f79|As a stock trait,^n;get “Dependence”
+9d976ff9|As a stock trait,^n;get “Rivalry”
+9d976ffa|As a stock trait,^n;get “Like Minds”
+9d976ffb|As a stock trait,^n;get “Discord”
+9d976ffc|As a stock trait,^n;get “Indomitable”
+9d976ffd|As a stock trait,^n;get “Dire Straits”
+9d976ffe|As a stock trait,^n;get “Headlong”
+9d976fff|As a stock trait,^n;get “Fearless”
+9d977000|As a stock trait,^n;get “Own Castle”
+9d977001|As a stock trait,^n;get “Unrivaled”
+9d977002|As a stock trait,^n;get “Stand Tall”
+9d977082|As a stock trait,^n;get “Going Solo”
+9d977083|As a stock trait,^n;get “Self-Reliant”
+9d977084|As a stock trait,^n;get “Out of Blue”
+9d977085|As a stock trait,^n;get “Foresight”
+9d977086|As a stock trait,^n;get “Close Call”
+9d977087|As a stock trait,^n;get “Last Stand”
+9d977088|As a stock trait,^n;get “Wholehearted”
+9d977089|As a stock trait,^n;get “Zen Mind”
+9d97708a|As a stock trait,^n;get “Pirate Hunt”
+9d97708b|As a stock trait,^n;get “Perseverance”
+9d97710b|As a stock trait,^n;get “Loyal Friend”
+9d97710c|As a stock trait,^n;get “Fair & Frail”
+9d97710d|As a stock trait,^n;get “Love Trial”
+9d97710e|As a stock trait,^n;get “United”
+9d97710f|As a stock trait,^n;get “Three Visits”
+9d977110|As a stock trait,^n;get “Double Bill”
+9d977111|As a stock trait,^n;get “Trinity”
+9d977112|As a stock trait,^n;get “Rare Meeting”
+9d977113|As a stock trait,^n;get “Mutual Love”
+9d977114|In scenario “Whose Beauty Gem?”, at the start^n;Monkey D. Luffy joins your crew.
+9d977194|In scenario “Whose Beauty Gem?”, at the start^n;Roronoa Zoro joins your crew.
+9d977195|In scenario “Whose Beauty Gem?”, at the start^n;Nami joins your crew.
+9d977196|In scenario “Whose Beauty Gem?”, at the start^n;Usopp joins your crew.
+9d977197|In scenario “Whose Beauty Gem?”, at the start^n;Sanji joins your crew.
+9d977198|In scenario “Whose Beauty Gem?”, at the start^n;Tony Tony Chopper joins your crew.
+9d977199|In scenario “Whose Beauty Gem?”, at the start^n;Nico Robin joins your crew.
+9d97719a|In scenario “Whose Beauty Gem?”, at the start^n;Franky joins^n;your crew.
+9d97719b|In scenario “Whose Beauty Gem?”, at the start^n;Brook joins your crew.
+9d97719c|In scenario “Whose Beauty Gem?”, at the start^n;Sakazuki joins your crew.
+9d97719d|In scenario “Whose Beauty Gem?”, at the start^n;Issho (Fujitora) joins your crew.
+9d97721d|In scenario “Whose Beauty Gem?”, at the start^n;Donquixote Doflamingo joins your crew.
+9d97721e|In scenario “Whose Beauty Gem?”, at the start^n;Marshall D. Teach joins your crew.
+9d97721f|In scenario “Whose Beauty Gem?”, at the start^n;Rob Lucci joins your crew.
+9d977220|In scenario “Whose Beauty Gem?”, at the start^n;Eustass Kid joins your crew.
+9d977221|In scenario “Whose Beauty Gem?”, at the start^n;Trafalgar Law joins your crew.
+9d977222|In scenario “Whose Beauty Gem?”, at the start^n;Sabo joins your crew.
+9d977223|In scenario “Whose Beauty Gem?”, at the start^n;Bartolomeo joins your crew.
+9d977224|In scenario “Whose Beauty Gem?”, at the start^n;Jinbe joins your crew.
+9d977225|In scenario “Whose Beauty Gem?”, at the start^n;Boa Hancock joins your crew.
+9d977226|In scenario “Whose Beauty Gem?”, at the start^n;Cavendish joins your crew.
+9d9772a6|In scenario “Whose Beauty Gem?”, at the start^n;Gild Tesoro joins your crew.
+9d9772a7|In scenario “Whose Beauty Gem?”, at the start^n;Portgas D. Ace joins your crew.
+9d9772a8|In scenario “Whose Beauty Gem?”, at the start^n;Nefertari Vivi joins your crew.
+9d9772a9|In scenario “Whose Beauty Gem?”, at the start^n;Karoo joins your crew.
+9d9772aa|In scenario “Whose Beauty Gem?”, at the start^n;Crocodile joins your crew.
+9d9772ab|In scenario “Whose Beauty Gem?”, at the start^n;Mr. 1 (Daz Bonez) joins your crew.
+9d9772ac|In scenario “Whose Beauty Gem?”, at the start^n;Enel joins your crew.
+9d9772ad|In scenario “Whose Beauty Gem?”, at the start^n;Satori joins your crew.
+9d9772ae|In scenario “Whose Beauty Gem?”, at the start^n;Shura joins your crew.
+9d9772af|In scenario “Whose Beauty Gem?”, at the start^n;Gedatsu joins your crew.
+9d97732f|In scenario “Whose Beauty Gem?”, at the start^n;Ohm joins your crew.
+9d977330|In scenario “Whose Beauty Gem?”, at the start^n;Gecko Moria joins your crew.
+9d977331|In scenario “Whose Beauty Gem?”, at the start^n;Duval joins your crew.
+9d977332|In scenario “Whose Beauty Gem?”, at the start^n;Silvers Rayleigh joins your crew.
+9d977333|In scenario “Whose Beauty Gem?”, at the start^n;Bepo joins your crew.
+9d977334|In scenario “Whose Beauty Gem?”, at the start^n;Bartholomew Kuma joins your crew.
+9d977335|In scenario “Whose Beauty Gem?”, at the start^n;Jewelry Bonney joins your crew.
+9d977336|In scenario “Whose Beauty Gem?”, at the start^n;Killer joins your crew.
+9d977337|In scenario “Whose Beauty Gem?”, at the start^n;Basil Hawkins joins your crew.
+9d977338|In scenario “Whose Beauty Gem?”, at the start^n;X Drake joins your crew.
+a3416b72|Bad trait on escape:\n“Bad Stomach”
+a7c2770f|Bad trait on escape:\n“Whose Ship?”
+ad0095d9|Levels up
+ad0095da|“HP” +1.
+ad0095db|“HP” +2.^n“Attack” -1.
+ad0095dc|“HP” +2.^n“Defense” -1.
+ad0095dd|“HP” +2.^n“Dash SP” -1.^n“Jump SP” -1.
+ad0095de|“HP” +2.^n“Special” -1.
+ad0095df|“HP” +2.
+ad0095e0|“HP” +3.^n“Attack” -1.^nSpecial gauge cost^nhalved.
+ad0095e1|“HP” +3.^n“Defense” -1.^nShorter assist^ncharacter cooldown.
+ad0095e2|“HP” +3.^n“Dash SP” -1.^n“Jump SP” -1.
+ad009662|“HP” +3.^n“Special” -1.^nSlowly recover HP^nover time.
+ad009663|“HP” +3.
+ad009664|“Attack” +1.
+ad009665|“Attack” +2.^n“HP” -1.^nShorter assist^ncharacter cooldown.
+ad009666|“Attack” +2.^n“Defense” -1.
+ad009667|“Attack” +2.^n“Dash SP” -1.^n“Jump SP” -1.
+ad009668|“Attack” +2.^n“Special” -1.^nProjectile “Attack”^n+1.
+ad009669|“Attack” +2.^nEnemy “Defense” -2.
+ad00966a|“Attack” +3.^n“HP” -1.^nBoth sides lose HP^nover time.
+ad00966b|“Attack” +3.^n“Defense” -1.
+ad0096eb|“Attack” +3.^n“Dash SP” -1.^n“Jump SP” -1.^nCannot guard.
+ad0096ec|“Attack” +3.^n“Special” -1.^nProjectile “Attack”^n+1.
+ad0096ed|“Attack” +3.
+ad0096ee|“Defense” +1.
+ad0096ef|“Defense” +2.^n“HP” -1.
+ad0096f0|“Defense” +2.^n“Attack” -1.
+ad0096f1|“Defense” +2.^n“Dash SP” -1.^n“Jump SP” -1.
+ad0096f2|“Defense” +2.^n“Special” -1.
+ad0096f3|“Defense” +2.
+ad0096f4|“Defense” +3.^n“HP” -1.
+ad009774|“Defense” +3.^n“Attack” -1.^nFixes “Dash SP” and^n“Jump SP” at 3^nin battle.
+ad009775|“Defense” +3.^n“Dash SP” -1.^n“Jump SP” -1.^n“Jump Uses”^ndown.
+ad009776|“Defense” +3.^n“Special” -1.
+ad009777|“Defense” +3.
+ad009778|“Dash SP” +1.^n“Jump SP” +1.
+ad009779|“Dash SP” +2.^n“Jump SP” +2.^n“HP” -1.
+ad00977a|“Dash SP” +2.^n“Jump SP” +2.^n“Attack” -1.^nSpecial gauge cost^nis halved.
+ad00977b|“Dash SP” +2.^n“Jump SP” +2.^n“Defense” -1.^n“Jump Uses”^nup.
+ad00977c|“Dash SP” +2.^n“Jump SP” +2.^n“Special” -1.
+ad00977d|“Dash SP” +2.^n“Jump SP” +2.
+ad0097fd|“Dash SP” +3.^n“Jump SP” +3.^n“HP” -1.
+ad0097fe|“Dash SP” +3.^n“Jump SP” +3.^n“Attack” -1.
+ad0097ff|“Dash SP” +3.^n“Jump SP” +3.^n“Defense” -1.^n“Jump Uses”^nup.
+ad009800|“Dash SP” +3.^n“Jump SP” +3.^n“Special” -1.
+ad009801|“Dash SP” +3.^n“Jump SP” +3.^n“Charm” up.
+ad009802|“Special” +1.
+ad009803|“Special” +2.^n“HP” -1.^nEnemy “Attack” -2.
+ad009804|“Special” +2.^n“Attack” -1.^nCannot switch battle^nchars.
+ad009805|“Special” +2.^n“Defense” -1.
+ad009806|“Special” +2.^n“Dash SP” -1.^n“Jump SP” -1.
+ad009886|“Special” +2.
+ad009887|“Special” +3.^n“HP” -1.^nEnemy “Attack” -2.
+ad009888|“Special” +3.^n“Attack” -1.^nBattle chars are more affected by assist char parameters.
+ad009889|“Special” +3.^n“Defense” -1.
+ad00988a|“Special” +3.^n“Dash SP” -1.^n“Jump SP” -1.
+ad00988b|“Special” +3.^n“Charm” up.
+ad00988c|“Start Special Gauge” 25%.^nOn a battle char, in^nbattle enemy “Dash SP”^n-3 and enemy^n“Jump Uses” go down.
+ad00988d|“Start Special Gauge” 25%.
+ad00988e|“Start Special Gauge” 25%.^n“Dash SP” +1.^n“Jump SP” +1.
+ad00988f|“Start Special Gauge” 50%.^nEnemy “Dash SP”^n-3.
+ad00990f|“Start Special Gauge” 50%.
+ad009910|“Start Special Gauge” 50%.^n“Dash SP” +1.^n“Jump SP” +1.
+ad009911|“Start Special Gauge” 100%.^nEnemy “Dash SP”^n-3.
+ad009912|“Start Special Gauge” 100%.
+ad009913|“Start Special Gauge” 100%.^n“Dash SP” +1.^n“Jump SP” +1.
+ad009914|“Start Guard Gauge”^n+10%. Slowly recover^nHP over time.
+ad009915|“Start Guard Gauge”^n+10%.
+ad009916|“Start Guard Gauge”^n+10%.
+ad009917|“Start Guard Gauge”^n+20%.
+ad009918|“Start Guard Gauge”^n+20%.
+ad009998|“Start Guard Gauge”^n+20%.
+ad009999|“Start Guard Gauge”^n+30%.
+ad00999a|“Start Guard Gauge”^n+30%. Each hit on^nthe enemy restores^nyour HP.
+ad00999b|“Start Guard Gauge”^n+30%.^n“Charm” up.
+ad00999c|Max all character^nparameters for both.
+ad00999d|Negates all traits^nof both.
+ad00999e|Negates “Talentless”^nfor both.
+ad00999f|Many allies: “HP”^nup.
+ad0099a0|Many allies: “Attack”^nup.
+ad0099a1|Many allies:^n“Defense” up.^nShorter assist^ncharacter cooldown.
+ad009a21|Many allies:^n“Dash SP” and^n“Jump SP” up.
+ad009a22|Many allies: “Special” up.^nBattle chars are more affected by assist char parameters.
+ad009a23|Many foe allies:^n“HP” up.^nEnemy “HP” -1.
+ad009a24|Many foe allies:^n“Attack” up.^nEnemy “Attack” -1.
+ad009a25|Many foe allies:^n“Defense” up.^nEnemy “Defense” -1.
+ad009a26|Many foe allies:^n“Dash SP” and^n“Jump SP” up.^nEnemy “Dash SP” and^n“Jump SP” -1.
+ad009a27|Many foe allies:^n“Special” up.^nEnemy “Special” -1.
+ad009a28|With 1 battle char,^n“HP” up.
+ad009a29|With 1 battle char,^n“Attack” up.
+ad009a2a|With 1 battle char,^n“Defense” up.
+ad009aaa|With 1 battle char,^n“Dash SP” and^n“Jump SP” up.
+ad009aab|With 1 battle char,^n“Special” up.
+ad009aac|With no allies,^nenemy loses some moves.
+ad009aad|When the last battle^nchar left, auto-guard^nwhile neutral.
+ad009aae|Below 10% health,^n“Special Gauge” full.
+ad009aaf|Below 10% health,^n“Attack” +7.
+ad009ab0|Below 50% health,^n“Attack”,^n“Dash SP” and^n“Jump SP” +2.^n“Defense” -2.
+ad009ab1|Below 50% health,^n“Defense”, “Special”^n+2. “HP” -2.
+ad009ab2|Vs. pirates, “Attack”^n+2.
+ad009ab3|On a KO,^n“Recover 50% HP”.^n“Defense” -1.
+ad00df2a|On ally KO,^n“Attack”,^n“Dash SP” +2.
+ad00df2b|Mixed-gender battle^nchars: male “HP” and^n“Defense” +2.^nFemale “HP” and^n“Defense” -2.
+ad00df2c|Mixed-gender battle^nchars: female “Attack”^nand “Special” +2.^nMale “Attack” and^n“Special” -2.
+ad00df2d|When battle + assist^nchars total 5,^n“Attack”, “Defense”^n+3.
+ad00df2e|With 1 battle char^nand 3 assist chars,^nall stats +1^nand all gauges^nset to 100%.
+ad00df2f|When 2 allies have the^n“Double Bill” trait,^n“Dash SP” and^n“Jump SP” +1. Enemy^n“Jump Uses” go down.
+ad00df30|When 3 allies have the^n“Trinity” trait,^n“Attack” rises over^ntime.
+ad00df31|When all allies have the^n“Rare Meeting” trait^n“HP”, “Special” +3.^n“Start Special Gauge”^n100%.
+ad00df32|If both teams have a^n“Mutual Love” char,^nboth lose HP with time.
+ad00df33|“Attack” -6.
+ad00dfb3|“Dash SP” -6.^n“Jump SP” -6.
+ad00dfb4|If a Devil Fruit user,^nall parameters^n-3.
+ad00dfb5|“Defense” -6.
+ad00dfb6|“HP” -6.
+ad00dfb7|All parameters^n-1.
+ad00dfb8|Charm drops greatly.
+ad00dfb9|Battle chars^nare far more^naffected by assist^nchar parameters.
+ad00dfba|“HP” +7.
+ad00dfbb|“Attack” +7.
+ad00dfbc|“Defense” +7.
+ad00e03c|“Dash SP” +7.^n“Jump SP” +7.
+ad00e03d|Foe battle chars^nare far less^naffected by assist^nchar parameters.
+ad00e03e|“Special” +7.
+ad00e03f|“HP” -7.
+ad00e040|“Attack” -7.
+ad00e041|“Defense” -7.
+ad00e042|“Dash SP” -7.
+ad00e043|“Jump SP” -7.
+ad00e044|“Special” -7.
+ad00e045|All parameters^n-7.
+b96c01bf|Bad trait on escape:\n“Weak Knees”
+dccc3cb4|Bad trait on escape:\n“Cat Punch”
+
+# --- items
+9d97b838|Use in scenario “Whose Beauty Gem?” to have^n;Kinemon join the crew at the start
+9d97b839|Use in scenario “Whose Beauty Gem?” to have^n;Momonosuke join the crew at the start
+9d97b83a|Use in scenario “Whose Beauty Gem?” to have^n;Caesar Clown join the crew at the start
+9d97b83b|Use in scenario “Whose Beauty Gem?” to have^n;Vergo join the crew at the start
+9d97b83c|Use in scenario “Whose Beauty Gem?” to have^n;Koala join the crew at the start
+9d97b83d|Use in scenario “Whose Beauty Gem?” to have^n;Kanjuro join the crew at the start
+9d97b83e|Use in scenario “Whose Beauty Gem?” to have^n;Rebecca join the crew at the start
+9d97b83f|Use in scenario “Whose Beauty Gem?” to have^n;The Toy Soldier join the crew at the start
+9d97b840|Use in scenario “Whose Beauty Gem?” to have^n;Mansherry join the crew at the start
+9d97b841|Use in scenario “Whose Beauty Gem?” to have^n;Sai join the crew at the start
+9d97b8c1|Use in scenario “Whose Beauty Gem?” to have^n;Hajrudin join the crew at the start
+9d97b8c2|Use in scenario “Whose Beauty Gem?” to have^n;Orlumbus join the crew at the start
+9d97b8c3|Use in scenario “Whose Beauty Gem?” to have^n;Ideo join the crew at the start
+9d97b8c4|Use in scenario “Whose Beauty Gem?” to have^n;Leo join the crew at the start
+9d97b8c5|Use in scenario “Whose Beauty Gem?” to have^n;Blue Gilly join the crew at the start
+9d97b8c6|Use in scenario “Whose Beauty Gem?” to have^n;Diamante join the crew at the start
+9d97b8c7|Use in scenario “Whose Beauty Gem?” to have^n;Trebol join^n;the crew at the start
+9d97b8c8|Use in scenario “Whose Beauty Gem?” to have^n;Pica join the crew at the start
+9d97b8c9|Use in scenario “Whose Beauty Gem?” to have^n;Bellamy join the crew at the start
+9d97b8ca|Use in scenario “Whose Beauty Gem?” to have^n;Senor Pink join the crew at the start
+9d97b94a|Use in scenario “Whose Beauty Gem?” to have^n;Sugar join the crew at the start
+9d97b94b|Use in scenario “Whose Beauty Gem?” to have^n;Baby 5 join the crew at the start
+9d97b94c|Use in scenario “Whose Beauty Gem?” to have^n;Wanda join the crew at the start
+9d97b94d|Use in scenario “Whose Beauty Gem?” to have^n;Inuarashi join^n;the crew at the start
+9d97b94e|Use in scenario “Whose Beauty Gem?” to have^n;Nekomamushi join^n;the crew at the start
+9d97b94f|Use in scenario “Whose Beauty Gem?” to have^n;Carina join the crew at the start
+9d97b950|Use in scenario “Whose Beauty Gem?” to have^n;Raise Max join the crew at the start
+9d97b951|Use in scenario “Whose Beauty Gem?” to have^n;Dice join the crew at the start
+9d97b952|Use in scenario “Whose Beauty Gem?” to have^n;Tanaka-san join^n;the crew at the start
+9d97b953|Use in scenario “Whose Beauty Gem?” to have^n;Miss Baccarat join the crew at the start
+9d97b9d3|Use in scenario “Whose Beauty Gem?” to have^n;Alvida join the crew at the start
+9d97b9d4|Use in scenario “Whose Beauty Gem?” to have^n;Boa Sandersonia join the crew at the start
+9d97b9d5|Use in scenario “Whose Beauty Gem?” to have^n;Boa Marigold join the crew at the start
+9d97b9d6|Use in scenario “Whose Beauty Gem?” to have^n;Gloriosa join the crew at the start
+9d97b9d7|Use in scenario “Whose Beauty Gem?” to have^n;Marguerite join the crew at the start
+9d97b9d8|Use in scenario “Whose Beauty Gem?” to have^n;Shamba join the crew at the start
+9d97b9d9|Use in scenario “Whose Beauty Gem?” to have^n;Heracles join^n;the crew at the start
+9d97b9da|Use in scenario “Whose Beauty Gem?” to have^n;Elizabeth join^n;the crew at the start
+9d97b9db|Use in scenario “Whose Beauty Gem?” to have^n;Haredas join the crew at the start
+9d97b9dc|Use in scenario “Whose Beauty Gem?” to have^n;Kuzan join the crew at the start
+9d97ba5c|Use in scenario “Whose Beauty Gem?” to have^n;Koby join the crew at the start
+9d97ba5d|Use in scenario “Whose Beauty Gem?” to have^n;Smoker join^n;the crew at the start
+9d97ba5e|Use in scenario “Whose Beauty Gem?” to have^n;Tashigi join the crew at the start
+9d97ba5f|Use in scenario “Whose Beauty Gem?” to have^n;Monkey D. Garp join the crew at the start
+9d97ba60|Use in scenario “Whose Beauty Gem?” to have^n;Sengoku join the crew at the start
+9d97ba61|Use in scenario “Whose Beauty Gem?” to have^n;Borsalino (Kizaru) join the crew at the start
+9d97ba62|Use in scenario “Whose Beauty Gem?” to have^n;Van Augur join the crew at the start
+9d97ba63|Use in scenario “Whose Beauty Gem?” to have^n;Jesus Burgess join the crew at the start
+9d97ba64|Use in scenario “Whose Beauty Gem?” to have^n;Doc Q join the crew at the start
+9d97ba65|Use in scenario “Whose Beauty Gem?” to have^n;Laffitte join^n;the crew at the start
+9d97bae5|Use in scenario “Whose Beauty Gem?” to have^n;Shiryu join the crew at the start
+9d97bae6|Use in scenario “Whose Beauty Gem?” to have^n;Spandam join^n;the crew at the start
+a9bd021b|None
+a9bd021c|Mini HP Hormone
+a9bd021d|HP Hormone
+a9bd021e|Super HP Hormone
+a9bd021f|Afro
+a9bd0220|Silver Afro
+a9bd0221|Golden Afro
+a9bd0222|Wapometal Shield
+a9bd0223|Wapometal Armor
+a9bd0224|Wapometal Plate
+a9bd02a4|Mini Breath Dial
+a9bd02a5|Breath Dial
+a9bd02a6|Jet Dial
+a9bd02a7|Meat on the Bone
+a9bd02a8|Fight Fish Meat
+a9bd02a9|Sea King Ham
+a9bd02aa|Attack Meal I
+a9bd02ab|Attack Meal II
+a9bd02ac|Attack Meal III
+a9bd02ad|Mini Pep Shroom
+a9bd032d|Pep Shroom
+a9bd032e|Aged Pep Shroom
+a9bd032f|Mini Impact Dial
+a9bd0330|Impact Dial
+a9bd0331|Reject Dial
+a9bd0332|Straw Decoy Doll
+a9bd0333|Chiyupopo
+a9bd0334|Power Water
+a9bd0335|Drain Water
+a9bd0336|Heal Water
+a9bd03b6|Hasshoken Manual
+a9bd03b7|Escape Potion
+a9bd03b8|E.S
+a9bd03b9|Special Primer
+a9bd03ba|Special Mastery
+a9bd03bb|Slip-Slip Potion
+a9bd03bc|Battle Den Den
+a9bd03bd|Assist Den Den
+a9bd03be|Btl+Asst Den Den
+a9bd03bf|Tatababasco
+a9bd043f|Shyarly Crystal
+a9bd0440|Seastone Spear
+a9bd0441|Weakening Gas
+a9bd0442|Super Weak Gas
+a9bd0443|Toxic Gas
+a9bd0444|Floppy Gas
+a9bd0445|Squishy Gas
+a9bd0446|Slow-Slow Gas
+a9bd0447|Sluggish Gas
+a9bd0448|Btl Jam Den Den
+a9bd04c8|Asst Jam Den Den
+c965d9bd|Launch Bonus
+c965d9be|Guidebook Bonus
+c965d9bf|V-Jump Bonus
+c965d9c0|Download 03
+c965d9c1|Download 04
+c965d9c2|Download 05
+c965d9c3|Download 06
+c965d9c4|Download 07
+c965d9c5|Download 08
+c965d9c6|Download 09
+f9d0c760|None
+f9d0c761|Mini Party Set
+f9d0c762|Party Set
+f9d0c763|Super Party Set
+f9d0c764|Wanted Poster
+f9d0c765|100M+ Poster
+f9d0c766|Supernova Poster
+f9d0c767|News Coo Extra
+f9d0c768|News Coo
+f9d0c769|News Coo: 1 Year
+f9d0c7e9|Follower Cup
+f9d0c7ea|Parent-Child Cup
+f9d0c7eb|Brotherhood Cup
+f9d0c7ec|Eternal Pose
+f9d0c7ed|Celeb Sunglasses
+f9d0c7ee|White Den Den
+f9d0c7ef|Black Den Den
+f9d0c7f0|Ukkari Spa Pass
+f9d0c7f1|Entry Permit
+f9d0c7f2|Kumacy Plushie
+f9d0c872|Brook Live Towel
+f9d0c873|Special Pass
+f9d0c874|Ryugu Invitation
+f9d0c875|Research Data
+f9d0c876|Fight Fish Fry
+f9d0c877|Baron Bones Bone
+f9d0c878|VIP Member Card
+f9d0c879|Nameless Map
+f9d0c87a|Pirate Loot Map
+f9d0c87b|Treasure Mark
+f9d0c8fb|Friendship Sign
+f9d0c8fc|Friendship Proof
+f9d0c8fd|Friendship Bond
+f9d0c8fe|Trial Hormone
+f9d0c8ff|Trait Hormone
+f9d0c900|Trait Hormone EX
+f9d0c901|Fishing Rod
+f9d0c902|Fine Fishing Rod
+f9d0c903|Fishing Net
+f9d0c904|Recipe
+f9d0c984|Cookbook
+f9d0c985|Pirate Recipe
+f9d0c986|New Shipwright
+f9d0c987|Able Shipwright
+f9d0c988|Top Shipwright
+f9d0c989|Tea Party Invite
+f9d0c98a|Noland Logbook
+f9d0c98b|Supply Voucher
+f9d0c98c|Rocketman Model
+f9d0c98d|Sea Train Model
+f9d0ca0d|Ark Maxim Model
+f9d0ca0e|Longevity Scroll
+f9d0ca0f|Vigor Scroll
+f9d0ca10|Vitality Scroll
+f9d0ca11|Reinforce Scroll
+f9d0ca12|Good Form Scroll
+f9d0ca13|Wellness Scroll
+f9d0ca14|Vigor+ Scroll
+f9d0ca15|Vitality+ Scroll
+f9d0ca16|Boost Scroll
+f9d0ca96|Peak Scroll
+f9d0ca97|Wellness+ Scroll
+f9d0ca98|Power Scroll
+f9d0ca99|All Out Scroll
+f9d0ca9a|Brawn Scroll
+f9d0ca9b|Ferocity Scroll
+f9d0ca9c|Accuracy Scroll
+f9d0ca9d|Guts Scroll
+f9d0ca9e|All Out+ Scroll
+f9d0ca9f|Gusto Scroll
+f9d0cb1f|Ferocity+ Scroll
+f9d0cb20|Accuracy+ Scroll
+f9d0cb21|Guts+ Scroll
+f9d0cb22|Armor Scroll
+f9d0cb23|Endurance Scroll
+f9d0cb24|Calm Scroll
+f9d0cb25|Barrier Scroll
+f9d0cb26|Sturdy Scroll
+f9d0cb27|Defense Scroll
+f9d0cb28|Patience Scroll
+f9d0cba8|Calm+ Scroll
+f9d0cba9|Barrier+ Scroll
+f9d0cbaa|Sturdy+ Scroll
+f9d0cbab|Defense+ Scroll
+f9d0cbac|Vanguard Scroll
+f9d0cbad|Advance Scroll
+f9d0cbae|Instinct Scroll
+f9d0cbaf|Nimble Scroll
+f9d0cbb0|Sprint Scroll
+f9d0cbb1|Sonic Scroll
+f9d0cc31|Advance+ Scroll
+f9d0cc32|Instinct+ Scroll
+f9d0cc33|Nimble+ Scroll
+f9d0cc34|Sprint+ Scroll
+f9d0cc35|Sonic+ Scroll
+f9d0cc36|Soul Scroll
+f9d0cc37|Spirit Scroll
+f9d0cc38|Fervor Scroll
+f9d0cc39|Focus Scroll
+f9d0cc3a|Drive Scroll
+f9d110b1|Courage Scroll
+f9d110b2|Spirit+ Scroll
+f9d110b3|Fervor+ Scroll
+f9d110b4|Focus+ Scroll
+f9d110b5|Drive+ Scroll
+f9d110b6|Courage+ Scroll
+f9d110b7|Intent I Scroll
+f9d110b8|Spark I Scroll
+f9d110b9|Belief I Scroll
+f9d110ba|Intent II Scroll
+f9d1113a|Spark II Scroll
+f9d1113b|Belief II Scroll
+f9d1113c|Sincerity Scroll
+f9d1113d|Spark III Scroll
+f9d1113e|Obsession Scroll
+f9d1113f|Luck I Scroll
+f9d11140|Ward I Scroll
+f9d11141|Might I Scroll
+f9d11142|Luck II Scroll
+f9d11143|Ward II Scroll
+f9d111c3|Might II Scroll
+f9d111c4|Luck III Scroll
+f9d111c5|Ward III Scroll
+f9d111c6|Might III Scroll
+f9d111c7|All-Round Scroll
+f9d111c8|Useless Scroll
+f9d111c9|Deaf Ears Scroll
+f9d111ca|Synergy Scroll
+f9d111cb|Swarm Scroll
+f9d111cc|Reliance Scroll
+f9d1124c|Rivalry Scroll
+f9d1124d|Rapport Scroll
+f9d1124e|Discord Scroll
+f9d1124f|Unbending Scroll
+f9d11250|Cornered Scroll
+f9d11251|Headlong Scroll
+f9d11252|Fearless Scroll
+f9d11253|Lordship Scroll
+f9d11254|Unrivaled Scroll
+f9d11255|Upright Scroll
+f9d112d5|Lone Wolf Scroll
+f9d112d6|Self-Made Scroll
+f9d112d7|Bombshell Scroll
+f9d112d8|Foresight Scroll
+f9d112d9|Survivor Scroll
+f9d112da|Desperate Scroll
+f9d112db|Devotion Scroll
+f9d112dc|Zen Mind Scroll
+f9d112dd|P. Hunter Scroll
+f9d112de|Vendetta Scroll
+f9d1135e|Comradery Scroll
+f9d1135f|Frailty Scroll
+f9d11360|Love Test Scroll
+f9d11361|United Scroll
+f9d11362|Courtesy Scroll
+f9d11363|Two Stars Scroll
+f9d11364|Trinity Scroll
+f9d11365|Encounter Scroll
+f9d11366|True Love Scroll
+f9d11367|Luffy Badge
+f9d113e7|Zoro Badge
+f9d113e8|Nami Badge
+f9d113e9|Usopp Badge
+f9d113ea|Sanji Badge
+f9d113eb|Chopper Badge
+f9d113ec|Robin Badge
+f9d113ed|Franky Badge
+f9d113ee|Brook Badge
+f9d113ef|Sakazuki Badge
+f9d113f0|Fujitora Badge
+f9d11470|Doflamingo Badge
+f9d11471|Blackbeard Badge
+f9d11472|Lucci Badge
+f9d11473|Kid Badge
+f9d11474|Law Badge
+f9d11475|Sabo Badge
+f9d11476|Bartolomeo Badge
+f9d11477|Jinbe Badge
+f9d11478|Hancock Badge
+f9d11479|Cavendish Badge
+f9d114f9|Tesoro Badge
+f9d114fa|Ace Badge
+f9d114fb|Vivi Badge
+f9d114fc|Karoo Badge
+f9d114fd|Crocodile Badge
+f9d114fe|Mr. 1 Badge
+f9d114ff|Enel Badge
+f9d11500|Satori Badge
+f9d11501|Shura Badge
+f9d11502|Gedatsu Badge
+f9d11582|Ohm Badge
+f9d11583|Moria Badge
+f9d11584|Duval Badge
+f9d11585|Rayleigh Badge
+f9d11586|Bepo Badge
+f9d11587|Kuma Badge
+f9d11588|Bonney Badge
+f9d11589|Killer Badge
+f9d1158a|Hawkins Badge
+f9d1158b|Drake Badge
+f9d15a02|Fake Nami Badge
+f9d15a03|Fake Robin Badge
+f9d15a04|Ivankov Badge
+f9d15a05|Magellan Badge
+f9d15a06|Camie Badge
+f9d15a07|Hatchan Badge
+f9d15a08|Shyarly Badge
+f9d15a09|Hody Badge
+f9d15a0a|Decken Badge
+f9d15a0b|Wadatsumi Badge
+f9d15a8b|Kinemon Badge
+f9d15a8c|Momonosuke Badge
+f9d15a8d|Caesar Badge
+f9d15a8e|Vergo Badge
+f9d15a8f|Koala Badge
+f9d15a90|Kanjuro Badge
+f9d15a91|Rebecca Badge
+f9d15a92|Toy Soldier Bdg
+f9d15a93|Mansherry Badge
+f9d15a94|Sai Badge
+f9d15b14|Hajrudin Badge
+f9d15b15|Orlumbus Badge
+f9d15b16|Ideo Badge
+f9d15b17|Leo Badge
+f9d15b18|Blue Gilly Badge
+f9d15b19|Diamante Badge
+f9d15b1a|Trebol Badge
+f9d15b1b|Pica Badge
+f9d15b1c|Bellamy Badge
+f9d15b1d|Senor Badge
+f9d15b9d|Sugar Badge
+f9d15b9e|Baby 5 Badge
+f9d15b9f|Wanda Badge
+f9d15ba0|Inuarashi Badge
+f9d15ba1|Nekomamushi Bdg
+f9d15ba2|Carina Badge
+f9d15ba3|Max Badge
+f9d15ba4|Dice Badge
+f9d15ba5|Tanaka-san Badge
+f9d15ba6|Baccarat Badge
+f9d15c26|Alvida Badge
+f9d15c27|Sandersonia Bdg
+f9d15c28|Marigold Badge
+f9d15c29|Gloriosa Badge
+f9d15c2a|Marguerite Badge
+f9d15c2b|Shamba Badge
+f9d15c2c|Heracles Badge
+f9d15c2d|Elizabeth Badge
+f9d15c2e|Haredas Badge
+f9d15c2f|Kuzan Badge
+f9d15caf|Koby Badge
+f9d15cb0|Smoker Badge
+f9d15cb1|Tashigi Badge
+f9d15cb2|Garp Badge
+f9d15cb3|Sengoku Badge
+f9d15cb4|Kizaru Badge
+f9d15cb5|Augur Badge
+f9d15cb6|Burgess Badge
+f9d15cb7|Doc Q Badge
+f9d15cb8|Laffitte Badge
+f9d15d38|Shiryu Badge
+f9d15d39|Spandam Badge
+
+# --- crew-title pieces
+86ed9c57|Gum-Gum 
+86ed9c58|Three-Sword 
+86ed9c59|Weather Lore 
+86ed9c5a|Sniper King 
+86ed9c5b|Black Leg 
+86ed9c5c|Reindeer 
+86ed9c5d|Devil Child 
+86ed9c5e|Cyborg 
+86ed9c5f|Skeleton 
+86ed9cdf|Mag-Mag 
+86ed9ce0|Honor 
+86ed9ce1|Joker 
+86ed9ce2|Dark-Dark 
+86ed9ce3|Cat-Cat 
+86ed9ce4|Magnetism 
+86ed9ce5|Op-Op 
+86ed9ce6|Ex-Noble 
+86ed9ce7|Barrier 
+86ed9ce8|Boss 
+86ed9d68|Love-Love 
+86ed9d69|White Horse 
+86ed9d6a|Gold-Gold 
+86ed9d6b|Flame-Flame 
+86ed9d6c|Princess 
+86ed9d6d|Super Duck 
+86ed9d6e|Clone-Clone 
+86ed9d6f|Wax-Wax 
+86ed9d70|Sand-Sand 
+86ed9d71|Dice-Dice 
+86ed9df1|Rumble 
+86ed9df2|Ball Ordeal 
+86ed9df3|Rope Ordeal 
+86ed9df4|Swamp Ordeal 
+86ed9df5|Iron Ordeal 
+86ed9df6|Hollow 
+86ed9df7|Shadow 
+86ed9df8|Iron Mask 
+86ed9df9|Right Hand 
+86ed9dfa|Bear 
+86ed9e7a|Paw Human 
+86ed9e7b|Powerful 
+86ed9e7c|Steel Mask 
+86ed9e7d|Straw Doll 
+86ed9e7e|Ex-Marine 
+86ed9e7f|Chocolat 
+86ed9e80|Cocoa 
+86ed9e81|Horm-Horm 
+86ed9e82|Venom 
+86ed9e83|Mermaid Princess 
+86ed9f03|Waitress 
+86ed9f04|Takoyaki 8 
+86ed9f05|Fortuneteller 
+86ed9f06|White Shark 
+86ed9f07|Mark-Mark 
+86ed9f08|Great Puffer 
+86ed9f09|Warrior 
+86ed9f0a|Samurai 
+86ed9f0b|Gas-Gas 
+86ed9f0c|Spy 
+86ed9f8c|Revolutionary 
+86ed9f8d|Sorcery 
+86ed9f8e|Gladiator 
+86ed9f8f|Soldier 
+86ed9f90|Heal-Heal 
+86ed9f91|Eight Impact 
+86ed9f92|Mercenary 
+86ed9f93|Adventurer 
+86ed9f94|Boxer 
+86ed9f95|Leo 
+86eda015|Leg Path 
+86eda016|Flag-Flag 
+86eda017|Stick-Stick 
+86eda018|Stone-Stone 
+86eda019|Spring-Spring 
+86eda01a|Swim-Swim 
+86eda01b|Hobby-Hobby 
+86eda01c|Arms-Arms 
+86eda01d|Mink Tribe 
+86eda01e|Duke 
+86eda09e|Mister 
+86eda09f|Phantom Thief 
+86eda0a0|Bye Push 
+86eda0a1|Dealer 
+86eda0a2|Through 
+86eda0a3|Lucky-Lucky 
+86eda0a4|Chop-Chop 
+86eda0a5|Smooth 
+86eda0a6|Snake-Snake 
+86eda0a7|Kuja 
+86eda127|Gloriosa 
+86eda128|Amazon Lily 
+86eda129|Medicine 
+86eda12a|Boin Islands 
+86eda12b|Sanji Love 
+86eda12c|Weather 
+86eda12d|Master Sword 
+86eda12e|Ice-Ice 
+86eda12f|Awakening 
+86eda130|Smoke-Smoke 
+86ede5a7|Justice 
+86ede5a8|Fist of Love 
+86ede5a9|Ex-Fleet Adm. 
+86ede5aa|Glint-Glint 
+86ede5ab|Fate 
+86ede5ac|Fruit Hunter 
+86ede5ad|Sickly 
+86ede5ae|Hypnosis 
+86ede5af|Ex-Chief Jailer 
+86ede5b0|Ex-Commander 
+86ede630|Straw Hats 
+86ede631|Pirate Hunter 
+86ede632|Cat Burglar 
+86ede633|God 
+86ede634|All Blue 
+86ede635|Cotton Candy 
+86ede636|True History 
+86ede637|Iron Man 
+86ede638|Soul King 
+86ede639|Absolute Justice 
+86ede6b9|Gravity Blade 
+86ede6ba|Heavenly Demon 
+86ede6bb|Blackbeard 
+86ede6bc|Darkness 
+86ede6bd|Captain 
+86ede6be|Surgeon of Death 
+86ede6bf|Dragon Claw 
+86ede6c0|Man-Eater 
+86ede6c1|Knight of Sea 
+86ede6c2|Pirate Empress 
+86ede742|Noble 
+86ede743|Gold Emperor 
+86ede744|Fire Fist 
+86ede745|Mark of Friends 
+86ede746|Duck Captain 
+86ede747|Newkama 
+86ede748|Candle Human 
+86ede749|Shadow Plots 
+86ede74a|Assassin 
+86ede74b|Only God 
+86ede7cb|Mantra 
+86ede7cc|Sky Rider 
+86ede7cd|Sky Boss 
+86ede7ce|Sky Rancher 
+86ede7cf|Ghost Human 
+86ede7d0|Reliance 
+86ede7d1|Rosy Life 
+86ede7d2|Dark King 
+86ede7d3|Heart 
+86ede7d4|Tyrant 
+86ede854|Glutton 
+86ede855|Killer Warrior 
+86ede856|Death Mask 
+86ede857|Red Flag 
+86ede858|Fake 
+86ede859|Cucumber 
+86ede85a|Miracle 
+86ede85b|Poison Human 
+86ede85c|No More Coward 
+86ede85d|Mermaid 
+86ede8dd|Six-Sword 
+86ede8de|Madam 
+86ede8df|New Fish-Man 
+86ede8e0|Flying 
+86ede8e1|Giant Monk 
+86ede8e2|Foxfire 
+86ede8e3|Eel 
+86ede8e4|Master 
+86ede8e5|Demon Bamboo 
+86ede8e6|Instructor 
+86ede966|Rain Shower 
+86ede967|Undefeated 
+86ede968|Thunder Soldier 
+86ede969|Kind Princess 
+86ede96a|Happo Leader 
+86ede96b|Hero Spear 
+86ede96c|Slaughter Lord 
+86ede96d|Destroyer 
+86ede96e|Nui-Nui Magic 
+86ede96f|Iron Whip 
+86ede9ef|Top Executive 
+86ede9f0|Clingy 
+86ede9f1|Soprano Boy 
+86ede9f2|Hyena 
+86ede9f3|Man of Honor 
+86ede9f4|Special Exec 
+86ede9f5|Weapon Human 
+86ede9f6|Mark of Bonds 
+86ede9f7|King of Day 
+86ede9f8|King of Night 
+86edea78|Vixen 
+86edea79|Gambler 
+86edea7a|Martial Artist 
+86edea7b|Head of Guard 
+86edea7c|Tactician 
+86edea7d|Clown 
+86edea7e|Iron Club 
+86edea7f|Anaconda 
+86edea80|King Cobra 
+86edea81|Former Empress 
+86ee2ef8|Archer 
+86ee2ef9|Torino Kingdom 
+86ee2efa|Great Teacher 
+86ee2efb|Kamabakka 
+86ee2efc|Meteorologist 
+86ee2efd|Hawk Eyes 
+86ee2efe|Ex-Admiral 
+86ee2eff|Marine Captain 
+86ee2f00|White Hunter 
+86ee2f01|Hard Worker 
+86ee2f81|Marine Hero 
+86ee2f82|Buddha 
+86ee2f83|Light Human 
+86ee2f84|Sonic Sniper 
+86ee2f85|Champion 
+86ee2f86|Grim Reaper 
+86ee2f87|Demon Sheriff 
+86ee2f88|Rain 
+86ee2f89|Intelligence 
+86ee2f8a|Comrades 
+86ee300a|Belief 
+86ee300b|Era 
+86ee300c|Ambition 
+86ee300d|Face 
+86ee300e|Atonement 
+86ee300f|Heart 
+86ee3010|Love 
+86ee3011|Captain 
+86ee3012|Swordsman 
+86ee3013|Navigator 
+86ee3093|Sniper 
+86ee3094|Cook 
+86ee3095|Doctor 
+86ee3096|Archaeologist 
+86ee3097|Shipwright 
+86ee3098|Musician 
+86ee3099|Fleet Admiral 
+86ee309a|Admiral 
+86ee309b|King 
+86ee309c|Commodore 
+86ee311c|New Era 
+86ee311d|Revenge 
+86ee311e|Chief of Staff 
+86ee311f|Brother-in-Arms 
+86ee3120|Chivalry 
+86ee3121|Snake Princess 
+86ee3122|Pirate Prince 
+86ee3123|Gold 
+86ee3124|Rookie 
+86ee3125|Wanted 
+86ee31a5|Justice Army 
+86ee31a6|Worst Gen. 
+86ee31a7|Rising Boss 
+86ee31a8|Warlord Cand. 
+86ee31a9|Future Emperor 
+86ee31aa|Sea King 
+86ee31ab|Sea Ruler 
+86ee31ac|Sworn Sons 
+86ee31ad|Friend 
+86ee31ae|Trust 
+86ee322e|God 
+86ee322f|Liberation 
+86ee3230|Departure 
+86ee3231|Blockade 
+86ee3232|Paradise 
+86ee3233|Rescue 
+86ee3234|Hero 
+86ee3235|Savior 
+86ee3236|Gold 
+86ee3237|Summit 
+86ee32b7|Righteous 
+86ee32b8|Heaven 
+86ee32b9|Hell 
+86ee32ba|The Weak 
+86ee32bb|Navigation 
+86ee32bc|Accident 
+86ee32bd|Execution 
+86ee32be|Founding 
+86ee32bf|Treasure 
+86ee32c0|Pirates 
+86ee3340|Pirate King 
+86ee3341|Rebellion 
+86ee3342|Breakup 
+86ee3343|to 
+86ee3344|of 
+86ee3345|the 
+86ee3346|and 
+86ee3347|Team 
+86ee3348|Crew 
+86ee3349|Ship 
+86ee33c9|Clan 
+86ee33ca|House 
+86ee33cb|Family 
+86ee33cc|Bandits 
+86ee33cd|Pirate 
+86ee33ce|Marines 
+86ee33cf|Marine HQ 
+86ee33d0|World Gov. 
+86ee33d1|World Noble 
+86ee33d2|Emperors 
+86ee7849|Warlords 
+86ee784a|Devil Fruit 
+86ee784b|Limited 
+86ee784c|Gear 
+86ee784d|Colosseum 
+86ee784e|Mystery 
+86ee784f|● 
+86ee7850|■ 
+86ee7851|▲ 
+86ee7852|★ 
+86ee78d2|! 
+86ee78d3|? 
+86ee78d4|!? 
+
+# --- tutorial
+8079b203|“Build a Pirate Crew” moves on as you pick commands like
+8079b204|“Adventure,” “Supply,” “Party” and “Sleep.”
+8079b205|The first character you pick becomes the
+8079b206|“Captain,” and the commands change with the captain.
+8079b207|Choosing commands triggers all sorts of events.
+8079b208|[Commands] With Luffy as captain
+8079b209|“Adventure”: Easier to get “Items” and “Traits.”
+8079b20a|“Supply”: “Crew members” may join.
+8079b20b|“Party”: Easier to raise “Bond” with crew.
+8079b28b|“Sleep”: Restores ship durability.
+8079b28c|When events occur,
+8079b28d|you may get “Crew members,” “Items” and “Traits.”
+8079b28e|“Crew members”: Can join battles.
+8079b28f|“Items”: Use them to make your voyage easier.
+8079b290|“Traits”: Can boost character abilities.
+8079b291|*Note: After choosing a scenario,
+8079b292|Items can be set only on the “Item Select” screen.
+8079b293|Items cannot be set during
+8079b294|events or on the command screen.
+8079b314|Some events can
+8079b315|raise “Fame,” “Charm” and “Bond.”
+8079b316|“Fame”: Affects join rates and reachable islands.
+8079b317|“Charm”: Affects character GP.
+8079b318|“Bond”: Affects friendship; members leave less.
+8079b319|“Special Events” may also occur.
+8079b31a|A Special Event adds a “Temp Ship Trait,”
+8079b31b|leaving only forced commands.
+8079b31c|“Temp Ship Trait”: On island exit, a matching trait
+8079b31d|goes to your “Crew members,” and it lowers their
+8079b39d|abilities.
+8079b39e|Commands trigger events, but
+8079b39f|use “Ship Durability.”
+8079b3a0|Choosing commands with low “Ship Durability”
+8079b3a1|may cause a “Terrible Incident.”
+8079b3a2|Use the “Sleep” command to recover often.
+8079b3a3|You got “Growth Points,”
+8079b3a4|so here is how they work.
+8079b3a5|“Growth Points” are used to grow characters.
+8079b3a6|“Growth Points” can be used on the
+8079b426|“Crew Screen” via the “Crew” icon.
+8079b427|[What Growth Points Can Do]
+8079b428|(1) Set “Traits” you got on each character.
+8079b429|(2) “Level up” characters.
+8079b42a|“Leveling up” raises the number of “Traits”
+8079b42b|a character can set.
+8079b42c|Whether to set “Traits” or aim to “Level up,”
+8079b42d|decide based on your Growth Points.
+8079b42e|Picking “Adventure” and such triggers choice events.
+8079b42f|Your choices bring all kinds of effects.
+8079b4af|(Getting allies or items, learning traits, etc.)
+8079b4b0|First, try out an event.
+8079b4b1|How did the 3-choice event go?
+8079b4b2|Results vary by character.
+8079b4b3|Hear about “Build a Pirate Crew”?
+8079b4b4|Hear about “Growth Points”?
+8079b4b5|Hear about 3-choice events?
+
+# --- scenarios
+14d828dc|Slot^n;A lavish^n;island evoking^n;the^n;famed entertainment city, Gran Tesoro.
+14d828dd|Wonder^n;Strange meetings await. Assist Characters are common.
+14d828de|Mystery^n;Encounters that^n;make you go “Huh?” Assist Characters are common.
+14d828df|Broken Ships description here
+14d828e0|Limited Island description here
+14d828e1|Limited Legacy description here
+65013f80|Luffy and Law^n;wander into^n;a mystery sea, the^n;“Limited^n;Area”! The hunt^n;for the old tome^n;“Paleocodex”^n;begins now!
+65013f81|Kid & Blackbeard^n;in a shock team-up?!^n;After treasure, the^n;duo starts a^n;rampage!
+65013f82|Fujitora & Sakazuki,^n;lost in the Limited^n;Area, must fight^n;pirates!^n;Their fight for^n;“Justice”...^n;how will it end??
+65013f83|Hancock, for Luffy,^n;and Sanji as her^n;escort. The hunt for^n;legendary^n;meat is on!?
+65013f84|Mihawk and Perona^n;set out to find^n;the crystal ball^n;“Crystal Mirage,”^n;making all who look^n;in shine^n;most beautifully!
+68d7bef6|Mystic Limited Area
+68d7bef7|Worst Team-Up!?
+68d7bef8|For the Marines!
+68d7bef9|Legendary Meat!
+68d7befa|Whose Beauty Gem?
+9d97b7af|Use in the “Whose Beauty Gem?” scenario to start with^n;Fake Nami in your crew.
+9d97b7b0|Use in the “Whose Beauty Gem?” scenario to start with^n;Fake Robin in your^n;crew.
+9d97b7b1|Use in the “Whose Beauty Gem?” scenario to start with^n;Emporio Ivankov in your crew.
+9d97b7b2|Use in the “Whose Beauty Gem?” scenario to start with^n;Magellan in your crew.
+9d97b7b3|Use in the “Whose Beauty Gem?” scenario to start with^n;Camie in your crew.
+9d97b7b4|Use in the “Whose Beauty Gem?” scenario to start with^n;Hatchan in your^n;crew.
+9d97b7b5|Use in the “Whose Beauty Gem?” scenario to start with^n;Madam Shyarly in your crew.
+9d97b7b6|Use in the “Whose Beauty Gem?” scenario to start with^n;Hody Jones in your crew.
+9d97b7b7|Use in the “Whose Beauty Gem?” scenario to start with^n;Vander Decken IX in your crew.
+9d97b7b8|Use in the “Whose Beauty Gem?” scenario to start with^n;Wadatsumi in your crew.
+b318776c|Desert
+b318776d|Sky
+b318776e|Horror
+b318776f|Bubble
+b3187770|Hell
+b3187771|Mermaid
+b3187772|Danger
+b3187773|Passion
+b3187774|Elephant
+c818004c|Desert^n;An island much like^n;Sandy Island, home^n;of Alabasta.^n;All desert, so water is precious. Odd water can be found.
+c818004d|Sky^n;Feels like Skypiea. Useful shells found only on sky islands^n;(Dials) are plentiful.
+c818004e|Horror^n;Much like^n;the giant pirate ship Thriller Bark. Damp and gloomy, with^n;odd mushrooms^n;unique to it.
+c818004f|Bubble^n;Made of Yarukiman Mangroves, like the Sabaody Archipelago. People gather from all over, so good food can be had.
+c8180050|Hell^n;An eerie island much like the great prison Impel Down.^n;A mystery floor^n;held lots of hormones.
+c8180051|Mermaid^n;An island like Fish-Man Island in the deep sea. Gear made of Wapometal is the new trend.
+c8180052|Danger^n;Like Punk Hazard, where scientist Dr. Vegapunk had a lab. Many Den Den Mushi live here.
+c8180053|Passion^n;Like Dressrosa, a^n;passionate island. After a recent incident, few Battle Characters are here.
+c8180054|Elephant^n;Shaped like Zunesha. Has odd gas; Battle Characters appear often.
+d817e8fc|Slot
+d817e8fd|Wonder
+d817e8fe|Mystery
+d817e8ff|Broken Ships
+e9f9d0fb|Go adventuring and find^n;wonders and loot!
+e9f9d0fc|Gather the crew you need!
+e9f9d0fd|Party with your crew to bond!
+e9f9d0fe|Barge in anywhere and beat up any^n;shady types!
+e9f9d0ff|Search the^n;island for shady spots!

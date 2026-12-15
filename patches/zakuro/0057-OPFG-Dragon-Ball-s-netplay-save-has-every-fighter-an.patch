@@ -1,0 +1,155 @@
+From f1f0e632d80c9926c16d76317348290da9c3200b Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 18:01:23 -0500
+Subject: [PATCH 57/81] OPFG: Dragon Ball's netplay save has every fighter and
+ assist
+
+The first boot's three profiles (SYSTEM0..2.DAT) get the unlock bits of the 25
+fighters and of the assists (docs\engine\SAVE.md in the OPFG repository) and a
+fixed random number, as One Piece's save does; the states of a build are made
+anew on it (their name takes the save's making in). The EX forms stay locked:
+a session's team carries no EX flag. The player's own save is another folder.
+---
+ crates/zakuro/src/link.rs | 77 ++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 68 insertions(+), 9 deletions(-)
+
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 953ef5e..b116486 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -91,7 +91,11 @@ pub struct Game {
+     first: &'static str,
+     first_frames: u64,
+     /// the save the first boot wrote is made the netplay save, everything unlocked. Dragon Ball's stays as it is
+-    unlocks: bool,
++    /// the save's files and what makes the netplay save of one of them; and a word that goes into the states' name,
++    /// changed when that save's making changes (states made on the older save are then made anew)
++    saves: &'static [&'static str],
++    unlocks: fn(&[u8]) -> Result<Vec<u8>, String>,
++    save_made: &'static str,
+     menus: &'static str,
+     hold_at: u64,
+     online_at: u64,
+@@ -124,7 +128,9 @@ pub struct Game {
+ static ONE_PIECE: Game = Game {
+     first: FIRST,
+     first_frames: FIRST_FRAMES,
+-    unlocks: true,
++    saves: &[SAVE],
++    unlocks: netplay_save,
++    save_made: "",
+     menus: MENUS,
+     hold_at: HOLD_AT,
+     online_at: ONLINE_AT,
+@@ -159,7 +165,9 @@ const DB_PRACTICE: &str = "4420:DOWN,4450:DOWN,4480:DOWN,4510:DOWN,4570:A,4800:D
+ static DRAGON_BALL: Game = Game {
+     first: DB_FIRST,
+     first_frames: 10_600,
+-    unlocks: false,
++    saves: &DB_SAVES,
++    unlocks: netplay_save_dragon_ball,
++    save_made: "every fighter and assist 1",
+     menus: DB_MENUS,
+     hold_at: 4300,
+     online_at: 4560,
+@@ -278,6 +286,32 @@ fn netplay_save(save: &[u8]) -> Result<Vec<u8>, String> {
+     Ok(block)
+ }
+ 
++/// Dragon Ball's save: three profiles, a file each (docs\engine\SAVE.md in the OPFG repository, its last section),
++/// each w/ One Piece's header and checksum. the unlock bits are at 0xE4, by id: the 25 fighters, then the assists
++/// from 0x19 on (eight ids of them are empty places of the game's table and stay as they are). the EX forms (ids
++/// 200 and up) are left as the first boot has them: a session's team carries no EX flag
++const DB_SAVES: [&str; 3] = ["SYSTEM0.DAT", "SYSTEM1.DAT", "SYSTEM2.DAT"];
++const DB_PROFILE: usize = 0x2B80;
++const DB_UNLOCKS: usize = 0xE4;
++const DB_LAST_ASSIST: usize = 0x9A;
++const DB_NO_ASSIST: [usize; 8] = [49, 50, 104, 110, 122, 123, 126, 134];
++
++/// Dragon Ball's netplay save out of a first boot's profile: every fighter and assist unlocked, the random number fixed
++fn netplay_save_dragon_ball(save: &[u8]) -> Result<Vec<u8>, String> {
++    let mut block = save.get(..DB_PROFILE).ok_or("the save is shorter than a profile")?.to_vec();
++    if &block[8..12] != b"Save" || checksum(&block) != 0xFFFF {
++        return Err("the first boot left no save of this game".into());
++    }
++    for id in (0..=DB_LAST_ASSIST).filter(|id| !DB_NO_ASSIST.contains(id)) {
++        block[DB_UNLOCKS + (id >> 3)] |= 1 << (id & 7);
++    }
++    block[4..8].copy_from_slice(&0x4F50_4647u32.to_le_bytes());
++    block[0..2].fill(0);
++    let sum = checksum(&block) ^ 0xFFFF;
++    block[0..2].copy_from_slice(&sum.to_le_bytes());
++    Ok(block)
++}
++
+ /// `%XX` in a value is that byte
+ fn decode(value: &str) -> String {
+     let bytes = value.as_bytes();
+@@ -659,11 +693,17 @@ impl GameLink {
+     fn unlock(&self, system: &System) -> Result<(), String> {
+         let mut files = Vec::new();
+         list(&system.services.fs.user_dir, &mut files);
+-        let file = files.into_iter().find(|file| file.file_name().is_some_and(|name| name == SAVE)).ok_or("the first boot wrote no save")?;
+-        let save = std::fs::read(&file).map_err(|error| error.to_string())?;
+-        let made = netplay_save(&save)?;
+-        log::info!(target: "opfg::link", "the netplay save, every fighter and assist unlocked: {}", file.display());
+-        std::fs::write(&file, made).map_err(|error| error.to_string())
++        files.retain(|file| file.file_name().and_then(|name| name.to_str()).is_some_and(|name| self.of.saves.contains(&name)));
++        if files.is_empty() {
++            return Err("the first boot wrote no save".into());
++        }
++        for file in files {
++            let save = std::fs::read(&file).map_err(|error| error.to_string())?;
++            let made = (self.of.unlocks)(&save)?;
++            log::info!(target: "opfg::link", "the netplay save, every fighter and assist unlocked: {}", file.display());
++            std::fs::write(&file, made).map_err(|error| error.to_string())?;
++        }
++        Ok(())
+     }
+ 
+     fn save(&self, system: &mut System, name: &str) {
+@@ -755,7 +795,7 @@ impl GameLink {
+         } else if done {
+             self.script = None;
+             match then {
+-                Then::Reboot => match if self.of.unlocks { self.unlock(system) } else { Ok(()) } {
++                Then::Reboot => match self.unlock(system) {
+                     Ok(()) => {
+                         self.second_boot = true;
+                         self.reboot = true;
+@@ -1774,6 +1814,7 @@ fn key(system: &System, data_dir: &Path, program: &Path, game: &Path, id: u64, o
+     };
+     add(b"opfg states 2");
+     add(of.first.as_bytes());
++    add(of.save_made.as_bytes());
+     add(of.menus.as_bytes());
+     if let Some(link) = system.game_link() {
+         add(&link.build);
+@@ -1883,6 +1924,24 @@ mod tests {
+         assert_eq!(decode("a%zzb"), "a%zzb");
+     }
+ 
++    #[test]
++    fn dragon_ball_s_netplay_save_unlocks_fighters_and_assists() {
++        let mut save = vec![0u8; DB_PROFILE];
++        save[8..12].copy_from_slice(b"Save");
++        save[0x200] = 7;
++        let sum = checksum(&save) ^ 0xFFFF;
++        save[0..2].copy_from_slice(&sum.to_le_bytes());
++        let made = netplay_save_dragon_ball(&save).unwrap();
++        assert_eq!((made.len(), checksum(&made), made[0x200]), (DB_PROFILE, 0xFFFF, 7));
++        let unlocked = |id: usize| made[DB_UNLOCKS + id / 8] >> (id % 8) & 1 == 1;
++        // the 25 fighters, the assists but the table's eight empty places, no EX form
++        assert!((0..25).all(unlocked) && unlocked(0x19) && unlocked(0x9A) && !unlocked(0x9B));
++        assert!(DB_NO_ASSIST.iter().all(|&id| !unlocked(id)) && (200..225).all(|id| !unlocked(id)));
++        assert_eq!((0..0x9B).filter(|&id| unlocked(id)).count(), 25 + 130 - 8);
++        assert!(netplay_save_dragon_ball(&save[..0x100]).is_err());
++        assert_eq!((DRAGON_BALL.unlocks)(&save).unwrap(), made);
++    }
++
+     #[test]
+     fn the_netplay_save_unlocks_all_and_sums_right() {
+         // a block the game would take: the magic, and a checksum that makes the sum 0xFFFF
+-- 
+2.55.0.windows.2
+

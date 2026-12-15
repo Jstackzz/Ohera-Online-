@@ -1,0 +1,126 @@
+From 7ade651e2f68df82908aee606cb78170d2404a06 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 15 Dec 2026 04:36:41 -0500
+Subject: [PATCH 74/81] OPFG: the greeting compares the app itself, and says
+ which version is wanted
+
+The build id is the library's alone. The app's own bytes are one more name of the session's
+greeting; two players with other apps are refused with a sentence that says what to do.
+---
+ crates/zakuro-core/src/rollback/net.rs | 50 ++++++++++++++++++++------
+ crates/zakuro/src/link.rs              |  9 +++++
+ 2 files changed, 48 insertions(+), 11 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index 08b7e5b..35f9798 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -525,7 +525,10 @@ fn names_of(system: &System) -> Vec<(String, u64)> {
+     let mut named = vec![("mods".to_owned(), mods), ("3d".to_owned(), system.config.slider_3d.to_bits() as u64)];
+     named.extend(system.named.iter().cloned());
+     if let Some(more) = var("OPFG_TEST_NAMES") {
+-        named.extend(more.split(',').filter_map(|pair| pair.split_once(':')).filter_map(|(name, hash)| Some((name.trim().to_owned(), number(hash)?))));
++        for (name, hash) in more.split(',').filter_map(|pair| pair.split_once(':')).filter_map(|(name, hash)| Some((name.trim(), number(hash)?))) {
++            named.retain(|(have, _)| have != name);
++            named.push((name.to_owned(), hash));
++        }
+     }
+     named
+ }
+@@ -559,10 +562,24 @@ pub fn mods_hash(dir: &std::path::Path) -> u64 {
+     })
+ }
+ 
+-/// both sides named their mods folder and the two differ (a side from before the names names none: not compared)
++/// both sides named that and the two differ (a side from before the names names none: not compared)
++fn other(name: &str, mine: &[(String, u64)], theirs: &[(String, u64)]) -> bool {
++    let hash = |named: &[(String, u64)]| named.iter().find(|(named, _)| named == name).map(|(_, hash)| *hash);
++    matches!((hash(mine), hash(theirs)), (Some(a), Some(b)) if a != b)
++}
++
++/// their mods folders differ
+ fn other_mods(mine: &[(String, u64)], theirs: &[(String, u64)]) -> bool {
+-    let mods = |named: &[(String, u64)]| named.iter().find(|(name, _)| name == "mods").map(|(_, hash)| *hash);
+-    matches!((mods(mine), mods(theirs)), (Some(a), Some(b)) if a != b)
++    other("mods", mine, theirs)
++}
++
++/// two sides that may not play each other though they start from the same memory: another app may run the same start
++/// state on differently, and a file of the mods folder is read later
++fn no_match(mine: &[(String, u64)], theirs: &[(String, u64)]) -> Option<&'static str> {
++    if other("app", mine, theirs) {
++        return Some("the other player has another version of OPFG Online: both need the same one");
++    }
++    other_mods(mine, theirs).then_some("the other side has other mods (the files in the mods folder)")
+ }
+ 
+ /// two start states differ: which of the things both sides named is it. None when the other side named nothing
+@@ -1500,12 +1517,15 @@ impl Net {
+         let gone = live.real_time && live.peer.silence(now).is_some_and(|silence| silence > GONE);
+         // equal start states and still other mods: a start state loaded from a file is the same memory with or w/o
+         // the folder, and a file the game reads later (a card) is there on one side only. Both sides see it
+-        let differ = playing
+-            && live.peer.their_about.as_deref().and_then(About::from_bytes).is_some_and(|theirs| {
+-                self.about.as_ref().is_some_and(|mine| other_mods(&mine.named, &theirs.named))
+-            });
+-        if differ {
+-            self.finish(system, link, End::Refused("the other side has other mods (the files in the mods folder)".to_owned()));
++        let differ = live
++            .peer
++            .their_about
++            .as_deref()
++            .filter(|_| playing)
++            .and_then(About::from_bytes)
++            .and_then(|theirs| self.about.as_ref().and_then(|mine| no_match(&mine.named, &theirs.named)));
++        if let Some(why) = differ {
++            self.finish(system, link, End::Refused(why.to_owned()));
+             return false;
+         }
+         if let Some(mut reason) = live.peer.refused.take() {
+@@ -1513,7 +1533,9 @@ impl Net {
+                 // both said what their start state is made of: which of it differs
+                 let theirs = live.peer.their_about.as_deref().and_then(About::from_bytes).map(|about| about.named).unwrap_or_default();
+                 let mine = self.about.as_ref().map(|about| about.named.clone()).unwrap_or_default();
+-                if let Some(what) = what_differs(&mine, &theirs) {
++                if other("app", &mine, &theirs) {
++                    reason = no_match(&mine, &theirs).unwrap_or_default().to_owned();
++                } else if let Some(what) = what_differs(&mine, &theirs) {
+                     reason = format!("the other side has {what}");
+                 }
+             }
+@@ -2351,6 +2373,12 @@ mod tests {
+         assert!(other_mods(&mine.named, &about(&[("mods", 6), ("3d", 0)]).named));
+         assert!(!other_mods(&mine.named, &about(&[("mods", 5), ("3d", 1)]).named));
+         assert!(!other_mods(&mine.named, &[]));
++        // the app too, also w/ equal start states, and it is said first
++        let app = |hash, mods| vec![("app".to_owned(), hash), ("mods".to_owned(), mods)];
++        assert_eq!(no_match(&app(1, 5), &app(1, 5)), None);
++        assert_eq!(no_match(&app(1, 5), &mine.named), None);
++        assert!(no_match(&app(1, 5), &app(2, 6)).unwrap().contains("another version of OPFG Online"));
++        assert!(no_match(&app(1, 5), &app(1, 6)).unwrap().contains("other mods"));
+         let other = |named: &[(&str, u64)]| what_differs(&mine.named, &about(named).named).unwrap();
+         assert_eq!(other(&[("mods", 6), ("3d", 0), ("save", 9)]), "other mods (the files in the mods folder)");
+         assert_eq!(other(&[("mods", 5), ("3d", 1), ("save", 8)]), "another 3D setting and another save");
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 02bfec4..8bf7c1d 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -658,6 +658,15 @@ impl GameLink {
+         self.of = Game::of(id);
+         self.key = key(system, data_dir, program, game, id, self.of);
+         self.mods = zakuro_core::rollback::mods_hash(&zakuro_core::mods::dir(data_dir, id));
++        // this program itself is compared b4 a match: the build id is the library's alone (docs\BUILD.md)
++        match std::fs::read(program) {
++            Ok(bytes) => {
++                let app = zakuro_core::rollback::hash64(&bytes);
++                log::info!(target: "opfg::link", "this app is {app:016x}");
++                system.session_name("app", app);
++            }
++            Err(error) => log::warn!(target: "opfg::link", "this app cannot be read ({error}): its version is not compared"),
++        }
+         let user = self.dir.join(if self.instance > 1 { format!("user-{}", self.instance) } else { "user".into() });
+         system.services.fs.user_dir = user.clone();
+         if self.second_boot {
+-- 
+2.55.0.windows.2
+

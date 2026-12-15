@@ -1,0 +1,79 @@
+From 8ec7183a8674186f0214db8f28b841e387984b31 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 02:20:49 -0500
+Subject: [PATCH 64/81] OPFG: a Dragon Ball card fills its plate; the bands
+ above and below the picture; no list while the select closes
+
+- the card on a Dragon Ball fighter's plate is the card's own 100 x 160 of the file's 128 x 256, over the whole plate
+- the picture beside our lists is 5:3 in a 16:9 window: the bands above and below it go from the panel's dark red at
+  the picture's edge into the ground, w/ a thin line of the panel's frame along the edge. the picture is not stretched
+- the fighters' list is gone from the step the select closes at (6 and after, the message box's 7 apart): it stood
+  beside a black picture for two seconds, between the select and the stage select
+---
+ crates/zakuro/src/select.rs | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index cdfadcd..10ef2c5 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -20,6 +20,9 @@ const CHARSEL: u32 = 0x0052_69C8;
+ const STEP: u32 = 0x248;
+ const STEP_PICKING: u32 = 1;
+ const STEP_CONFIRM: u32 = 5;
++/// the select closes after the Yes, from this step on (the message box's 7 apart): the picture goes to black, and
++/// the list has nothing more to say
++const STEP_CLOSING: u32 = 6;
+ /// the cursor: 0x11 for the first row on the screen, one more a row; 0xFF w/ an empty list (seen)
+ const CURSOR: u32 = 0x249;
+ const CURSOR_FIRST: u32 = 0x11;
+@@ -573,6 +576,9 @@ impl Members {
+         }
+         let mut byte = |addr: u32| read(addr) & 0xFF;
+         let step = byte(charsel + STEP);
++        if step >= STEP_CLOSING && step != STEP_BOX {
++            return None;
++        }
+         let (count, first) = (byte(plates + ROWS) as usize, byte(plates + SCROLL) as usize);
+         if count > MOST || first > count {
+             return None;
+@@ -726,6 +732,22 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             painter.rect_filled(rect, 0.0, ground);
+         }
+     }
++    // the bands above and below the picture (5:3 in a 16:9 window): the panel's dark red at the picture's edge, going
++    // into the ground away from it, and a thin line of the panel's frame along the edge. the picture is not stretched
++    for (near, far) in [(top.min.y, window.min.y), (top.max.y, window.max.y)] {
++        if (near - far).abs() < 2.0 {
++            continue;
++        }
++        let mut band = egui::Mesh::default();
++        for (y, color) in [(near, RED_DARK), (far, ground)] {
++            band.colored_vertex(egui::pos2(top.min.x, y), color);
++            band.colored_vertex(egui::pos2(top.max.x, y), color);
++        }
++        band.add_triangle(0, 1, 2);
++        band.add_triangle(1, 2, 3);
++        painter.add(egui::Shape::mesh(band));
++        painter.line_segment([egui::pos2(top.min.x, near), egui::pos2(top.max.x, near)], egui::Stroke::new(1.0, GOLD_DARK));
++    }
+     let canvas = Canvas::new(painter, top, 1.0, letters);
+     canvas.framed(LEFT + 4.0, 4.0 - ABOVE, WIDTH - 8.0, HEIGHT - 8.0, RED_DARK, 1.0);
+     let Some(list) = list else { return };
+@@ -771,11 +793,11 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                     canvas.text(right - 14.0, y + 36.0, Align2::RIGHT_CENTER, &format!("GP {}", row.cost), 11.0, if on { INK } else { GOLD });
+                 }
+             }
+-            // a Dragon Ball fighter's plate, which the game leaves empty: its card, from the top as far as the plate goes
++            // a Dragon Ball fighter's plate, which the game leaves empty: its card (100 x 160 of the file's 128 x 256)
+             for (column, &id) in members.guests.iter().enumerate() {
+                 let (first, step, y, width, height) = PLATE;
+                 if let Some(texture) = Some(id).filter(|&id| id != 0).and_then(|id| face(id, crate::faces::CARD)) {
+-                    let part = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, (height / width / 2.0).min(1.0)));
++                    let part = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0 / 128.0, 160.0 / 256.0));
+                     painter.image(texture, canvas.rect(first + column as f32 * step, y, width, height), part, Color32::WHITE);
+                 }
+             }
+-- 
+2.55.0.windows.2
+

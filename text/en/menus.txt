@@ -1,0 +1,215 @@
+# One Piece: Great Pirate Colosseum 1.1.0, message table gr/gr_johchu_jpn.pac (GRTX).
+# Menu labels, menu help lines and short UI words: our English only.
+# Format: <string id>|<English>; \n is a line break, ^n; and ^n are the game's own line breaks.
+# Also used to override official English that names Dragon Ball things or does not match One Piece.
+
+# --- mode names and labels
+0f991529|Build a Pirate Crew
+7b6da614|Crew Mode
+712dcd3d|Cross Battle
+81d2f417|Cross Battle
+1b71923f|Shop
+1ddb6158|Local Play
+63bd6519|Training
+7fa74e5a|Extra
+89541cd3| Add-On Content
+e01940b1|ONE PIECE Great Pirate Colosseum
+a7d40c03|DRAGON BALL Z Extreme Butoden
+ada2c77e|Bounty
+12dd4b43|Battle Code
+392b5d45|Search Code
+3c33d9d4|Search Again
+e6a5e673|Search Settings
+fb72ea19|Search Conditions
+42da307f|Close
+a25da796|Back
+5e7adfba|Cancel
+b64b1411|Create
+5d47eedf|Registering...
+11cdd09b|Normal
+37aff5c2|Normal
+15068337|Off
+b7470e11|On
+edd4c5da|Default
+299dc711|Auto Recover
+2dc0b22b|Key Input
+3df10ed2|Crouch
+e461c80a|Jump
+7dd9c3cc|Enemy State
+b1a891ae|Recover on KO
+b3a84db8|Health
+b4844fdb|Special
+cd71228d|Infinite
+fce67c0d|Recovery
+fcdb8a07|Training Options
+e882ba87|Counter Hit
+e8c40f5d|End Battle
+2422ea46|Battle the CPU
+482221ca|Extreme Points
+94798948|Points
+a705cf5d|Owned
+a7af467d|Extreme Survival Best Streak
+6ca34d89|Local Play Record
+d3784623|Local Play Record (Local)
+7780fcdc|Assist Characters
+b9fdc6fb|Battle Characters
+9c5a09e3|Character Name
+aa3d0c6e|Player Name
+dea81ac6|sec
+
+# --- Build a Pirate Crew: labels and short messages
+a7bd586f|Crew
+3e9a1dc9|Captive
+a02cd4c0|Ally
+e47f8446|Injured
+d10b96d0|Growth Points
+b927f265|Growth Points Owned
+5b45932a|Growth Points Needed
+4a3acbf2|Equipped Trait List
+0077dd5d|Not enough^n;points
+0e686e86|Not enough Growth Points
+678b5122|Cannot level up any further
+6fc6a5e9|Cannot buy any more
+f283dc54|Cannot add any^nmore traits
+e9f9d185|Check the items^nyou have!
+e9f9d184|Check your crew and^nlevel them up!
+0e4b9d6c|Flooding!
+258d6f70|Ship Wrecked!
+57f11d36|Mast Snapped!
+6d69e09b|Cursed!
+d121f85c|Crew Feud!
+d82467a1|Bellyache!
+d90fd3eb|No Ship!
+
+# --- sound test titles
+5ecc951c|Battle 01
+5ecc951d|Battle 02
+5ecc951e|Battle 03
+5ecc951f|Battle 04
+5ecc9520|Battle 05
+5ecc9521|Battle 06
+5ecc9522|Battle 07
+5ecc9523|Battle 08
+5ecc9524|Battle 09
+5ecc9525|Battle 10
+5ecc95a5|Battle 11
+5ecc95a6|Battle 12
+5ecc95a7|Battle 13
+5ecc95a8|Battle 14
+5ecc95a9|Battle 15
+5ecc95ac|Adventure 01
+5ecc95ad|Adventure 02
+5ecc95ae|Adventure 03
+5ecc962e|Adventure 04
+5ecc962f|Adventure 05
+5ecc9630|Adventure 06
+5ecc9631|Adventure 07
+5ecc9632|Staff Roll
+5ecc9634|Ranking
+5ecc9637|Jingle 01
+5ecc96b7|Jingle 02
+5ecc96b8|Jingle 03
+5ecc9635|Grand Online
+
+# --- menu help lines and questions
+006451bc| - ATTENTION - ^n;^n;In Cross Battle^n;there is no GP limit,^n;and no handicap for a difference^n;in the number of battle characters.^n;
+0297b6d4|1P Character Select
+0297b75d|2P Character Select
+6335ff7b|CPU Character Select
+037905c6|View game settings and information
+e56f51f9|Game settings and information
+071135e0|Choose any character and battle the CPU
+98f86804|Choose any characters and battle
+d6e292d0|Battle the CPU
+0817c52b|Select a name for your pirate crew
+10930479|!!!!!!!!!!  IMPORTANT NOTICE  !!!!!!!!!!
+11e99294|Select a scenario
+13505fbe|Use this team name?
+ddb62692|Use this team name?
+144f7809|Change the attack buttons used in battle
+15ceb052|Change the difficulty of VS Battle
+5a73bf8c|Change the time limit of VS Battle
+169dc902|Continue Local Play?
+1e6d2cc3|Check battle records and rankings
+a60112ce|Check the record of each battle
+1f93f06a|View unlocked battle characters
+206b9b4e|Buy this item?
+aeb79648|Select the item to buy.
+9e1a676b|Spend battle points on items for Build a Pirate Crew
+30ca1a9b|Listen to the voices used in the game
+74a01173|Listen to the music used in the game
+9478cb8d|Listen to the sound effects used in the game
+a1cca67e|Listen to the sounds used in the game
+a89ba116|View information used in the game
+3e6ccd77|Change game settings
+3605ee2b|Choose a Limited Pose heading for your next destination
+3a5ea86d|Battle against DRAGON BALL Z Extreme Butoden
+40d21168|Check items bought in the Shop or found in scenarios
+6cb3eb77|Equip items bought in the Shop or found in scenarios
+6503c383|Check items found while playing a scenario
+45098bdb|Touch the screen
+49f6964f|Select a stage to fight on
+49f696d8|1P is selecting a stage
+4b498aa9|This item cannot be used^nin this scenario.
+56e4822c|Cannot equip^nany more items.
+5595b204|Finally, combine your grown crew members into a pirate crew.^nBuild your own strongest pirate crew!
+5c648e06|How about this one!
+68815a4a|Register crews for Normal battles and Training
+6cd71047|Select the items to take
+bd189d36|Select a character and the items to take
+6df04699|Are you really sure?
+6f743be3|Clear all selections.^nAre you sure?
+bbb790e6|Clear the selected character^nand the selected assist characters.^nAre you sure?
+7508d237| gains this trait.^nAre you sure?^n*Traits cannot be removed.
+7572f116|Trait already learned
+9ef3e6ad| will level up.^nAre you sure?
+7ffa5b1e|Select the character to be captain
+82697820|Checking add-on^n;content.
+87f58175|Create your own original pirate crew
+9c67343f|*With the character facing right
+b72a0143|Battle with a crew made in Build a Pirate Crew
+cbe3d687|Battle with a crew made in Build a Pirate Crew
+c7912668|Select a pirate crew to view
+d505ba9a|Select a character to view
+d8d12741|Select a trait to view
+d57dc235|Select what to level up
+ccc971ab|Register a favorite character to show in battles
+cd3359c5|Choose any character and practice controls and combos
+cf18a32f|Overwrite this slot.\nAre you sure?
+eacab339|Continue from last time or start from the beginning?
+ef688a23|To find a specific room,^n;enter its Battle Code
+f5fe821e|Total GP over the limit
+f963cd4d|Select at least one^nbattle character
+f608c94f|Here you can do the last level-ups and add traits.^nOnce you move on, you can no longer^nstrengthen your crew, so be careful.
+f608c950|When the next scenario starts,^nGrowth Points and crew Levels and Traits^nare all reset.
+f608c951|Finish growing your crew and move on.\nAre you sure?
+e9f9d100|Chase that suspicious guy hard^n;and something may turn up?
+e9f9d101|Learn the right things and^n;everyone may trust you?
+e9f9d102|Train your body hard and^n;you may find new strength?
+e9f9d103|Rest well and get ready to sail!
+e9f9d104|Win a battle under bad conditions^n;to avoid a temporary ship trait
+cad24ab9|The ONE PIECE Great Pirate Colosseum demo^n;can only play the following modes.^n;^n;《 Playable Modes 》^n;- VS Battle^n;- Local Play^n;- Training^n;- Records^n;^n;
+e8dd49bd|If you do not carry over now,^n;Records, Bounty and Points^n;can never be carried over.^n;Are you sure?^n;*Characters can still be carried over later.^n;
+
+# --- overrides of the leftover BlazBlue English (wrong size or typo)
+cf33a9dc|End the match. Are you sure?
+5a995ba3|There is no save data.^n;Create new save data?^n;2MB of free space is required.
+
+# pause menu buttons and move-list lines, shortened after seeing them in the game (official English overflowed)
+5c59cd78|Character Select
+35e9a82f|Title Screen
+8996766f|Main Menu
+4e96ac9e|Scenario Select
+17238853|Area Select
+88c498c3|Area Screen
+9b4a99b6|Evade as it hits: Perfect Dodge
+ab8bad5f|Any button while down or airborne
+# pause screen strings with no English in any release (seen in Japanese in the game)
+b5221874|Resume
+dba6ff78|Guard
+1969cacd|Dash
+4e26b699|Emergency Evade
+9bbe8890|Emergency Evade
+a817f061|Recovery
+85e14e2b|※With the default button settings.^n;※With the character facing right.
+ce574dc4|※With the default button settings.^n;※With the character facing right.^n;※Some moves need to be unlocked first.

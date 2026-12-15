@@ -1,0 +1,4 @@
+# Our English for Dragon Ball JP 1.6.0 story rows (Story/Text/jpn/storytext_*.pac, string.atf) that the USA
+# English lacks; label|English. Used by tools/formats/dbz_english.py. Other missing speaker-name rows take the
+# USA English of the same speaker name found elsewhere in the story.
+NAME_GSN_09_02_020|Goku & Gohan

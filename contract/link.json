@@ -1,0 +1,258 @@
+{
+  "about": [
+    "The link between the launcher (or OPFGOnline) and the game: ui.json, ask.txt, cmd.txt and status.txt, every key.",
+    "ONE description, read by the tests of both sides: contract/check.py checks what the launcher really writes (the",
+    "launcher's e2e.py and online_rig.py, tools/build/try_online.py), and the game's unit tests (Zakuro, online.rs and",
+    "link.rs) run its menu on the states below and look up here every key its code reads. Change a key here first; a",
+    "key renamed on one side alone fails that side's test. docs/LAUNCHER.md section 4 says what each key means.",
+    "A type is: string, int, bool, hex; {one_of}: one of these words; {list}: a list of that; {optional}: the key may be",
+    "missing; {nullable}: or null; any other object: exactly these keys. In a line, {test}: a key only a test writes."
+  ],
+  "ui": {
+    "v": "int",
+    "t": "int",
+    "game": {"one_of": ["op", "dbz"]},
+    "account": {
+      "state": {"one_of": ["signed_out", "connecting", "signed_in", "offline"]},
+      "name": "string", "rank": "string", "badge": "string", "elo": "int", "wins": "int", "losses": "int", "error": "string"
+    },
+    "server": {"online": "int", "in_matches": "int", "notice": "string"},
+    "modes": {"list": {"id": "string", "name": "string", "ranked": "bool"}},
+    "mode": "string",
+    "settings": {"list": {
+      "key": {"one_of": ["region", "max_ping", "strict", "search_again", "delay", "auto_delay", "match_sound"]},
+      "name": "string", "value": "string", "values": {"list": "string"}
+    }},
+    "lobby_options": {"list": {
+      "key": {"one_of": ["private", "watchers", "roster"]},
+      "name": "string", "value": "string", "values": {"list": "string"},
+      "off": {"optional": {"list": "string"}}, "why": {"optional": "string"}
+    }},
+    "roster": {
+      "value": {"one_of": ["op", "cross"]},
+      "values": {"list": {
+        "key": {"one_of": ["op", "cross"]}, "name": "string", "grey": "bool", "why": "string"
+      }}
+    },
+    "queue": {
+      "state": {"one_of": ["idle", "searching", "found", "accepted", "connecting", "starting"]},
+      "kind": {"one_of": ["", "ranked", "casual"]},
+      "mode": "string", "secs": "int", "accept_left": "int", "opponent": "string", "opponent_rank": "string",
+      "ping": "int", "text": "string"
+    },
+    "series": {
+      "kind": {"one_of": ["", "ranked", "casual"]},
+      "opponent": "string", "mine": "int", "theirs": "int", "to": "int",
+      "state": {"one_of": ["", "playing", "choosing", "waiting", "over"]},
+      "text": "string", "secs": "int", "match": "int",
+      "them_choice": {"one_of": ["", "rematch", "select"]},
+      "outcome": {"one_of": ["", "won", "lost", "left", "they_left", "timeout", "void", "disconnected"]},
+      "elo": "int", "elo_delta": "int", "rank": "string"
+    },
+    "lobbies": {
+      "at": "int",
+      "list": {"list": {
+        "code": "string", "name": "string", "host": "string", "players": "int", "max": "int",
+        "state": {"one_of": ["open", "full", "playing"]},
+        "locked": "bool", "watchers": "int", "watchers_max": "int",
+        "roster": {"one_of": ["op", "cross"]}, "text": "string"
+      }},
+      "join": {
+        "code": "string", "state": {"one_of": ["", "joining", "refused"]},
+        "why": {"one_of": ["", "password", "full", "gone", "build", "mods", "state", "roster", "update", "other"]},
+        "n": "int", "at": "int"
+      }
+    },
+    "pick": {
+      "state": {"one_of": ["", "picking", "waiting"]},
+      "secs": "int", "opponent": "string", "me_picked": "bool", "them_picked": "bool", "text": "string"
+    },
+    "watch": {"state": {"one_of": ["", "watching"]}, "text": "string"},
+    "lobby": {"nullable": {
+      "code": "string", "name": "string", "host": "string",
+      "state": {"one_of": ["waiting", "open", "starting", "match", "after"]},
+      "starts_in": "int", "turn": "string", "text": "string", "lines": {"list": "string"},
+      "locked": "bool", "password": "string",
+      "members": {"list": {"name": "string", "me": "bool", "host": "bool", "ready": "bool", "wins": "int", "text": "string"}},
+      "watchers": {"list": {"name": "string", "me": "bool"}},
+      "watching": "bool",
+      "roster": {"one_of": ["op", "cross"]},
+      "actions": {"list": {
+        "key": {"one_of": ["ready", "unready", "leave"]}, "name": "string", "enabled": {"optional": "bool"}
+      }}
+    }},
+    "leaderboard": {
+      "at": "int", "mode": "string",
+      "rows": {"list": {"place": "int", "name": "string", "rank": "string", "elo": "int", "wins": "int", "losses": "int", "me": "bool"}}
+    },
+    "message": {"id": {"optional": "int"}, "kind": {"optional": {"one_of": ["info", "error"]}}, "text": {"optional": "string"}},
+    "update": {"version": {"optional": "string"}, "text": {"optional": "string"}}
+  },
+
+  "states": {
+    "op": {
+      "v": 1, "t": 1796000000000, "game": "op",
+      "account": {"state": "signed_in", "name": "Luffy", "rank": "Beginner", "badge": "beginner", "elo": 475, "wins": 3, "losses": 1, "error": ""},
+      "server": {"online": 2, "in_matches": 0, "notice": ""},
+      "modes": [{"id": "battle", "name": "Team Battle", "ranked": true}], "mode": "battle",
+      "settings": [
+        {"key": "region", "name": "Region", "value": "Europe", "values": ["North America", "Europe", "Asia"]},
+        {"key": "max_ping", "name": "Max ping", "value": "Any", "values": ["60 ms", "100 ms", "150 ms", "200 ms", "Any"]},
+        {"key": "strict", "name": "Strict ranked search", "value": "Off", "values": ["On", "Off"]}
+      ],
+      "lobby_options": [
+        {"key": "private", "name": "Private", "value": "Off", "values": ["Off", "On"]},
+        {"key": "watchers", "name": "Watchers", "value": "Off", "values": ["Off", "On"]},
+        {"key": "roster", "name": "Roster", "value": "One Piece", "values": ["One Piece", "Cross battle"],
+         "off": ["Cross battle"], "why": "Needs Dragon Ball's files."}
+      ],
+      "roster": {"value": "op", "values": [
+        {"key": "op", "name": "One Piece", "grey": false, "why": ""},
+        {"key": "cross", "name": "Cross battle", "grey": true, "why": "Needs Dragon Ball's files."}
+      ]},
+      "queue": {"state": "idle", "kind": "", "mode": "", "secs": 0, "accept_left": 0, "opponent": "", "opponent_rank": "", "ping": 0, "text": ""},
+      "series": {"kind": "", "opponent": "", "mine": 0, "theirs": 0, "to": 0, "state": "", "text": "", "secs": 0, "match": 0,
+                 "them_choice": "", "outcome": "", "elo": 0, "elo_delta": 0, "rank": ""},
+      "lobbies": {"at": 0, "list": [], "join": {"code": "", "state": "", "why": "", "n": 0, "at": 0}},
+      "pick": {"state": "", "secs": 0, "opponent": "", "me_picked": false, "them_picked": false, "text": ""},
+      "watch": {"state": "", "text": ""},
+      "lobby": null,
+      "leaderboard": {"at": 0, "mode": "battle", "rows": []},
+      "message": {}, "update": {}
+    },
+    "signed out": {"from": "op", "with": {"account": {"state": "signed_out", "name": "", "rank": "", "badge": "", "elo": 0, "wins": 0, "losses": 0}}},
+    "cross": {"from": "op", "with": {
+      "lobby_options": [
+        {"key": "private", "name": "Private", "value": "Off", "values": ["Off", "On"]},
+        {"key": "watchers", "name": "Watchers", "value": "Off", "values": ["Off", "On"]},
+        {"key": "roster", "name": "Roster", "value": "One Piece", "values": ["One Piece", "Cross battle"], "off": [], "why": ""}
+      ],
+      "roster": {"values": [
+        {"key": "op", "name": "One Piece", "grey": false, "why": ""},
+        {"key": "cross", "name": "Cross battle", "grey": false, "why": ""}
+      ]}
+    }},
+    "dragon ball": {"from": "op", "with": {
+      "game": "dbz",
+      "lobby_options": [
+        {"key": "private", "name": "Private", "value": "Off", "values": ["Off", "On"]},
+        {"key": "watchers", "name": "Watchers", "value": "Off", "values": ["Off", "On"]}
+      ],
+      "roster": {"values": []}
+    }},
+    "searching": {"from": "cross", "with": {"queue": {"state": "searching", "kind": "casual", "mode": "battle", "secs": 7, "text": "Searching for a Casual match."}}},
+    "found": {"from": "cross", "with": {"queue": {"state": "found", "kind": "casual", "mode": "battle", "accept_left": 14, "opponent": "Zoro", "opponent_rank": "Rookie", "ping": 24, "text": "Match found: accept within 14 s."}}},
+    "picking": {"from": "cross", "with": {
+      "queue": {"state": "starting", "kind": "casual", "mode": "battle", "opponent": "Zoro", "opponent_rank": "Rookie", "ping": 24, "text": "Starting the match against Zoro."},
+      "pick": {"state": "picking", "secs": 42, "opponent": "Zoro", "text": "Pick your team: 42 s."}}},
+    "list": {"from": "cross", "with": {"lobbies": {"at": 1796000000000, "list": [
+      {"code": "7KX2Q", "name": "Zoro's lobby", "host": "Zoro", "players": 1, "max": 2, "state": "open", "locked": false, "watchers": 6, "watchers_max": 6, "roster": "cross", "text": "1/2 CROSS"},
+      {"code": "AB3DE", "name": "Nami's lobby", "host": "Nami", "players": 1, "max": 2, "state": "open", "locked": true, "watchers": 0, "watchers_max": 0, "roster": "cross", "text": "1/2 LOCKED CROSS"},
+      {"code": "ZZ9ZZ", "name": "Sanji's lobby", "host": "Sanji", "players": 2, "max": 2, "state": "playing", "locked": false, "watchers": 5, "watchers_max": 6, "roster": "op", "text": "2/2 PLAYING"}
+    ]}}},
+    "room": {"from": "cross", "with": {"lobby": {
+      "code": "7KX2Q", "name": "Zoro's lobby", "host": "Zoro", "state": "open", "starts_in": 0, "turn": "", "text": "Zoro is here: Ready, and the match starts.",
+      "lines": ["You joined Zoro's lobby."], "locked": false, "password": "",
+      "members": [
+        {"name": "Zoro", "me": false, "host": true, "ready": false, "wins": 0, "text": "Host, Not ready"},
+        {"name": "Luffy", "me": true, "host": false, "ready": false, "wins": 0, "text": "Not ready"}],
+      "watchers": [{"name": "Chopper", "me": false}], "watching": false, "roster": "cross",
+      "actions": [{"key": "ready", "name": "Ready"}, {"key": "leave", "name": "Leave lobby"}]}}},
+    "watching": {"from": "room", "with": {
+      "lobby": {
+        "state": "match", "text": "Match against Zoro.",
+        "members": [
+          {"name": "Zoro", "me": false, "host": true, "ready": true, "wins": 0, "text": "Host, Ready"},
+          {"name": "Nami", "me": false, "host": false, "ready": true, "wins": 0, "text": "Ready"}],
+        "watchers": [{"name": "Luffy", "me": true}], "watching": true,
+        "actions": [{"key": "leave", "name": "Leave lobby"}]},
+      "watch": {"state": "watching", "text": "Watching Zoro against Nami."}}},
+    "choosing": {"from": "cross", "with": {"series": {"kind": "casual", "opponent": "Zoro", "mine": 1, "state": "choosing", "text": "You 1, Zoro 0. Rematch? (12 s)", "secs": 12, "match": 2}}}
+  },
+
+  "play": [
+    {"what": "One Piece alone: a plain search names its roster",
+     "steps": [{"state": "op", "shows": "CASUAL"}, {"press": "A", "asks": "queue kind=casual mode=battle roster=op"}]},
+    {"what": "a roster this game has no files for is grey and says why",
+     "steps": [{"state": "op", "press": "RIGHT", "shows": "CASUAL: CROSS BATTLE", "grey": true}, {"press": "A", "foot": "NEEDS DRAGON BALL'S FILES."}]},
+    {"what": "a cross battle is searched for",
+     "steps": [{"state": "cross", "press": "RIGHT", "shows": "CASUAL: CROSS BATTLE", "grey": false}, {"press": "A", "asks": "queue kind=casual mode=battle roster=cross"}]},
+    {"what": "the rosters go around, and Ranked stays One Piece's",
+     "steps": [{"state": "cross", "press": "LEFT", "shows": "CASUAL: CROSS BATTLE"}, {"press": "A", "asks": "queue kind=casual mode=battle roster=cross"},
+               {"press": "DOWN A", "asks": "queue kind=ranked mode=battle roster=op"}]},
+    {"what": "Dragon Ball's game has no rosters",
+     "steps": [{"state": "dragon ball", "press": "RIGHT", "shows": "CASUAL"}, {"press": "A", "asks": "queue kind=casual mode=battle"}]},
+    {"what": "a lobby for cross battles that takes watchers",
+     "steps": [{"state": "list", "press": "DOWN DOWN A", "shows": "CREATE LOBBY"}, {"press": "A DOWN RIGHT DOWN LEFT", "shows": "ROSTER"},
+               {"press": "DOWN A", "asks": "lobby_create private=Off watchers=On roster=Cross%20battle"}]},
+    {"what": "a lobby's roster this game has no files for is not created",
+     "steps": [{"state": "op", "press": "DOWN DOWN A A DOWN DOWN RIGHT DOWN A", "foot": "NEEDS DRAGON BALL'S FILES."}]},
+    {"what": "the list's first lobby is joined",
+     "steps": [{"state": "list", "press": "DOWN DOWN A DOWN", "shows": "ZORO'S LOBBY"}, {"press": "A", "asks": "lobby_join code=7KX2Q"}]},
+    {"what": "a lobby with two players in it is joined to watch",
+     "steps": [{"state": "list", "press": "DOWN DOWN A DOWN DOWN DOWN A", "asks": "lobby_join code=ZZ9ZZ watch=1"}]}
+  ],
+
+  "ask": {
+    "queue": {"kind": {"one_of": ["casual", "ranked"]}, "mode": {"optional": "string"}, "roster": {"optional": {"one_of": ["op", "cross"]}}},
+    "cancel": {},
+    "accept": {},
+    "decline": {},
+    "leave": {},
+    "mode": {"value": "string"},
+    "set": {"key": "string", "value": "string"},
+    "lobbies": {},
+    "lobby_create": {
+      "private": {"one_of": ["On", "Off"]}, "watchers": {"optional": {"one_of": ["On", "Off"]}},
+      "roster": {"optional": {"one_of": ["op", "cross", "One Piece", "Cross battle"]}}, "password": {"optional": "string"}},
+    "lobby_join": {"code": "string", "password": {"optional": "string"}, "watch": {"optional": {"one_of": ["1"]}}},
+    "lobby_act": {"what": {"one_of": ["ready", "unready", "leave"]}},
+    "leaderboard": {"mode": {"optional": "string"}},
+    "quit": {"then": {"optional": {"one_of": ["picker"]}}}
+  },
+
+  "cmd": {
+    "start": {
+      "game": "string", "mode": {"one_of": ["battle", "practice", "training"]},
+      "side": {"optional": {"one_of": ["1", "2"]}}, "local_port": {"optional": "int"}, "remote": {"optional": "string"},
+      "delay": {"optional": "int"}, "seed": {"optional": "int"}, "rounds": {"optional": "int"}, "ranked": {"optional": {"one_of": ["0", "1"]}},
+      "match": {"optional": "string"}, "p1_name": {"optional": "string"}, "p2_name": {"optional": "string"},
+      "p1_rank": {"optional": "string"}, "p2_rank": {"optional": "string"}, "feed": {"optional": "string"},
+      "roster": {"optional": {"one_of": ["op", "cross"]}}, "build": {"optional": "string"}, "time": {"optional": "int"},
+      "save": {"optional": "string"}, "again": {"optional": {"one_of": ["1"]}}, "pick": {"optional": "int"}, "watch": {"optional": {"one_of": ["1"]}},
+      "p1": {"test": "string"}, "p2": {"test": "string"}, "stage": {"test": "int"}
+    },
+    "park": {},
+    "hold": {"roster": {"optional": {"one_of": ["op", "cross"]}}},
+    "rematch": {"seed": {"optional": "int"}, "match": {"optional": "string"}},
+    "ask": {
+      "id": "string", "secs": "int", "select": {"one_of": ["0", "1"]}, "opponent": "string", "ranked": {"one_of": ["0", "1"]},
+      "waits": {"optional": {"one_of": ["1"]}}, "them": {"optional": {"one_of": ["rematch", "select"]}},
+      "me": "string", "wins": "string", "need": "int", "match": "int", "default": {"one_of": ["rematch", "leave"]},
+      "choose": {"optional": {"one_of": ["0"]}}, "lobby": {"optional": {"one_of": ["1"]}}, "test": {"optional": "string"}
+    },
+    "quit": {},
+    "keys": {"seq": {"test": "string"}},
+    "crash": {}
+  },
+
+  "status": {
+    "booting": {},
+    "away": {"state": {"optional": "hex"}, "mods": {"optional": "hex"}, "app": {"optional": "hex"}, "cross": {"optional": {"one_of": ["0", "1"]}}},
+    "ready": {
+      "at": {"optional": {"one_of": ["select", "practice"]}}, "picked": {"optional": {"one_of": ["1"]}},
+      "choice": {"optional": {"one_of": ["rematch", "select", "leave"]}}, "roster": {"optional": {"one_of": ["op", "cross"]}},
+      "state": {"optional": "hex"}, "mods": {"optional": "hex"}, "app": {"optional": "hex"}, "cross": {"optional": {"one_of": ["0", "1"]}}
+    },
+    "starting": {"match": "string", "picking": {"optional": {"one_of": ["1"]}}},
+    "in_match": {"match": "string"},
+    "result": {
+      "winner": {"one_of": ["0", "1", "2"]}, "p1_rounds": "int", "p2_rounds": "int", "match": "string",
+      "p1_char": {"optional": "string"}, "p2_char": {"optional": "string"}
+    },
+    "training_over": {"match": "string"},
+    "desync": {"frame": "int", "match": "string"},
+    "disconnected": {"match": "string"},
+    "error": {"words": true}
+  }
+}

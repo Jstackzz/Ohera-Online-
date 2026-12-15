@@ -1,0 +1,100 @@
+{
+  "id": "op",
+  "title": "One Piece: Great Pirate Colosseum",
+  "short": "One Piece",
+  "edition": "3DS, Japan, 1.1.0",
+  "year": "2016",
+  "blurb": "Pirates of the Grand Line in three-fighter teams, with supports on call.",
+  "title_id": "000400000018EA00",
+  "available": true,
+  "online_menu": true,
+  "build_game": "op-jp",
+  "needs": [
+    "op"
+  ],
+  "play": "dist/Play One Piece.cmd",
+  "dumps": [
+    {
+      "key": "base",
+      "label": "Cart image",
+      "hint": "One Piece: Dai Kaizoku Colosseum (Japan), decrypted .3ds, .cci or .cia",
+      "filter": "3DS games (*.3ds *.cci *.cia)"
+    },
+    {
+      "key": "update",
+      "label": "Update 1.1.0",
+      "hint": "its update 1.1.0 (title version 2080), decrypted .cia",
+      "filter": "3DS updates (*.cia)"
+    },
+    {
+      "key": "usa",
+      "label": "Dragon Ball (USA)",
+      "hint": "the decrypted game; One Piece's English is the same without it",
+      "filter": "3DS games (*.3ds *.cci *.cia)",
+      "optional": true
+    },
+    {
+      "key": "dbz",
+      "label": "Dragon Ball (Japan)",
+      "hint": "the decrypted game, for its fighters' cards in cross battles",
+      "filter": "3DS games (*.3ds *.cci *.cia)",
+      "optional": true
+    },
+    {
+      "key": "dbz_update",
+      "label": "Dragon Ball's update 1.6.0",
+      "hint": "decrypted .cia, goes with the Japanese game",
+      "filter": "3DS updates (*.cia)",
+      "optional": true
+    }
+  ],
+  "modes": [
+    {
+      "id": "battle",
+      "name": "Team Battle",
+      "description": "A team battle: each player picks their team and stage on the game's own select screen.",
+      "online": true,
+      "ranked": true,
+      "roster": "fighters",
+      "character_select": "in_game",
+      "in_game_team": true,
+      "rounds": [
+        1,
+        3,
+        5
+      ],
+      "default_rounds": 1
+    },
+    {
+      "id": "training",
+      "name": "Online Training",
+      "description": "Training with a friend through a lobby's code. Nothing is recorded.",
+      "online": true,
+      "ranked": false,
+      "lobby_only": true,
+      "roster": "fighters",
+      "character_select": "in_game",
+      "in_game_team": true,
+      "rounds": [
+        1
+      ],
+      "default_rounds": 1
+    },
+    {
+      "id": "practice",
+      "name": "Training",
+      "description": "Offline training on this PC.",
+      "online": false,
+      "ranked": false,
+      "roster": "fighters",
+      "character_select": "in_game",
+      "rounds": [
+        1
+      ],
+      "default_rounds": 1
+    }
+  ],
+  "rosters": {
+    "fighters": []
+  }
+}

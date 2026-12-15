@@ -1,0 +1,1682 @@
+From db7ee72ad108cbc76adc5b03a4203b30a0a8fb50 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 23:29:50 -0500
+Subject: [PATCH 28/81] OPFG: the online menu behind Grand Online: the
+ launcher's ui.json and ask.txt, a search on the game's own select
+
+The screen of the last commit becomes the menu of docs\LAUNCHER.md 4.5 in the OPFG repository, in the look the
+owner chose (inside the main menu's gold frame): the account's box, the list CASUAL, RANKED, LOBBIES, SETTINGS,
+BACK, the settings' rows, the search's states and the launcher's message. Pad and stick move the cursor (a
+direction held repeats), A chooses, B goes back; each choice is one line in ask.txt.
+
+- link.rs reads <session>\ui.json every 200 ms (silent after 5 s w/o a new t) and writes the asks one at a time.
+  a search writes its ask and loads the character select: ready at=select, the search's state over the top
+  right corner, a box for a match found (A accept, B decline). back from the select: cancel, and the game is on
+  the online menu again; so it is after park, and when no search and no series is left for 3 s. hold while away
+  is not taken. the after-match menu isn't drawn yet: its ask is answered by itself (test= or leave)
+- a fourth kept state, the main menu w/ its cursor on Grand Online, stands behind the menu the game comes back to
+- nobody at the other end (the game started alone, or the launcher silent): the screen says so, B goes back,
+  nothing is written
+- tests: keys.txt in the session folder (OPFG_TEST_KEYS), OPFG_TEST_INPUT for a game w/o the launcher,
+  OPFG_ONLINE_OPEN=1 opens the menu by itself
+---
+ crates/zakuro/examples/online_picture.rs |  49 +-
+ crates/zakuro/src/lib.rs                 |  94 ++-
+ crates/zakuro/src/link.rs                | 298 +++++++-
+ crates/zakuro/src/online.rs              | 836 +++++++++++++++++++----
+ crates/zakuro/src/scene.rs               |   9 +
+ 5 files changed, 1082 insertions(+), 204 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 5eddd97..d5f76ab 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -1,36 +1,40 @@
+-//! OPFG: our online screen drawn over a picture of the main menu, by the app's own code (`online.rs`), w/o a window
++//! OPFG: our online menu drawn over a picture of the game, by the app's own code (`online.rs`), w/o a window
+ //!
+-//!     online_picture <frame.png> <out.png> [ui=<ui.json>] [cursor=<row>] [look=over|own] [frame=<n>] [launcher=1]
++//!     online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>]
++//!                    [client=alone|silent] [select=1] [picking=1]
+ //!
+-//! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale). w/
+-//! ui= the screen is the one made of the launcher's `ui.json` (`View::from_ui`), else the empty one of step 3
+-//! (`View::empty`). egui runs here as in the window, its triangles are filled in software: what is written is the
+-//! top screen as the window shows it, but for the font's fallbacks (the window adds the system's fonts for
+-//! Japanese, which this text has none of)
++//! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale): the
++//! main menu for the menu itself, the character select w/ select=1 (what is drawn over that screen while a search
++//! runs). ui= is the launcher's `ui.json`; w/o it, or w/ client=, the screen is the one for nobody at the other
++//! end. egui runs here as in the window, its triangles are filled in software: what is written is the top screen
++//! as the window shows it, but for the font's fallbacks (the window adds the system's fonts for Japanese, which
++//! this text has none of)
+ 
+ use egui::epaint::Primitive;
+-use zakuro::online::{Look, View};
++use zakuro::online::{Client, Menu, Select};
+ 
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     if args.len() < 2 {
+-        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [cursor=<row>] [look=over|own] [frame=<n>] [launcher=1]");
++        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1]");
+         std::process::exit(2);
+     }
+     let named = |name: &str| args[2..].iter().find_map(|piece| piece.strip_prefix(name)?.strip_prefix('='));
+     let number = |name: &str| named(name).map_or(0, |value| value.parse::<u64>().unwrap_or_else(|_| panic!("{name}= takes a number")));
+-    let view = match named("ui") {
+-        Some(file) => {
+-            let text = std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{file}: {error}"));
+-            let ui = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{file}: {error}"));
+-            View::from_ui(&ui, number("cursor") as usize, number("frame"))
+-        }
+-        None => View::empty(named("launcher") == Some("1")),
+-    };
+-    let look = match named("look") {
+-        Some("own") => Look::Own,
+-        _ => Look::Over,
++    let ui: Option<serde_json::Value> = named("ui").map(|file| {
++        let text = std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{file}: {error}"));
++        serde_json::from_str(&text).unwrap_or_else(|error| panic!("{file}: {error}"))
++    });
++    let client = match (named("client"), &ui) {
++        (Some("alone"), _) | (None, None) => Client::Alone,
++        (Some("silent"), _) => Client::Silent,
++        _ => Client::Live,
+     };
++    let mut menu = Menu::at(named("page").unwrap_or("top"), number("cursor") as usize, number("frame"));
++    // the launcher's message is taken as the app takes it
++    menu.tick(ui.as_ref());
++    let view = menu.view(ui.as_ref(), client);
++    let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, named("picking") == Some("1"), &menu));
+ 
+     let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
+     let scale = frame.width() as f32 / 400.0;
+@@ -47,7 +51,10 @@ fn main() {
+         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+         let mut output = ctx.run_ui(input, |ui| {
+             let painter = ui.ctx().layer_painter(egui::LayerId::background());
+-            zakuro::online::paint(&painter, screen, &view, look, 1.0);
++            match &select {
++                Some(select) => zakuro::online::paint_select(&painter, screen, select),
++                None => zakuro::online::paint(&painter, screen, &view, 1.0),
++            }
+         });
+         for (_, deltas) in std::mem::take(&mut output.textures_delta.set) {
+             for delta in deltas {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b028897..6a79e21 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -133,6 +133,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         online_seen: None,
+         online: None,
+         online_held: false,
++        online_menu: online::Menu::default(),
++        online_last: online::Pad::default(),
++        test_input: std::env::var("OPFG_TEST_INPUT").ok().map(|script| link::presses(&script)),
+         options,
+         active: settings.clone(),
+         settings,
+@@ -484,6 +487,12 @@ struct App {
+     online: Option<u32>,
+     /// OPFG: the button that closed it is still down: the game doesn't get the pad till all are let go
+     online_held: bool,
++    /// OPFG: the online menu's own state, and the pad as it was a frame ago on the select of a search
++    online_menu: online::Menu,
++    online_last: online::Pad,
++    /// OPFG: a test's buttons by the game's frame for a game started w/o the launcher (OPFG_TEST_INPUT, a script as
++    /// the harness reads ZAKURO_INPUT): what the play build does by itself can be tried in its window
++    test_input: Option<Vec<link::Press>>,
+     /// the left button is down, and where the pointer is, in window pixels
+     mouse_down: bool,
+     /// where the pointer was when the right button went down, it tilts the console while held
+@@ -1208,9 +1217,17 @@ impl App {
+         let menu = scene::Showing::MainMenu;
+         let chosen = asked.zip(self.online_seen).is_some_and(|(now, seen)| now == seen.wrapping_add(1)) && (self.showing == menu || showing == menu);
+         self.online_seen = asked;
++        // the launcher's game came back to the online menu (a search left, a match over), or was started to open it
++        let back = showing == menu && self.online.is_none() && self.link.as_mut().is_some_and(|link| link.take_open());
+         if chosen && self.online.is_none() {
+             self.online = Some(0);
++            self.online_menu.open();
+             log::info!(target: "opfg::online", "Grand Online was chosen: our online screen is up");
++        } else if back {
++            // the main menu stands already: no fade of the game's to wait for
++            self.online = Some(online::COMES_AFTER);
++            self.online_menu.open();
++            log::info!(target: "opfg::online", "the game is back at its online menu: our online screen is up");
+         } else if self.online.is_some() && (asked.is_none() || showing != menu) {
+             self.close_online("the game left its main menu");
+         }
+@@ -1221,6 +1238,7 @@ impl App {
+         if let Some(link) = &mut self.link {
+             link.online(up);
+         }
++        self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
+     }
+ 
+     fn close_online(&mut self, why: &str) {
+@@ -1717,6 +1735,9 @@ impl App {
+             None if self.options.focus_pad && !self.focused => self.keyboard.state(),
+             None => self.gamepads.apply(self.keyboard.state()),
+         };
++        if let Some(scripted) = self.test_input.as_ref().map(|script| link::held(script, game.frame)).filter(|held| !held.buttons.is_empty() || held.touch.is_some()) {
++            input = scripted;
++        }
+         // OPFG: the launcher's game holds the player's buttons back while it waits on a pick made
+         if let Some(link) = &mut self.link {
+             link.input(&mut input);
+@@ -1724,16 +1745,57 @@ impl App {
+         // OPFG: while our online screen is up the game gets a still pad and the screen reads the player's: B goes
+         // back. the button that closed it is kept from the game till it is let go, or the main menu would take that
+         // B and leave for the title
+-        if self.online.is_some() {
+-            if input.buttons.contains(zakuro_core::services::hid::PadState::B) {
+-                self.online = None;
+-                self.online_held = true;
+-                log::info!(target: "opfg::online", "our online screen is closed: B");
+-            }
++        // the menu is the launcher's (its `ui.json` and `ask.txt`, in link.rs): a search goes to the game's own
++        // character select, where the player picks while it runs; a match found there is answered in a box of ours
++        let client = self.link.as_ref().map_or(online::Client::Alone, |link| link.client());
++        let pad = online::Pad::of(&input);
++        let last = std::mem::replace(&mut self.online_last, pad);
++        if let Some(frames) = self.online {
+             input = zakuro_core::services::hid::InputState::default();
++            // the menu takes the pad once it is drawn
++            let act = match frames > online::COMES_AFTER {
++                true => self.online_menu.press(pad, self.link.as_ref().and_then(|link| link.ui()), client),
++                false => None,
++            };
++            match act {
++                Some(online::Act::Close) => {
++                    self.online = None;
++                    self.online_held = true;
++                    log::info!(target: "opfg::online", "our online screen is closed: B");
++                }
++                Some(online::Act::Queue(kind)) => {
++                    if let Some(link) = &mut self.link {
++                        link.queue(&mut game.system, kind);
++                    }
++                    self.online = None;
++                    self.online_held = true;
++                    log::info!(target: "opfg::online", "our online screen is closed: a {kind} search, the game is on its character select");
++                }
++                Some(online::Act::Ask(line)) => {
++                    if let Some(link) = &mut self.link {
++                        link.ask(&line);
++                    }
++                }
++                None => {}
++            }
+         } else if self.online_held {
+-            self.online_held = !input.buttons.is_empty();
++            self.online_held = pad.any() || !input.buttons.is_empty();
+             input = zakuro_core::services::hid::InputState::default();
++        } else if let Some(link) = self.link.as_mut().filter(|link| link.online_select()) {
++            let found = client == online::Client::Live && link.ui().is_some_and(|ui| ui["queue"]["state"].as_str() == Some("found"));
++            if found {
++                input = zakuro_core::services::hid::InputState::default();
++                let answer = match (pad.a && !last.a, pad.b && !last.b) {
++                    (true, _) => Some("accept"),
++                    (_, true) => Some("decline"),
++                    _ => None,
++                };
++                if let Some(answer) = answer {
++                    link.ask(answer);
++                    // the game's select doesn't get that press
++                    self.online_held = true;
++                }
++            }
+         }
+         // OPFG: a card's button: alone it switches to the card's fighter, after a quarter circle it calls one of the
+         // card's two assists (decision 33). what it comes to is a touch, so a session's word and a recording carry it
+@@ -2001,8 +2063,14 @@ impl App {
+             let size = window.inner_size();
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             let shown = ((frames - online::COMES_AFTER) as f32 / online::COMES_IN as f32).min(1.0);
+-            let launcher = self.link.as_ref().is_some_and(|link| link.menus());
+-            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::View::empty(launcher), top, shown))
++            let (ui, client) = self.link.as_ref().map_or((None, online::Client::Alone), |link| (link.ui(), link.client()));
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (self.online_menu.view(ui, client), top, shown))
++        });
++        // OPFG: the search's line and the box of a match found, over the character select of a search
++        let online_select = self.link.as_ref().filter(|link| link.online_select() && self.game.is_some()).zip(self.window.as_ref()).and_then(|(link, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (online::Select::of(link.ui(), link.client(), link.picking(), &self.online_menu), top))
+         });
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+@@ -2054,7 +2122,13 @@ impl App {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                         let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
+-                        online::paint(&painter, top, view, online::Look::default(), *shown);
++                        online::paint(&painter, top, view, *shown);
++                    }
++                    if let Some((select, top)) = &online_select {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        online::paint_select(&painter, top, select);
+                     }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 39555d0..ea5adbb 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -14,6 +14,8 @@ use zakuro_core::rollback::{Choice, End, SessionSetup, SessionState, Team};
+ use zakuro_core::services::hid::{InputState, PadState};
+ use zakuro_core::{Config, FrameOutcome, System};
+ 
++use crate::online::Client;
++
+ /// the console's clock at boot, the one the harness runs w/ (tools\build\drive.py, netplay\tools\rb.py)
+ const CLOCK: u64 = 3_900_000_000_000;
+ /// one console for every player: the id is in the state both sides start from
+@@ -28,6 +30,9 @@ const MENUS: &str = "1560:START,1800:START,2040:DOWN,2060:DOWN,2100:A,2280:A,246
+ const HOLD_AT: u64 = 2030;
+ /// the player's character select of VS Battle, nothing picked
+ const SELECT_AT: u64 = 2450;
++/// the main menu w/ its cursor on Grand Online (the first Down of the script is in, the second not yet): what stands
++/// behind our online menu when the game comes back to it from a search or a match
++const ONLINE_AT: u64 = 2058;
+ /// the stage select, where a match starts from (docs\ROLLBACK.md, decision 18)
+ const START_AT: u64 = 3400;
+ /// from the main menu into a training fight
+@@ -37,6 +42,13 @@ const PRACTICE_AT: u64 = 4200;
+ const NO_ANSWER: Duration = Duration::from_secs(20);
+ /// how long a start waits for the player's pick, w/o `pick=` in it
+ const PICK: u64 = 30;
++/// the launcher's `ui.json` is read that often, and the launcher is silent when its `t` hasn't changed for that long
++const UI_EVERY: Duration = Duration::from_millis(200);
++const SILENT: Duration = Duration::from_secs(5);
++/// on the select for online w/ no search and no series for that long: back to the online menu
++const NO_SEARCH: Duration = Duration::from_secs(3);
++/// the after-match menu isn't drawn yet: its answer is given by itself, that long after it was asked
++const ANSWER_AFTER: Duration = Duration::from_secs(1);
+ /// the game's pointer to the stage select's screen object, and in it the cursor of its list: the row on the screen in
+ /// the first byte, how far the list is scrolled in the second. their sum is the stage's id, 0 to 14: it is what the game
+ /// writes into the object's byte 0x251 when A is pressed there, and that byte is what its exit takes (seen w/ the
+@@ -48,10 +60,10 @@ const STAGE_CURSOR: u32 = 0x240;
+ const SAVE: &str = "OP_SAVEDATA.DAT";
+ const BLOCK: usize = 0x8000;
+ 
+-type Press = (u64, PadState, Option<(u16, u16)>);
++pub type Press = (u64, PadState, Option<(u16, u16)>);
+ 
+ /// `300:A,420:DOWN+A,500:@160x120`, as the harness reads ZAKURO_INPUT
+-fn presses(spec: &str) -> Vec<Press> {
++pub fn presses(spec: &str) -> Vec<Press> {
+     spec.split(',')
+         .filter_map(|entry| {
+             let (frame, buttons) = entry.trim().split_once(':')?;
+@@ -83,7 +95,7 @@ fn presses(spec: &str) -> Vec<Press> {
+ }
+ 
+ /// what a list of presses holds at a frame, each for six frames
+-fn held(presses: &[Press], frame: u64) -> InputState {
++pub fn held(presses: &[Press], frame: u64) -> InputState {
+     let held = || presses.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
+     let buttons = held().fold(PadState::empty(), |all, (_, buttons, _)| all | *buttons);
+     InputState { buttons, touch: held().find_map(|(.., touch)| *touch), ..InputState::default() }
+@@ -222,6 +234,29 @@ pub struct GameLink {
+     menus: bool,
+     /// our online screen is up
+     online: bool,
++    /// OPFG_SESSION_DIR: where `ui.json` and `ask.txt` are
++    session: PathBuf,
++    /// the launcher's `ui.json` as last read, when it was read, its `t`, and when a new `t` was last seen
++    ui: Option<serde_json::Value>,
++    ui_read: Instant,
++    ui_t: i64,
++    ui_new: Option<Instant>,
++    /// asks written so far, and those that wait for the last one to be taken
++    asks: u32,
++    waiting_asks: std::collections::VecDeque<String>,
++    /// the app has to put the online screen up (the game came back to it)
++    open: bool,
++    /// the select the game is on is the online menu's (a search, a series): going back from it leaves the search
++    online_select: bool,
++    /// since when no search and no series was seen there
++    no_search: Option<Instant>,
++    /// the after-match menu the launcher asked last, its answer, and when that is due; given, it stays on the
++    /// `ready` line till the next command
++    asked: String,
++    answer: Option<(String, Instant)>,
++    answered: Option<String>,
++    /// a test presses the player's buttons (OPFG_TEST_KEYS): `keys` in cmd.txt, or a keys.txt of its own
++    test_keys: bool,
+ }
+ 
+ impl GameLink {
+@@ -262,9 +297,26 @@ impl GameLink {
+             quit: false,
+             menus: var("OPFG_MENUS").is_some_and(|value| value == "1"),
+             online: false,
++            session: PathBuf::new(),
++            ui: None,
++            ui_read: Instant::now(),
++            ui_t: 0,
++            ui_new: None,
++            asks: 0,
++            waiting_asks: std::collections::VecDeque::new(),
++            open: var("OPFG_ONLINE_OPEN").is_some_and(|value| value == "1"),
++            online_select: false,
++            no_search: None,
++            asked: String::new(),
++            answer: None,
++            answered: None,
++            test_keys: var("OPFG_TEST_KEYS").is_some(),
+         };
+-        // a command left from a game b4 isn't for this one
++        link.session = var("OPFG_SESSION_DIR").map(PathBuf::from).or_else(|| link.status.parent().map(Path::to_path_buf)).unwrap_or_default();
++        // a command left from a game b4 isn't for this one, nor is an ask the launcher never took
+         let _ = std::fs::remove_file(&link.cmd);
++        let _ = std::fs::remove_file(link.session.join("ask.txt"));
++        let _ = std::fs::remove_file(link.session.join("keys.txt"));
+         link.say("booting");
+         Some(link)
+     }
+@@ -327,7 +379,7 @@ impl GameLink {
+ 
+     /// the states of this build and the save they were made on are all there
+     fn made(&self) -> bool {
+-        [self.state("hold"), self.state("select"), self.state("start")].iter().all(|file| file.is_file()) && self.kept_save().is_dir()
++        [self.state("hold"), self.state("online"), self.state("select"), self.state("start")].iter().all(|file| file.is_file()) && self.kept_save().is_dir()
+     }
+ 
+     fn state(&self, name: &str) -> PathBuf {
+@@ -389,6 +441,7 @@ impl GameLink {
+         if script.then == Then::Hold {
+             match frame {
+                 HOLD_AT => self.save(system, "hold"),
++                ONLINE_AT => self.save(system, "online"),
+                 SELECT_AT => self.save(system, "select"),
+                 _ => {}
+             }
+@@ -496,7 +549,26 @@ impl GameLink {
+         self.armed = false;
+         self.cursor = None;
+         self.picks = system.session_pick().map_or(0, |(count, _)| count);
+-        self.say(if select { "ready at=select" } else { self.hold_line() });
++        self.answer = None;
++        self.answered = None;
++        self.no_search = None;
++        if !select {
++            self.online_select = false;
++        }
++        self.say_ready();
++    }
++
++    /// the `ready` line for where the game stands, w/ the after-match answer once that is given
++    fn say_ready(&mut self) {
++        let base = match (self.select, self.staged.is_some()) {
++            (true, true) => "ready at=select picked=1",
++            (true, false) => "ready at=select",
++            (false, _) => self.hold_line(),
++        };
++        match &self.answered {
++            Some(choice) if base != "away" => self.say(&format!("{base} choice={choice}")),
++            _ => self.say(base),
++        }
+     }
+ 
+     /// the status at the main menu
+@@ -504,11 +576,6 @@ impl GameLink {
+         if self.menus && !self.online { "away" } else { "ready" }
+     }
+ 
+-    /// the launcher started the game w/ its menu contract
+-    pub fn menus(&self) -> bool {
+-        self.menus
+-    }
+-
+     /// the app's online screen came up or went away
+     pub fn online(&mut self, up: bool) {
+         if up == self.online {
+@@ -516,7 +583,147 @@ impl GameLink {
+         }
+         self.online = up;
+         if self.at == At::Ready && !self.select {
+-            self.say(self.hold_line());
++            self.say_ready();
++        }
++    }
++
++    /// who the online menu talks to: the launcher w/ its menu contract, as long as its `ui.json` is fresh
++    pub fn client(&self) -> Client {
++        match (self.menus, self.ui_new) {
++            (false, _) => Client::Alone,
++            (true, Some(new)) if self.ui.is_some() && new.elapsed() < SILENT => Client::Live,
++            _ => Client::Silent,
++        }
++    }
++
++    /// the launcher's `ui.json`, while it is fresh
++    pub fn ui(&self) -> Option<&serde_json::Value> {
++        self.ui.as_ref().filter(|_| self.client() == Client::Live)
++    }
++
++    /// the app has to put the online screen up: once, and only w/ the game at its main menu for the player
++    pub fn take_open(&mut self) -> bool {
++        self.menus && self.at == At::Ready && !self.select && self.script.is_none() && std::mem::take(&mut self.open)
++    }
++
++    /// the game is on the character select or the stage select of the online menu
++    pub fn online_select(&self) -> bool {
++        self.online_select && self.select && matches!(self.at, At::Ready | At::Picking)
++    }
++
++    /// a match is starting and waits for the player's pick there
++    pub fn picking(&self) -> bool {
++        self.at == At::Picking
++    }
++
++    /// the player's choice for the launcher, one line of `ask.txt` w/o its count. one ask at a time: it waits till
++    /// the launcher took the last
++    pub fn ask(&mut self, line: &str) {
++        if self.client() != Client::Live {
++            log::warn!(target: "opfg::link", "no launcher to ask: `{line}` is dropped");
++            return;
++        }
++        self.waiting_asks.push_back(line.to_owned());
++        self.write_asks();
++    }
++
++    fn write_asks(&mut self) {
++        let file = self.session.join("ask.txt");
++        if self.waiting_asks.is_empty() || file.exists() {
++            return;
++        }
++        let line = self.waiting_asks.pop_front().expect("checked above");
++        self.asks += 1;
++        let text = format!("ask n={} {line}", self.asks);
++        log::info!(target: "opfg::link", "menu: {text}");
++        let part = file.with_extension("txt.tmp");
++        if std::fs::write(&part, format!("{text}\n")).and_then(|()| std::fs::rename(&part, &file)).is_err() {
++            log::warn!(target: "opfg::link", "could not write {}", file.display());
++        }
++    }
++
++    /// a search from the online menu: the ask goes out, and the game goes to its character select, where the
++    /// player picks while the search runs (decision 18 of the OPFG repository)
++    pub fn queue(&mut self, system: &mut System, kind: &str) {
++        self.ask(&format!("queue kind={kind} mode=battle"));
++        self.to_select(system);
++    }
++
++    /// to the character select for online
++    fn to_select(&mut self, system: &mut System) {
++        system.session_end();
++        match self.load(system, "select") {
++            Ok(()) => {
++                self.online_select = self.menus;
++                self.ready(system, true);
++            }
++            Err(error) => self.say(&format!("error {}", plain(&error))),
++        }
++    }
++
++    /// back to the hold point. w/ the launcher's menu contract that is the online menu: the main menu w/ its cursor
++    /// on Grand Online, our screen up over it, `ready`
++    fn to_menu(&mut self, system: &mut System) {
++        system.session_end();
++        match self.load(system, if self.menus { "online" } else { "hold" }) {
++            Ok(()) => {
++                self.online = self.menus;
++                self.open = self.menus;
++                self.ready(system, false);
++            }
++            Err(error) => self.say(&format!("error {}", plain(&error))),
++        }
++    }
++
++    /// reads the launcher's `ui.json` when it is time to
++    fn read_ui(&mut self) {
++        if !self.menus || self.ui_read.elapsed() < UI_EVERY {
++            return;
++        }
++        self.ui_read = Instant::now();
++        let read = std::fs::read_to_string(self.session.join("ui.json")).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
++        if let Some(ui) = read {
++            let t = ui["t"].as_i64().unwrap_or(0);
++            if t != self.ui_t || self.ui.is_none() {
++                if self.client() != Client::Live {
++                    log::info!(target: "opfg::link", "menu: the launcher's ui.json is there");
++                }
++                self.ui_t = t;
++                self.ui_new = Some(Instant::now());
++            }
++            let seen = |ui: &serde_json::Value| format!("queue={} series={}", ui["queue"]["state"].as_str().unwrap_or(""), ui["series"]["state"].as_str().unwrap_or(""));
++            if self.ui.as_ref().map(seen) != Some(seen(&ui)) {
++                log::info!(target: "opfg::link", "menu: ui {}", seen(&ui));
++            }
++            self.ui = Some(ui);
++        }
++        if self.ui_new.is_some_and(|new| new.elapsed() >= SILENT) {
++            self.ui_new = None;
++            log::warn!(target: "opfg::link", "menu: the launcher is not answering (no new ui.json for {} s)", SILENT.as_secs());
++        }
++    }
++
++    /// on the select for online: the player went back from it (the game is at its VS menu again), or no search
++    /// and no series is on any more. either way the game is back on the online menu
++    fn watch_select(&mut self, system: &mut System) {
++        let part = |name: &str| self.ui().and_then(|ui| ui[name]["state"].as_str()).unwrap_or("").to_owned();
++        let (queue, series) = (part("queue"), part("series"));
++        let searching = !matches!(queue.as_str(), "" | "idle");
++        let in_series = matches!(series.as_str(), "playing" | "choosing" | "waiting");
++        if crate::scene::left_select(system) {
++            log::info!(target: "opfg::link", "menu: the player went back from the select");
++            if searching {
++                self.ask("cancel");
++            } else if in_series {
++                self.ask("leave");
++            }
++            return self.to_menu(system);
++        }
++        if searching || in_series || self.client() != Client::Live {
++            self.no_search = None;
++        } else if self.no_search.get_or_insert_with(Instant::now).elapsed() >= NO_SEARCH {
++            log::info!(target: "opfg::link", "menu: no search and no series: back to the online menu");
++            self.to_menu(system);
+         }
+     }
+ 
+@@ -579,6 +786,19 @@ impl GameLink {
+                 self.say("error no states");
+             }
+         }
++        self.read_ui();
++        self.write_asks();
++        if self.test_keys && self.keys.is_none() {
++            // a test's player w/o the launcher's cmd.txt: `keys seq=...` in a file of its own
++            let file = self.session.join("keys.txt");
++            let taken = file.with_extension("txt.taken");
++            if std::fs::rename(&file, &taken).is_ok() {
++                let line = std::fs::read_to_string(&taken).unwrap_or_default();
++                let seq = line.split_whitespace().find_map(|token| token.strip_prefix("seq=")).unwrap_or("");
++                log::info!(target: "opfg::link", "keys: {seq}");
++                self.keys = Some((0, presses(seq)));
++            }
++        }
+         if let Some(line) = self.take() {
+             log::info!(target: "opfg::link", "command: {line}");
+             let mut tokens = line.split_whitespace();
+@@ -602,36 +822,48 @@ impl GameLink {
+                     self.keys = Some((0, presses(seq)));
+                 }
+                 (_, None) => self.say("error the game stopped"),
+-                ("park", Some(system)) => {
+-                    system.session_end();
+-                    match self.load(system, "hold") {
+-                        Ok(()) => self.ready(system, false),
+-                        Err(error) => self.say(&format!("error {}", plain(&error))),
+-                    }
+-                }
+-                // already on the character select or the stage select and still picking: the pick under way stays
+-                ("hold", Some(_)) if self.at == At::Ready && self.select && self.staged.is_none() => {}
+-                ("hold", Some(system)) => {
+-                    system.session_end();
+-                    match self.load(system, "select") {
+-                        Ok(()) => self.ready(system, true),
+-                        Err(error) => self.say(&format!("error {}", plain(&error))),
+-                    }
+-                }
+-                // w/ the launcher's menu contract a start is taken at the online screen or on the select, not from
+-                // a player who is elsewhere in the game: the status says `away` again
+-                ("start", Some(_)) if self.menus && self.at == At::Ready && !self.select && !self.online => {
++                ("park", Some(system)) => self.to_menu(system),
++                // w/ the launcher's menu contract a start or a hold is taken at the online screen or on the select,
++                // not from a player who is elsewhere in the game: the status says `away` again
++                ("start" | "hold", Some(_)) if self.menus && self.at == At::Ready && !self.select && !self.online => {
+                     self.said.clear();
+                     self.say("away");
+                 }
++                // already on the character select or the stage select and still picking: the pick under way stays
++                ("hold", Some(_)) if self.at == At::Ready && self.select && self.staged.is_none() => {}
++                ("hold", Some(system)) => self.to_select(system),
+                 ("start", Some(system)) => self.start(system, keys),
+                 ("rematch", Some(system)) => self.rematch(system, keys),
+-                // the menu after a match is the launcher's own for a game that doesn't draw it
++                // the menu after a match. w/o the menu contract it is the launcher's own. w/ it the game is to draw it:
++                // till it does (step 6 of docs\ONLINE-IN-GAME.md) the answer is given by itself, a test's (`test=`)
++                // or to leave
++                ("ask", _) if self.menus => {
++                    let get = |name: &str| keys.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
++                    let id = get("id").unwrap_or("").to_owned();
++                    if !id.is_empty() && id != self.asked {
++                        let choice = match get("test") {
++                            Some("none") => None,
++                            Some("select") if get("select") != Some("1") => Some("rematch"),
++                            Some(test @ ("rematch" | "select" | "leave")) => Some(test),
++                            _ => Some("leave"),
++                        };
++                        self.asked = id;
++                        self.answer = choice.map(|choice| (choice.to_owned(), Instant::now() + ANSWER_AFTER));
++                    }
++                }
+                 ("ask", _) => {}
+                 _ => self.say(&format!("error bad command {}", plain(verb))),
+             }
+         }
+         let Some(system) = system else { return };
++        if self.at == At::Ready && self.answer.as_ref().is_some_and(|(_, due)| Instant::now() >= *due) {
++            self.answered = self.answer.take().map(|(choice, _)| choice);
++            log::info!(target: "opfg::link", "menu: the after-match menu is answered by itself: {}", self.answered.as_deref().unwrap_or(""));
++            self.say_ready();
++        }
++        if self.at == At::Ready && self.online_select && self.select {
++            self.watch_select(system);
++        }
+         match self.at {
+             At::Session => self.watch(system),
+             At::Ready | At::Picking if self.select => {
+@@ -653,7 +885,7 @@ impl GameLink {
+                 }
+                 let late = self.pick_until.is_some_and(|until| Instant::now() >= until);
+                 match self.at {
+-                    At::Ready if self.staged.is_some() => self.say("ready at=select picked=1"),
++                    At::Ready if self.staged.is_some() => self.say_ready(),
+                     At::Picking if self.staged.is_some() || late => {
+                         if !self.picked {
+                             log::warn!(target: "opfg::link", "nobody picked a team in time: the first fighter alone");
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index 75912c9..a563a6a 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -1,15 +1,20 @@
+-//! OPFG: the online screen of One Piece: Great Pirate Colosseum 1.1.0, ours, in place of the game's Grand Online
++//! OPFG: the online menu of One Piece: Great Pirate Colosseum 1.1.0, ours, in place of the game's Grand Online
+ //! (docs\ONLINE-IN-GAME.md in the OPFG repository, decision 23). the game's main menu stays behind it: the
+ //! library of that repository (overrides\op-jp\opfg_online.c) opens the entry and, when it is chosen, brings the
+ //! main menu back and counts the choice in a byte of the game's memory. the app sees the count go up, draws this
+-//! screen over the top screen, keeps the pad from the game and reads it itself; B closes it.
++//! screen inside the main menu's own gold frame (the owner's choice, decision 62: the menu's picture of Grand
++//! Online dimmed behind it, its INFO line under it), keeps the pad from the game and reads it itself.
+ //!
+-//! what is drawn is a `View`: a title, a list w/ a cursor, the account's box, a waiting panel, a line at the foot.
+-//! `View::empty` is the screen of step 3 (nothing to choose yet), `View::from_ui` reads the launcher's `ui.json`
+-//! (docs\LAUNCHER.md section 4.5 there) for step 4. `paint` draws either w/ egui: in the window, and in the example
+-//! `online_picture` w/o one
++//! what the menu shows is the launcher's: it writes `ui.json` into the session folder and takes the player's
++//! choices from `ask.txt` (docs\LAUNCHER.md section 4.5 there; `link.rs` reads and writes the two files). `Menu`
++//! is the menu's own state (the page, the cursor, the message on show) and turns the pad into an `Act`; `View`
++//! is one picture of it, and `paint` draws that w/ egui: in the window, and in the example `online_picture` w/o
++//! one. a search runs while the player picks on the game's own character select: `Select` is what is drawn
++//! over that screen (the search's state in its top line, a box when a match is found)
+ 
+ use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
++use serde_json::Value;
++use zakuro_core::services::hid::{InputState, PadState};
+ 
+ /// the word that holds the main menu's cursor in its first byte and, in its second, how often Grand Online was
+ /// chosen (the library's count; the game uses the first byte only)
+@@ -19,63 +24,299 @@ pub const ASKED: u32 = 0x0052_6A00;
+ pub const COMES_AFTER: u32 = 56;
+ /// frames the screen takes to come up
+ pub const COMES_IN: u32 = 14;
++/// frames a message stays, about 6 s
++const MESSAGE: u32 = 360;
++/// frames a direction is held b4 it repeats, and between the repeats
++const REPEAT_AFTER: u32 = 24;
++const REPEAT_EVERY: u32 = 6;
+ 
+ /// the count in that word
+ pub fn asked(word: u32) -> u8 {
+     (word >> 8) as u8
+ }
+ 
+-/// how the screen looks. the owner chooses: both are in the game's colours, deep red and gold
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+-pub enum Look {
+-    /// a dark panel inside the game's own gold frame: the main menu's picture of Grand Online shows through it,
+-    /// and the game's frame and INFO line stay as they are
++/// who is at the other end of the menu
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Client {
++    /// nobody: the game was started by itself, w/o the launcher's menu contract
++    Alone,
++    /// the launcher, and its `ui.json` is fresh
++    Live,
++    /// the launcher started the game, but writes nothing (no `ui.json`, or none new for 5 s)
++    Silent,
++}
++
++/// the pad as a menu reads it: the directions of the buttons and of the stick alike
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Pad {
++    pub up: bool,
++    pub down: bool,
++    pub left: bool,
++    pub right: bool,
++    pub a: bool,
++    pub b: bool,
++}
++
++impl Pad {
++    pub fn of(input: &InputState) -> Pad {
++        let held = |button| input.buttons.contains(button);
++        Pad {
++            up: held(PadState::UP) || input.circle_y > 0.5,
++            down: held(PadState::DOWN) || input.circle_y < -0.5,
++            left: held(PadState::LEFT) || input.circle_x < -0.5,
++            right: held(PadState::RIGHT) || input.circle_x > 0.5,
++            a: held(PadState::A),
++            b: held(PadState::B),
++        }
++    }
++
++    pub fn any(self) -> bool {
++        self != Pad::default()
++    }
++
++    fn direction(self) -> Option<Direction> {
++        match (self.up, self.down, self.left, self.right) {
++            (true, false, ..) => Some(Direction::Up),
++            (false, true, ..) => Some(Direction::Down),
++            (_, _, true, false) => Some(Direction::Left),
++            (_, _, false, true) => Some(Direction::Right),
++            _ => None,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Direction {
++    Up,
++    Down,
++    Left,
++    Right,
++}
++
++/// what a press came to
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Act {
++    /// a search of that kind (`casual`, `ranked`): the ask goes out and the game goes to its character select
++    Queue(&'static str),
++    /// one line for `ask.txt`, w/o its `ask n=<count>`
++    Ask(String),
++    /// the menu closes
++    Close,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++enum Page {
+     #[default]
+-    Over,
+-    /// the whole top screen ours: red, w/ gold lines, a title plate and a foot line of our own
+-    Own,
++    Top,
++    Settings,
+ }
+ 
+-/// what the screen shows
+-#[derive(Clone, Debug, Default, PartialEq)]
+-pub struct View {
+-    pub title: String,
+-    /// small, at the title's right: how many are online
+-    pub server: String,
+-    /// the rows to choose from, and the one the cursor is on
+-    pub rows: Vec<String>,
+-    pub cursor: usize,
+-    /// the account's box: the name, then smaller lines
+-    pub account: Vec<String>,
+-    /// a waiting panel: its head, then lines; `dots` of three are lit
+-    pub panel: Vec<String>,
+-    pub dots: usize,
+-    /// lines in the middle, for a screen w/ nothing to choose
+-    pub middle: Vec<String>,
+-    /// one line at the foot (a message), and what the buttons do
+-    pub foot: String,
+-    pub keys: String,
++const TOP: [&str; 5] = ["CASUAL", "RANKED", "LOBBIES", "SETTINGS", "BACK"];
++
++fn text(value: &Value, key: &str) -> String {
++    value[key].as_str().unwrap_or("").to_uppercase()
+ }
+ 
+-impl View {
+-    /// step 3: the screen is there, nothing on it yet. `launcher`: the game was started by the launcher w/ its menu
+-    /// contract (`OPFG_MENUS=1`)
+-    pub fn empty(launcher: bool) -> View {
+-        // online play is there today, from the launcher's own pages: the screen says so till it has its menu
+-        let second = match launcher {
+-            true => "THE LAUNCHER IS CONNECTED: USE ITS ONLINE PAGE FOR NOW.",
+-            false => "PLAY ONLINE FROM THE OPFG LAUNCHER FOR NOW.",
+-        };
+-        let middle = vec!["THE ONLINE MENU IS NOT READY YET".to_owned(), second.to_owned()];
+-        View { title: "GRAND ONLINE".to_owned(), middle, keys: "B  BACK".to_owned(), ..View::default() }
++fn number(value: &Value, key: &str) -> i64 {
++    value[key].as_i64().unwrap_or(0)
++}
++
++fn state<'a>(ui: Option<&'a Value>, part: &str) -> &'a str {
++    ui.and_then(|ui| ui[part]["state"].as_str()).unwrap_or("")
++}
++
++/// a search is on, in any of its states
++fn searching(ui: Option<&Value>) -> bool {
++    !matches!(state(ui, "queue"), "" | "idle")
++}
++
++fn settings(ui: Option<&Value>) -> &[Value] {
++    ui.and_then(|ui| ui["settings"].as_array()).map_or(&[], Vec::as_slice)
++}
++
++/// a value as the link's files carry it: `A-Z a-z 0-9 _ . : - / \ ~` as they are, every other byte `%XX`
++pub fn encode(value: &str) -> String {
++    let mut out = String::new();
++    for byte in value.bytes() {
++        if byte.is_ascii_alphanumeric() || b"_.:-/\\~".contains(&byte) {
++            out.push(byte as char);
++        } else {
++            out.push_str(&format!("%{byte:02X}"));
++        }
+     }
++    out
++}
++
++/// the menu's own state. one for the app's life: a message shown once stays shown once
++#[derive(Default)]
++pub struct Menu {
++    page: Page,
++    cursor: usize,
++    setting: usize,
++    last: Pad,
++    /// frames the direction of `last` has been down
++    held: u32,
++    /// every button was let go since the menu came up: the press that opened it isn't a press in it
++    armed: bool,
++    /// a line of the menu's own at the foot (a row that can't be chosen now), and the frames it stays
++    note: Option<(String, u32)>,
++    /// the launcher's message on show, and the frames it stays. each id once
++    message: Option<(String, u32)>,
++    said: Option<i64>,
++    frame: u64,
++}
+ 
+-    /// step 4, read only: the launcher's `ui.json` as the top menu w/ the account's box and, while a search runs,
+-    /// the waiting panel. `frame` moves the panel's dots
+-    pub fn from_ui(ui: &serde_json::Value, cursor: usize, frame: u64) -> View {
+-        let text = |value: &serde_json::Value, key: &str| value[key].as_str().unwrap_or("").to_uppercase();
+-        let number = |value: &serde_json::Value, key: &str| value[key].as_i64().unwrap_or(0);
+-        let (account, server, queue, message) = (&ui["account"], &ui["server"], &ui["queue"], &ui["message"]);
++impl Menu {
++    /// the menu comes up: at its top, the cursor on the first row
++    pub fn open(&mut self) {
++        self.page = Page::Top;
++        self.cursor = 0;
++        self.setting = 0;
++        self.armed = false;
++        self.last = Pad::default();
++        self.held = 0;
++        self.note = None;
++    }
++
++    /// once a frame, the menu up or not: the launcher's message is taken and timed
++    pub fn tick(&mut self, ui: Option<&Value>) {
++        self.frame += 1;
++        for (_, left) in self.note.iter_mut().chain(self.message.iter_mut()) {
++            *left = left.saturating_sub(1);
++        }
++        self.note = self.note.take().filter(|(_, left)| *left > 0);
++        self.message = self.message.take().filter(|(_, left)| *left > 0);
++        if let Some(message) = ui.map(|ui| &ui["message"]) {
++            let id = number(message, "id");
++            if self.said != Some(id) {
++                self.said = Some(id);
++                let line = text(message, "text");
++                self.message = (!line.is_empty()).then(|| (cut(&line, 60), MESSAGE));
++            }
++        }
++    }
++
++    /// the line at the foot: the menu's own note b4 the launcher's message
++    fn foot(&self) -> String {
++        self.note.as_ref().or(self.message.as_ref()).map_or(String::new(), |(line, _)| line.clone())
++    }
++
++    /// the launcher's message alone, for the line over the character select
++    pub fn message(&self) -> Option<&str> {
++        self.message.as_ref().map(|(line, _)| line.as_str())
++    }
++
++    fn note(&mut self, line: &str) {
++        self.note = Some((line.to_owned(), MESSAGE / 2));
++    }
++
++    /// one frame of the pad w/ the menu up: what it comes to. a direction held repeats, A and B count once a press
++    pub fn press(&mut self, pad: Pad, ui: Option<&Value>, client: Client) -> Option<Act> {
++        let last = std::mem::replace(&mut self.last, pad);
++        if !self.armed {
++            self.armed = !pad.any();
++            return None;
++        }
++        let direction = pad.direction();
++        self.held = if direction.is_some() && direction == last.direction() { self.held + 1 } else { 0 };
++        let moved = direction.filter(|_| self.held == 0 || (self.held >= REPEAT_AFTER && (self.held - REPEAT_AFTER) % REPEAT_EVERY == 0));
++        let (a, b) = (pad.a && !last.a, pad.b && !last.b);
++        // nobody to talk to: the screen says so and goes away on either button
++        if client != Client::Live {
++            return (a || b).then_some(Act::Close);
++        }
++        // a search that runs while the menu is up (the launcher's Search again): its answers come first
++        match state(ui, "queue") {
++            "found" if a => return Some(Act::Ask("accept".into())),
++            "found" if b => return Some(Act::Ask("decline".into())),
++            "searching" | "accepted" | "connecting" | "starting" if b => return Some(Act::Ask("cancel".into())),
++            _ => {}
++        }
++        match self.page {
++            Page::Top => {
++                match moved {
++                    Some(Direction::Up) => self.cursor = (self.cursor + TOP.len() - 1) % TOP.len(),
++                    Some(Direction::Down) => self.cursor = (self.cursor + 1) % TOP.len(),
++                    _ => {}
++                }
++                if b {
++                    return Some(Act::Close);
++                }
++                if !a {
++                    return None;
++                }
++                match TOP[self.cursor] {
++                    kind @ ("CASUAL" | "RANKED") => {
++                        if state(ui, "account") != "signed_in" {
++                            self.note("SIGN IN FROM THE LAUNCHER FIRST");
++                        } else if searching(ui) {
++                            self.note("A SEARCH IS RUNNING ALREADY");
++                        } else {
++                            return Some(Act::Queue(if kind == "CASUAL" { "casual" } else { "ranked" }));
++                        }
++                    }
++                    "LOBBIES" => self.note("LOBBIES ARE NOT IN THE GAME YET: USE THE LAUNCHER"),
++                    "SETTINGS" => {
++                        if settings(ui).is_empty() {
++                            self.note("THE LAUNCHER SENT NO SETTINGS");
++                        } else {
++                            self.page = Page::Settings;
++                            self.setting = 0;
++                        }
++                    }
++                    _ => return Some(Act::Close),
++                }
++                None
++            }
++            Page::Settings => {
++                let rows = settings(ui);
++                if b || rows.is_empty() {
++                    self.page = Page::Top;
++                    return None;
++                }
++                self.setting = self.setting.min(rows.len() - 1);
++                let step = match moved {
++                    Some(Direction::Up) => {
++                        self.setting = (self.setting + rows.len() - 1) % rows.len();
++                        return None;
++                    }
++                    Some(Direction::Down) => {
++                        self.setting = (self.setting + 1) % rows.len();
++                        return None;
++                    }
++                    Some(Direction::Left) => -1,
++                    Some(Direction::Right) => 1,
++                    None if a => 1,
++                    None => return None,
++                };
++                // the next of the row's values, around
++                let row = &rows[self.setting];
++                let values: Vec<&str> = row["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
++                let at = values.iter().position(|value| Some(*value) == row["value"].as_str())?;
++                let next = values[(at as i64 + step).rem_euclid(values.len() as i64) as usize];
++                Some(Act::Ask(format!("set key={} value={}", encode(row["key"].as_str()?), encode(next))))
++            }
++        }
++    }
++
++    /// the menu as it stands, to draw
++    pub fn view(&self, ui: Option<&Value>, client: Client) -> View {
++        let title = "GRAND ONLINE".to_owned();
++        let middle = |first: &str, second: &str| View { title: title.clone(), middle: vec![first.to_owned(), second.to_owned()], keys: "B  BACK".to_owned(), ..View::default() };
++        let ui = match (client, ui) {
++            (Client::Alone, _) => return middle("ONLINE PLAY NEEDS THE LAUNCHER", "START OPFG ONLINE AND CHOOSE PLAY."),
++            (Client::Live, Some(ui)) => ui,
++            _ => return middle("THE LAUNCHER IS NOT ANSWERING", "ONLINE COMES BACK WHEN IT DOES."),
++        };
++        let (account, server, queue) = (&ui["account"], &ui["server"], &ui["queue"]);
++        let online = number(server, "online");
++        let server = if online > 0 { format!("{online} ONLINE   {} MATCHES", number(server, "in_matches")) } else { String::new() };
++        if self.page == Page::Settings {
++            let rows = settings(Some(ui)).iter().map(|row| Row { name: text(row, "name"), value: text(row, "value"), grey: false }).collect::<Vec<_>>();
++            let cursor = self.setting.min(rows.len().saturating_sub(1));
++            return View { title: "ONLINE SETTINGS".to_owned(), server, rows, cursor, wide: true, foot: self.foot(), keys: "<  >  CHANGE     B  BACK".to_owned(), ..View::default() };
++        }
++        let signed_in = account["state"].as_str() == Some("signed_in");
+         let account_lines = match account["state"].as_str().unwrap_or("signed_out") {
+             "signed_in" => {
+                 let mut lines = vec![text(account, "name")];
+@@ -93,21 +334,9 @@ impl View {
+         let panel = match state {
+             "idle" | "" => Vec::new(),
+             _ => {
+-                let head = match state {
+-                    "searching" => "SEARCHING",
+-                    "found" => "MATCH FOUND",
+-                    "accepted" => "ACCEPTED",
+-                    "connecting" => "CONNECTING",
+-                    _ => "STARTING",
+-                };
+-                let mut lines = vec![head.to_owned()];
++                let mut lines = vec![head(state).to_owned()];
+                 lines.extend(wrap(&text(queue, "text"), 30));
+-                let secs = number(queue, "secs");
+-                match state {
+-                    "searching" => lines.push(format!("{}:{:02}", secs / 60, secs % 60)),
+-                    "found" => lines.push(format!("{}   {} MS   {} S TO ACCEPT", text(queue, "opponent"), number(queue, "ping"), number(queue, "accept_left"))),
+-                    _ => lines.push(format!("{}   {} MS", text(queue, "opponent"), number(queue, "ping"))),
+-                }
++                lines.push(detail(queue, state));
+                 lines
+             }
+         };
+@@ -116,20 +345,48 @@ impl View {
+             "found" => "A  ACCEPT     B  DECLINE",
+             _ => "B  CANCEL",
+         };
+-        let online = number(server, "online");
++        let rows = TOP.iter().map(|name| Row { name: (*name).to_owned(), value: String::new(), grey: matches!(*name, "CASUAL" | "RANKED") && !signed_in || *name == "LOBBIES" }).collect();
+         View {
+-            title: "GRAND ONLINE".to_owned(),
+-            server: if online > 0 { format!("{online} ONLINE   {} MATCHES", number(server, "in_matches")) } else { String::new() },
+-            rows: ["CASUAL", "RANKED", "LOBBIES", "SETTINGS", "BACK"].map(str::to_owned).to_vec(),
+-            cursor,
++            title,
++            server,
++            rows,
++            cursor: self.cursor,
++            wide: false,
+             account: account_lines,
+             panel,
+-            dots: (frame / 20 % 4) as usize,
++            dots: (self.frame / 20 % 4) as usize,
+             middle: Vec::new(),
+-            foot: cut(&text(message, "text"), 60),
++            foot: self.foot(),
+             keys: keys.to_owned(),
+         }
+     }
++
++    /// a menu put at a row w/o a pad, for the pictures
++    pub fn at(page: &str, cursor: usize, frame: u64) -> Menu {
++        let page = if page == "settings" { Page::Settings } else { Page::Top };
++        Menu { page, cursor, setting: cursor, frame, armed: true, ..Menu::default() }
++    }
++}
++
++/// a search's state in one word or two
++fn head(state: &str) -> &'static str {
++    match state {
++        "searching" => "SEARCHING",
++        "found" => "MATCH FOUND",
++        "accepted" => "ACCEPTED",
++        "connecting" => "CONNECTING",
++        _ => "STARTING",
++    }
++}
++
++/// the line under it: the time searched, or who was found
++fn detail(queue: &Value, state: &str) -> String {
++    let secs = number(queue, "secs");
++    match state {
++        "searching" => format!("{}:{:02}", secs / 60, secs % 60),
++        "found" => format!("{}   {} MS   {} S TO ACCEPT", text(queue, "opponent"), number(queue, "ping"), number(queue, "accept_left")),
++        _ => format!("{}   {} MS", text(queue, "opponent"), number(queue, "ping")),
++    }
+ }
+ 
+ /// a line no longer than `most` chars
+@@ -152,110 +409,282 @@ fn wrap(sentence: &str, most: usize) -> Vec<String> {
+     lines
+ }
+ 
++/// one row of a list: its name, a value at its right (a setting's), greyed when it can't be chosen now
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Row {
++    pub name: String,
++    pub value: String,
++    pub grey: bool,
++}
++
++/// what the screen shows
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct View {
++    pub title: String,
++    /// small, at the title's right: how many are online
++    pub server: String,
++    /// the rows to choose from, and the one the cursor is on
++    pub rows: Vec<Row>,
++    pub cursor: usize,
++    /// the rows go across the whole screen, each w/ its value (the settings); else at the left, the boxes beside
++    pub wide: bool,
++    /// the account's box: the name, then smaller lines
++    pub account: Vec<String>,
++    /// a waiting panel: its head, then lines; `dots` of three are lit
++    pub panel: Vec<String>,
++    pub dots: usize,
++    /// lines in the middle, for a screen w/ nothing to choose
++    pub middle: Vec<String>,
++    /// one line at the foot (a message), and what the buttons do
++    pub foot: String,
++    pub keys: String,
++}
++
++/// what is drawn over the game's character select and stage select while they are the online menu's: one line
++/// at the top right, where the game says whose pick it is, and a box in the middle once a match is found
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Select {
++    pub line: String,
++    pub dots: usize,
++    /// the launcher's message, under the line
++    pub message: String,
++    /// the box: its head, then lines, the last one what the buttons do. empty: no box
++    pub found: Vec<String>,
++}
++
++impl Select {
++    /// `picking`: a match is starting and waits for this player's pick
++    pub fn of(ui: Option<&Value>, client: Client, picking: bool, menu: &Menu) -> Select {
++        let dots = (menu.frame / 20 % 4) as usize;
++        let mut message = menu.message().unwrap_or("").to_owned();
++        let Some(ui) = ui.filter(|_| client == Client::Live) else {
++            return Select { line: "THE LAUNCHER IS NOT ANSWERING".to_owned(), ..Select::default() };
++        };
++        let queue = &ui["queue"];
++        let kind = text(queue, "kind");
++        let secs = number(queue, "secs");
++        let opponent = text(queue, "opponent");
++        let mut found = Vec::new();
++        let line = match queue["state"].as_str().unwrap_or("idle") {
++            _ if picking => "THE MATCH STARTS: PICK NOW".to_owned(),
++            "searching" => format!("SEARCHING {kind}   {}:{:02}", secs / 60, secs % 60),
++            "found" => {
++                let rank = text(queue, "opponent_rank");
++                found = vec!["MATCH FOUND".to_owned(), if rank.is_empty() { opponent.clone() } else { format!("{opponent}   {rank}") }];
++                found.push(format!("PING {} MS   {} S TO ACCEPT", number(queue, "ping"), number(queue, "accept_left")));
++                found.push("A  ACCEPT     B  DECLINE".to_owned());
++                "MATCH FOUND".to_owned()
++            }
++            "accepted" => format!("WAITING FOR {opponent}"),
++            "connecting" => format!("CONNECTING TO {opponent}"),
++            "starting" => format!("STARTING VS {opponent}"),
++            _ => {
++                // between the matches of a series: its sentence goes where a message would
++                if message.is_empty() && matches!(ui["series"]["state"].as_str().unwrap_or(""), "choosing" | "waiting" | "playing") {
++                    message = text(&ui["series"], "text");
++                }
++                "ONLINE".to_owned()
++            }
++        };
++        // the dots are for a wait
++        let dots = if line == "ONLINE" || line == "MATCH FOUND" { 0 } else { dots };
++        Select { line: cut(&line, 28), dots, message, found }
++    }
++}
++
+ const GOLD: Color32 = Color32::from_rgb(0xF2, 0xC2, 0x3A);
+ const GOLD_DARK: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x12);
+ const RED: Color32 = Color32::from_rgb(0x8E, 0x10, 0x12);
+ const RED_DARK: Color32 = Color32::from_rgb(0x3A, 0x04, 0x06);
+ const WHITE: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xE8);
++const GREY: Color32 = Color32::from_rgb(0xA8, 0x8C, 0x84);
+ const INK: Color32 = Color32::from_rgb(0x2A, 0x06, 0x04);
+ 
+-/// draws the screen on the top screen, `top` being where that is (in egui's points). `shown` is 0 to 1 while it
+-/// comes up. everything is laid out on the console's 400 x 240, in the middle of a top screen shown wider
+-pub fn paint(painter: &Painter, top: Rect, view: &View, look: Look, shown: f32) {
+-    let unit = top.height() / 240.0;
+-    let left = top.center().x - 200.0 * unit;
+-    let at = |x: f32, y: f32| pos2(left + x * unit, top.min.y + y * unit);
+-    let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(at(x, y), vec2(w * unit, h * unit));
+-    let faded = |color: Color32, solid: f32| color.gamma_multiply((solid * shown).clamp(0.0, 1.0));
+-    let font = |size: f32| FontId::proportional(size * unit);
+-    let text = |x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32| {
+-        // a dark edge under every light line, as the game's menu text has; dark text on gold has none
++/// egui's painter, laid out on the console's 400 x 240 in the middle of a top screen shown wider
++struct Canvas<'a> {
++    painter: &'a Painter,
++    left: f32,
++    top: f32,
++    unit: f32,
++    shown: f32,
++}
++
++impl<'a> Canvas<'a> {
++    fn new(painter: &'a Painter, top: Rect, shown: f32) -> Canvas<'a> {
++        let unit = top.height() / 240.0;
++        Canvas { painter, left: top.center().x - 200.0 * unit, top: top.min.y, unit, shown }
++    }
++
++    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
++        Rect::from_min_size(pos2(self.left + x * self.unit, self.top + y * self.unit), vec2(w * self.unit, h * self.unit))
++    }
++
++    fn faded(&self, color: Color32, solid: f32) -> Color32 {
++        color.gamma_multiply((solid * self.shown).clamp(0.0, 1.0))
++    }
++
++    fn fill(&self, x: f32, y: f32, w: f32, h: f32, round: f32, color: Color32, solid: f32) {
++        self.painter.rect_filled(self.rect(x, y, w, h), round * self.unit, self.faded(color, solid));
++    }
++
++    /// a box w/ a dark gold edge
++    fn framed(&self, x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32) {
++        self.fill(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 2.0, GOLD_DARK, 1.0);
++        self.fill(x, y, w, h, 1.5, fill, solid);
++    }
++
++    /// a dark edge under every light line, as the game's menu text has; dark text on gold has none
++    fn text(&self, x: f32, y: f32, align: Align2, line: &str, size: f32, color: Color32) {
++        let at = |x: f32, y: f32| pos2(self.left + x * self.unit, self.top + y * self.unit);
++        let font = FontId::proportional(size * self.unit);
+         if color != INK {
+-            painter.text(at(x + 0.6, y + 0.6), align, line, font(size), faded(INK, 0.9));
+-        }
+-        painter.text(at(x, y), align, line, font(size), faded(color, 1.0));
+-    };
+-    let framed = |x: f32, y: f32, w: f32, h: f32, fill: Color32, solid: f32| {
+-        painter.rect_filled(rect(x - 1.0, y - 1.0, w + 2.0, h + 2.0), 2.0 * unit, faded(GOLD_DARK, 1.0));
+-        painter.rect_filled(rect(x, y, w, h), 1.5 * unit, faded(fill, solid));
+-    };
+-
+-    // the ground. inside the game's frame for `Over` (its picture of the mode, the frame and the INFO line stay)
+-    let (x0, y0, x1, y1) = match look {
+-        Look::Over => {
+-            painter.rect_filled(rect(13.0, 9.0, 374.0, 201.0), 3.0 * unit, faded(RED_DARK, 0.86));
+-            (22.0, 14.0, 378.0, 206.0)
++            self.painter.text(at(x + 0.6, y + 0.6), align, line, font.clone(), self.faded(INK, 0.9));
+         }
+-        Look::Own => {
+-            painter.rect_filled(top, 0.0, faded(RED_DARK, 1.0));
+-            painter.rect_filled(rect(0.0, 0.0, 400.0, 240.0), 0.0, faded(RED, 1.0));
+-            for (y, h) in [(4.0, 1.5), (7.0, 0.5), (232.5, 0.5), (234.5, 1.5)] {
+-                painter.rect_filled(rect(6.0, y, 388.0, h), 0.0, faded(GOLD, 1.0));
+-            }
+-            painter.rect_filled(rect(6.0, 212.0, 388.0, 18.0), 0.0, faded(RED_DARK, 0.9));
+-            (16.0, 12.0, 384.0, 208.0)
++        self.painter.text(at(x, y), align, line, font, self.faded(color, 1.0));
++    }
++
++    fn dots(&self, x: f32, y: f32, lit: usize) {
++        for dot in 0..3 {
++            self.fill(x + dot as f32 * 10.0, y, 6.0, 6.0, 3.0, if dot < lit { GOLD } else { GOLD_DARK }, 1.0);
+         }
+-    };
++    }
++}
++
++/// draws the menu on the top screen, `top` being where that is (in egui's points), inside the main menu's gold
++/// frame: the menu's picture shows through the dark ground, the frame and the INFO line stay as they are.
++/// `shown` is 0 to 1 while it comes up
++pub fn paint(painter: &Painter, top: Rect, view: &View, shown: f32) {
++    let canvas = Canvas::new(painter, top, shown);
++    canvas.fill(13.0, 9.0, 374.0, 201.0, 3.0, RED_DARK, 0.86);
++    let (x0, y0, x1, y1) = (22.0, 14.0, 378.0, 206.0);
+ 
+     // the title's plate, and the server's line at its right
+-    framed(x0, y0, 150.0, 22.0, GOLD, 1.0);
+-    text(x0 + 75.0, y0 + 11.0, Align2::CENTER_CENTER, &view.title, 14.0, INK);
+-    text(x1, y0 + 11.0, Align2::RIGHT_CENTER, &view.server, 8.5, WHITE);
++    canvas.framed(x0, y0, 150.0, 22.0, GOLD, 1.0);
++    canvas.text(x0 + 75.0, y0 + 11.0, Align2::CENTER_CENTER, &view.title, 14.0, INK);
++    canvas.text(x1, y0 + 11.0, Align2::RIGHT_CENTER, &view.server, 8.5, WHITE);
+ 
+     // the list, the cursor's row gold
+     let rows_at = y0 + 34.0;
++    let (pitch, height, width, size) = if view.wide { (20.0, 17.0, x1 - x0, 11.0) } else { (26.0, 21.0, 164.0, 13.0) };
+     for (index, row) in view.rows.iter().enumerate() {
+-        let y = rows_at + index as f32 * 26.0;
++        let y = rows_at + index as f32 * pitch;
+         let on = index == view.cursor;
+-        framed(x0, y, 164.0, 21.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.92 });
++        canvas.framed(x0, y, width, height, if on { GOLD } else { RED }, if on { 1.0 } else { 0.92 });
+         if on {
+-            text(x0 + 8.0, y + 10.5, Align2::LEFT_CENTER, ">", 12.0, INK);
++            canvas.text(x0 + 8.0, y + height / 2.0, Align2::LEFT_CENTER, ">", size - 1.0, INK);
++        }
++        let color = match (on, row.grey) {
++            (true, false) => INK,
++            (true, true) => GOLD_DARK,
++            (false, false) => WHITE,
++            (false, true) => GREY,
++        };
++        canvas.text(x0 + 22.0, y + height / 2.0, Align2::LEFT_CENTER, &row.name, size, color);
++        if !row.value.is_empty() {
++            let value = if on { format!("<  {}  >", row.value) } else { row.value.clone() };
++            canvas.text(x0 + width - 10.0, y + height / 2.0, Align2::RIGHT_CENTER, &value, size, if on { INK } else { GOLD });
+         }
+-        text(x0 + 22.0, y + 10.5, Align2::LEFT_CENTER, row, 13.0, if on { INK } else { WHITE });
+     }
+ 
+     // the account's box, at the right
+     let box_at = x1 - 172.0;
+     if !view.account.is_empty() {
+-        framed(box_at, rows_at, 172.0, 52.0, RED, 0.92);
++        canvas.framed(box_at, rows_at, 172.0, 52.0, RED, 0.92);
+         for (index, line) in view.account.iter().take(3).enumerate() {
+             let (size, color) = if index == 0 { (13.0, GOLD) } else { (9.0, WHITE) };
+-            text(box_at + 10.0, rows_at + 13.0 + index as f32 * 14.0, Align2::LEFT_CENTER, line, size, color);
++            canvas.text(box_at + 10.0, rows_at + 13.0 + index as f32 * 14.0, Align2::LEFT_CENTER, line, size, color);
+         }
+     }
+ 
+     // the waiting panel, under it
+     if !view.panel.is_empty() {
+         let y = rows_at + 62.0;
+-        framed(box_at, y, 172.0, 68.0, RED, 0.92);
+-        text(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], 13.0, GOLD);
+-        for dot in 0..3 {
+-            let color = if dot < view.dots { GOLD } else { GOLD_DARK };
+-            painter.rect_filled(rect(box_at + 136.0 + dot as f32 * 10.0, y + 10.0, 6.0, 6.0), 3.0 * unit, faded(color, 1.0));
+-        }
++        canvas.framed(box_at, y, 172.0, 68.0, RED, 0.92);
++        canvas.text(box_at + 10.0, y + 13.0, Align2::LEFT_CENTER, &view.panel[0], 13.0, GOLD);
++        canvas.dots(box_at + 136.0, y + 10.0, view.dots);
+         for (index, line) in view.panel.iter().skip(1).take(3).enumerate() {
+-            text(box_at + 10.0, y + 30.0 + index as f32 * 12.0, Align2::LEFT_CENTER, line, 9.0, WHITE);
++            canvas.text(box_at + 10.0, y + 30.0 + index as f32 * 12.0, Align2::LEFT_CENTER, line, 9.0, WHITE);
+         }
+     }
+ 
+     // a screen w/ nothing to choose: its lines in the middle
+     for (index, line) in view.middle.iter().enumerate() {
+         let (size, color) = if index == 0 { (15.0, GOLD) } else { (10.0, WHITE) };
+-        text(200.0, 104.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color);
++        canvas.text(200.0, 104.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color);
+     }
+ 
+-    // the foot: a message at the left, the buttons at the right
+-    let foot = match look {
+-        Look::Over => y1 - 9.0,
+-        Look::Own => 221.0,
+-    };
+-    text(x0, foot, Align2::LEFT_CENTER, &view.foot, 9.0, WHITE);
+-    text(x1, foot, Align2::RIGHT_CENTER, &view.keys, 9.0, GOLD);
++    // the foot: a message at the left, the buttons at the right, on a band that keeps the menu's own name plate
++    // from showing through the letters
++    canvas.fill(x0 - 4.0, y1 - 18.0, x1 - x0 + 8.0, 18.0, 2.0, RED_DARK, 0.8);
++    canvas.text(x0, y1 - 9.0, Align2::LEFT_CENTER, &view.foot, 9.0, WHITE);
++    canvas.text(x1, y1 - 9.0, Align2::RIGHT_CENTER, &view.keys, 9.0, GOLD);
++}
++
++/// draws the search's line over the character select's top right corner (the game writes "1P Character Select"
++/// or "CPU Character Select" there: online there is no CPU), the launcher's message under it, and the box of a
++/// match found in the middle of the screen
++pub fn paint_select(painter: &Painter, top: Rect, select: &Select) {
++    let canvas = Canvas::new(painter, top, 1.0);
++    canvas.framed(190.0, 3.0, 208.0, 19.0, RED_DARK, 0.97);
++    canvas.text(197.0, 12.5, Align2::LEFT_CENTER, &select.line, 10.5, GOLD);
++    if select.dots > 0 {
++        canvas.dots(366.0, 9.5, select.dots);
++    }
++    if !select.message.is_empty() {
++        canvas.framed(190.0, 25.0, 208.0, 14.0, RED_DARK, 0.92);
++        canvas.text(197.0, 32.0, Align2::LEFT_CENTER, &cut(&select.message, 44), 8.0, WHITE);
++    }
++    if let Some((head, lines)) = select.found.split_first() {
++        canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.45);
++        canvas.framed(70.0, 64.0, 260.0, 112.0, RED_DARK, 0.97);
++        canvas.framed(70.0, 64.0, 260.0, 26.0, GOLD, 1.0);
++        canvas.text(200.0, 77.0, Align2::CENTER_CENTER, head, 15.0, INK);
++        for (index, line) in lines.iter().enumerate() {
++            let last = index + 1 == lines.len();
++            let (size, color) = if index == 0 { (15.0, WHITE) } else if last { (11.0, GOLD) } else { (11.0, WHITE) };
++            canvas.text(200.0, 108.0 + index as f32 * 22.0, Align2::CENTER_CENTER, line, size, color);
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use serde_json::json;
++
++    fn ui(account: &str, queue: &str) -> Value {
++        json!({
++            "account": {"state": account, "name": "Luffy", "rank": "Pirate", "elo": 1510, "wins": 12, "losses": 7},
++            "server": {"online": 128, "in_matches": 14},
++            "settings": [
++                {"key": "region", "name": "Region", "value": "Europe", "values": ["North America", "Europe", "Asia"]},
++                {"key": "delay", "name": "Input delay", "value": "2 frames", "values": ["0 frames", "1 frames", "2 frames"]}
++            ],
++            "queue": {"state": queue, "kind": "casual", "secs": 74, "accept_left": 9, "opponent": "Zoro", "opponent_rank": "", "ping": 23, "text": "Searching for a Casual match."},
++            "series": {"state": "", "text": ""},
++            "message": {"id": 3, "kind": "info", "text": "Welcome back."}
++        })
++    }
++
++    const DOWN: Pad = Pad { up: false, down: true, left: false, right: false, a: false, b: false };
++    const RIGHT: Pad = Pad { up: false, down: false, left: false, right: true, a: false, b: false };
++    const A: Pad = Pad { up: false, down: false, left: false, right: false, a: true, b: false };
++    const B: Pad = Pad { up: false, down: false, left: false, right: false, a: false, b: true };
++
++    /// a menu that is up, its buttons let go
++    fn up() -> Menu {
++        let mut menu = Menu::default();
++        menu.open();
++        assert_eq!(menu.press(Pad::default(), None, Client::Live), None);
++        menu
++    }
++
++    /// a button down for a frame, then up
++    fn tap(menu: &mut Menu, pad: Pad, ui: &Value) -> Option<Act> {
++        let act = menu.press(pad, Some(ui), Client::Live);
++        assert_eq!(menu.press(Pad::default(), Some(ui), Client::Live), None);
++        act
++    }
+ 
+     #[test]
+     fn the_count_is_the_second_byte() {
+@@ -265,14 +694,10 @@ mod tests {
+ 
+     #[test]
+     fn a_search_shows_in_the_panel() {
+-        let ui: serde_json::Value = serde_json::from_str(
+-            r#"{"account": {"state": "signed_in", "name": "Luffy", "rank": "Pirate", "elo": 1510, "wins": 12, "losses": 7},
+-                "server": {"online": 128, "in_matches": 14},
+-                "queue": {"state": "searching", "secs": 74, "text": "Searching for a Casual match."},
+-                "message": {"id": 3, "kind": "info", "text": "Welcome back."}}"#,
+-        )
+-        .unwrap();
+-        let view = View::from_ui(&ui, 1, 40);
++        let ui = ui("signed_in", "searching");
++        let mut menu = Menu::at("top", 1, 39);
++        menu.tick(Some(&ui));
++        let view = menu.view(Some(&ui), Client::Live);
+         assert_eq!(view.account, ["LUFFY", "PIRATE   1510", "12 WINS   7 LOSSES"]);
+         assert_eq!(view.panel, ["SEARCHING", "SEARCHING FOR A CASUAL MATCH.", "1:14"]);
+         assert_eq!((view.cursor, view.dots, view.keys.as_str()), (1, 2, "B  CANCEL"));
+@@ -281,15 +706,146 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn nobody_signed_in_and_no_search() {
+-        let view = View::from_ui(&serde_json::json!({}), 0, 0);
++    fn nobody_signed_in_greys_the_searches() {
++        let view = Menu::default().view(Some(&json!({})), Client::Live);
+         assert_eq!(view.account, ["NOT SIGNED IN", "SIGN IN FROM THE LAUNCHER"]);
+         assert!(view.panel.is_empty() && view.server.is_empty());
+-        assert_eq!(view.rows.len(), 5);
++        assert_eq!(view.rows.iter().map(|row| row.grey).collect::<Vec<_>>(), [true, true, true, false, false]);
++        let ui = ui("signed_out", "idle");
++        let mut menu = up();
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).foot, "SIGN IN FROM THE LAUNCHER FIRST");
+     }
+ 
+     #[test]
+     fn a_sentence_wraps_at_spaces() {
+         assert_eq!(wrap("SEARCHING FOR A RANKED MATCH IN EUROPE.", 28), ["SEARCHING FOR A RANKED MATCH", "IN EUROPE."]);
+     }
++
++    #[test]
++    fn the_pad_walks_the_list_and_chooses() {
++        let ui = ui("signed_in", "idle");
++        let mut menu = up();
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Queue("casual")));
++        assert_eq!(tap(&mut menu, DOWN, &ui), None);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Queue("ranked")));
++        // lobbies aren't there yet: a note, no ask
++        assert_eq!(tap(&mut menu, DOWN, &ui), None);
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        assert!(menu.view(Some(&ui), Client::Live).foot.starts_with("LOBBIES ARE NOT IN THE GAME YET"));
++        // down twice more is BACK, and one more is around to the first row
++        tap(&mut menu, DOWN, &ui);
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(tap(&mut menu, A, &ui), Some(Act::Close));
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(menu.view(Some(&ui), Client::Live).cursor, 0);
++        assert_eq!(tap(&mut menu, B, &ui), Some(Act::Close));
++    }
++
++    #[test]
++    fn a_direction_held_repeats_and_a_button_held_does_not() {
++        let ui = ui("signed_in", "idle");
++        let mut menu = up();
++        let mut moves = 0;
++        for _ in 0..REPEAT_AFTER + REPEAT_EVERY * 2 + 1 {
++            let at = menu.cursor;
++            menu.press(DOWN, Some(&ui), Client::Live);
++            moves += usize::from(menu.cursor != at);
++        }
++        assert_eq!(moves, 4, "the press, then one at the wait's end and two repeats");
++        let mut menu = up();
++        assert_eq!(menu.press(A, Some(&ui), Client::Live), Some(Act::Queue("casual")));
++        assert_eq!(menu.press(A, Some(&ui), Client::Live), None);
++    }
++
++    #[test]
++    fn the_press_that_opened_the_menu_is_not_a_press_in_it() {
++        let ui = ui("signed_in", "idle");
++        let mut menu = Menu::default();
++        menu.open();
++        assert_eq!(menu.press(A, Some(&ui), Client::Live), None);
++        assert_eq!(menu.press(A, Some(&ui), Client::Live), None);
++        assert_eq!(menu.press(Pad::default(), Some(&ui), Client::Live), None);
++        assert_eq!(menu.press(A, Some(&ui), Client::Live), Some(Act::Queue("casual")));
++    }
++
++    #[test]
++    fn settings_step_through_their_values() {
++        let ui = ui("signed_in", "idle");
++        let mut menu = up();
++        for _ in 0..3 {
++            tap(&mut menu, DOWN, &ui);
++        }
++        assert_eq!(tap(&mut menu, A, &ui), None);
++        let view = menu.view(Some(&ui), Client::Live);
++        assert_eq!((view.title.as_str(), view.wide, view.rows.len()), ("ONLINE SETTINGS", true, 2));
++        assert_eq!((view.rows[0].name.as_str(), view.rows[0].value.as_str()), ("REGION", "EUROPE"));
++        assert_eq!(tap(&mut menu, RIGHT, &ui), Some(Act::Ask("set key=region value=Asia".into())));
++        tap(&mut menu, DOWN, &ui);
++        // the last value's next is the first
++        assert_eq!(tap(&mut menu, RIGHT, &ui), Some(Act::Ask("set key=delay value=0%20frames".into())));
++        // B is back to the top list, and B there closes
++        assert_eq!(tap(&mut menu, B, &ui), None);
++        assert_eq!(menu.view(Some(&ui), Client::Live).title, "GRAND ONLINE");
++        assert_eq!(tap(&mut menu, B, &ui), Some(Act::Close));
++    }
++
++    #[test]
++    fn a_match_found_w_the_menu_up_is_answered_there() {
++        let found = ui("signed_in", "found");
++        let mut menu = up();
++        assert_eq!(tap(&mut menu, A, &found), Some(Act::Ask("accept".into())));
++        assert_eq!(tap(&mut menu, B, &found), Some(Act::Ask("decline".into())));
++        assert_eq!(tap(&mut menu, B, &ui("signed_in", "searching")), Some(Act::Ask("cancel".into())));
++    }
++
++    #[test]
++    fn w_nobody_at_the_other_end_the_screen_says_so_and_only_goes_back() {
++        for (client, first) in [(Client::Alone, "ONLINE PLAY NEEDS THE LAUNCHER"), (Client::Silent, "THE LAUNCHER IS NOT ANSWERING")] {
++            let mut menu = up();
++            let view = menu.view(None, client);
++            assert_eq!((view.middle[0].as_str(), view.rows.len(), view.keys.as_str()), (first, 0, "B  BACK"));
++            assert_eq!(menu.press(DOWN, None, client), None);
++            assert_eq!(menu.press(A, None, client), Some(Act::Close));
++        }
++        // the launcher's file is there but the launcher is silent: nothing of it is offered
++        let stale = ui("signed_in", "idle");
++        assert!(Menu::default().view(Some(&stale), Client::Silent).rows.is_empty());
++    }
++
++    #[test]
++    fn a_message_shows_once_for_its_time() {
++        let ui = ui("signed_in", "idle");
++        let mut menu = Menu::default();
++        menu.tick(Some(&ui));
++        assert_eq!(menu.message(), Some("WELCOME BACK."));
++        for _ in 0..MESSAGE {
++            menu.tick(Some(&ui));
++        }
++        assert_eq!(menu.message(), None, "the same id again is not a new message");
++    }
++
++    #[test]
++    fn the_select_says_how_the_search_stands() {
++        let menu = Menu::at("top", 0, 20);
++        let line = |queue: &str| Select::of(Some(&ui("signed_in", queue)), Client::Live, false, &menu);
++        assert_eq!(line("searching").line, "SEARCHING CASUAL   1:14");
++        assert!(line("searching").found.is_empty());
++        assert_eq!(line("found").found, ["MATCH FOUND", "ZORO", "PING 23 MS   9 S TO ACCEPT", "A  ACCEPT     B  DECLINE"]);
++        assert_eq!(line("accepted").line, "WAITING FOR ZORO");
++        assert_eq!(line("connecting").line, "CONNECTING TO ZORO");
++        assert_eq!(Select::of(Some(&ui("signed_in", "starting")), Client::Live, true, &menu).line, "THE MATCH STARTS: PICK NOW");
++        let mut series = ui("signed_in", "idle");
++        series["series"] = json!({"state": "choosing", "text": "You 1, Zoro 0. Rematch? (12 s)"});
++        let between = Select::of(Some(&series), Client::Live, false, &menu);
++        assert_eq!((between.line.as_str(), between.dots, between.message.as_str()), ("ONLINE", 0, "YOU 1, ZORO 0. REMATCH? (12 S)"));
++        assert_eq!(Select::of(None, Client::Silent, false, &menu).line, "THE LAUNCHER IS NOT ANSWERING");
++    }
++
++    #[test]
++    fn values_are_encoded_for_the_file() {
++        assert_eq!(encode("North America"), "North%20America");
++        assert_eq!(encode("60 ms"), "60%20ms");
++        assert_eq!(encode("a_b.c:d-e/f\\g~h"), "a_b.c:d-e/f\\g~h");
++    }
+ }
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 9fa5fc9..67c8dc5 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -27,6 +27,8 @@ const BOOT: u32 = 0x0050_1C3C;
+ const BOOT_STEP: u32 = 0x44;
+ /// the main menu
+ const MAIN_MENU: u32 = 0x0050_2AA8;
++/// the VS menu (VS CPU, Local Play and Back): where B on VS Battle's character select leads
++const VS_MENU: u32 = 0x0050_2AE4;
+ /// the VERSUS screen b4 a fight
+ const VERSUS: u32 = 0x0050_1F44;
+ /// the fight, from its loading to its end
+@@ -105,6 +107,13 @@ impl Scene {
+     }
+ }
+ 
++/// the player went back from VS Battle's character select: the game is at its VS menu or its main menu again.
++/// for the launcher's link, which knows that the game is this one and that it stood on that select
++pub fn left_select(system: &mut System) -> bool {
++    let mut read = |addr: u32| system.memory.peek32(addr);
++    scene(&mut read).is_some_and(|scene| matches!(read(scene), VS_MENU | MAIN_MENU))
++}
++
+ /// the scene's task: the last one of the scenes' priority in the game's task list, the newer of two
+ fn scene(read: &mut impl FnMut(u32) -> u32) -> Option<u32> {
+     let app = read(APP);
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,48 @@
+From ef7e173fa2486a583b7d0c44375a6de813e029a6 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 9 Dec 2026 01:17:59 -0500
+Subject: [PATCH 44/81] OPFG: two hooks for a test of the game opened alone
+
+OPFG_CLIENT_ARGS: more arguments for the online client the game starts (a test's client has no saved
+sign-in: --user <name> --register). OPFG_TEST_INPUT_ONCE: the presses by the game's frame are not played
+again by the game it becomes when the client is ready (its frames count anew: they would fall on the
+online menu)
+---
+ crates/zakuro/src/alone.rs | 4 ++++
+ crates/zakuro/src/lib.rs   | 5 +++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/crates/zakuro/src/alone.rs b/crates/zakuro/src/alone.rs
+index e0b36b9..b9d5a34 100644
+--- a/crates/zakuro/src/alone.rs
++++ b/crates/zakuro/src/alone.rs
+@@ -92,6 +92,10 @@ impl Alone {
+         if let Some(config) = &client.config {
+             command.arg("--config").arg(config);
+         }
++        // a test's client has no saved sign-in: more arguments for it (`--user <name> --register`), split at blanks
++        if let Ok(more) = std::env::var("OPFG_CLIENT_ARGS") {
++            command.args(more.split_whitespace());
++        }
+         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+         #[cfg(windows)]
+         {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index f078234..20724f3 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1369,6 +1369,11 @@ impl App {
+         }
+         let Some(game) = &mut self.game else { return false };
+         alone.own = alone::own_state(&mut game.system);
++        // a test's presses by the game's frame brought the game here: w/ OPFG_TEST_INPUT_ONCE they are not played
++        // again by the game it becomes now (whose frames count anew), where they would fall on the online menu
++        if std::env::var_os("OPFG_TEST_INPUT_ONCE").is_some_and(|value| !value.is_empty()) {
++            self.test_input = None;
++        }
+         let path = game.path.clone();
+         log::info!(target: "opfg::alone", "the online client is ready: the game is its game now, on {}", alone.session.display());
+         self.link = Some(link::GameLink::alone(&alone.session));
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,85 @@
+From c3718fc9a9621e8257c111ef24d36635002f7da0 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 3 Dec 2026 06:22:34 -0500
+Subject: [PATCH 18/81] OPFG: a session runs every frame again with the game's
+ drawing on: no old picture after a deep correction
+
+With the drawing skipped in all but the last frame of a correction the black pictures were gone, but on a
+120:40:150 line 64 of 3,795 pictures were an exact earlier picture again: the stage's clouds and water move in
+the game's drawing and stepped back a few frames at a deep correction. session_start no longer asks for the
+skip, so every picture after a correction is the one the fight played straight shows (0 bad pictures on
+30:10:20 and 120:40:150), and a frame's sounds start at their own moment. A frame run again costs 0.79 ms
+against 0.46 ms. OPFG_QUIET=link still skips the drawing in all but the last frame run again.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/checkpoint.rs |  1 +
+ crates/zakuro-core/src/rollback/net.rs        | 12 ++++--------
+ 2 files changed, 5 insertions(+), 8 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/checkpoint.rs b/crates/zakuro-core/src/rollback/checkpoint.rs
+index d474378..ea672b5 100644
+--- a/crates/zakuro-core/src/rollback/checkpoint.rs
++++ b/crates/zakuro-core/src/rollback/checkpoint.rs
+@@ -416,6 +416,7 @@ impl System {
+     }
+ 
+     /// frames run again skip the title's drawing through its hand-written functions, unless `OPFG_QUIET` chose another way
++    /// (a session does not ask for it since the pictures after a correction were looked at: `OPFG_QUIET=link` does)
+     pub fn rollback_quiet(&mut self) {
+         if let Some(rollback) = &mut self.rollback {
+             rollback.quiet.get_or_insert(Quiet::Link(1));
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index a23368a..4846694 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -339,8 +339,6 @@ pub(crate) struct Net {
+     hold: bool,
+     press: bool,
+     pace: bool,
+-    /// frames run again skip the game's drawing unless OPFG_QUIET says otherwise
+-    quiet: bool,
+     play: Play,
+     stage: Stage,
+     /// frames run while loading
+@@ -648,8 +646,10 @@ impl Game for Console<'_> {
+         self.system.set_input(InputState::default());
+         if again {
+             // what it would have played is dropped: the frame was heard when it ran first
+-            // the game makes a frame's picture out of what the frame b4 it prepared in its drawing: w/ that skipped
+-            // in the last frame run again, the frame shown next came out black. so that one keeps the game's drawing
++            // frames run again keep the game's drawing (the host draws and plays nothing): the stage's clouds and
++            // water move in it, and w/ it skipped they step back at a correction. OPFG_QUIET=link skips it for the
++            // time it takes, but never in the last frame run again: the game makes a frame's picture out of what
++            // the frame b4 it prepared in its drawing, and the frame shown next came out black
+             let drawn = self.marks.newest == Some(frame) && !self.skip_all;
+             let (outcome, samples) = self.system.run_frame_again(drawn);
+             self.sound.ran_again(frame, &samples);
+@@ -719,7 +719,6 @@ impl Net {
+             hold: std::env::var_os("OPFG_TEST_HOLD").is_some(),
+             press: std::env::var_os("OPFG_TEST_PRESS").is_some(),
+             pace: std::env::var_os("OPFG_TEST_PACE").is_some(),
+-            quiet: false,
+             play,
+             stage,
+             loading: 0,
+@@ -852,7 +851,6 @@ impl Net {
+         let mut net = Net::new(side, role, fight, Play::Session(Box::new(live)), Stage::Connecting);
+         net.about = Some(about);
+         net.press = true;
+-        net.quiet = true;
+         if net.sim.is_none() {
+             net.sim = link.sim.and_then(Regions::parse);
+         }
+@@ -1009,8 +1007,6 @@ impl Net {
+         if let Play::Session(live) = &self.play {
+             if !system.rollback_start(live.window as usize + 2) {
+                 self.failed = Some(End::Failed("the system does not note writes to memory here, no checkpoints, no session".into()));
+-            } else if self.quiet {
+-                system.rollback_quiet();
+             }
+         }
+     }
+-- 
+2.55.0.windows.2
+

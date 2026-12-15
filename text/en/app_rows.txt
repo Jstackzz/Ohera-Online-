@@ -1,0 +1,20 @@
+# English for rows the app draws itself (our English only; no game text). Format: <key>|<English>.
+# main.<entry>: One Piece's main menu, entries as in docs/engine/MENUS.md (1..8 by the cursor, 9 = Back); the
+# game draws these as pictures (text/en/pictures.txt holds the same words on them).
+# stage.<label>: stage names by their label in One Piece's gr_johchu_jpn.pac; the same English is in
+# text/en/names.txt by the label's id (grtx.label_hash), where the build puts it into the game's table.
+main.1|Build a Pirate Crew
+main.2|Grand Online
+main.3|VS Battle
+main.4|Local Play
+main.5|Training
+main.6|Item Shop
+main.7|Extras
+main.8|Records
+main.9|Back
+stage.Stage_Name_OP05|Sabaody Archipelago
+stage.Stage_Name_OP08|Skypiea
+stage.Stage_Name_OP12|Zou
+stage.Stage_Name_CROSS_BATTLE_01|Plains
+stage.Stage_Name_CROSS_BATTLE_02|Cell Games
+stage.Stage_Name_CROSS_BATTLE_03|Wasteland

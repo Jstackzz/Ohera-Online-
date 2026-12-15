@@ -1,0 +1,247 @@
+From 7a14a9cc6db4b64766daa36a030b07c808825489 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 10 Dec 2026 01:19:33 -0500
+Subject: [PATCH 62/81] OPFG: One Piece's main menu as a list of ours beside
+ the top screen
+
+The main menu's scene is a listed one now: its eight entries are rows of
+ours beside the top picture (the game draws their names as pictures, so the
+rows carry our own words), Grand Online grey while the game has it locked,
+and under the rows the game's own sentence about the entry under the cursor.
+Showing::MainMenu is gone.
+---
+ crates/zakuro/src/lib.rs    |  2 +-
+ crates/zakuro/src/scene.rs  | 16 +++-----
+ crates/zakuro/src/select.rs | 78 ++++++++++++++++++++++++++++++++++---
+ 3 files changed, 79 insertions(+), 17 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 53f1544..94f7bc0 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1402,7 +1402,7 @@ impl App {
+     /// `ready` while it is up
+     fn follow_online(&mut self, asked: Option<u8>, showing: scene::Showing) {
+         let menu = self.scene.main_menu(showing);
+-        let chosen = asked.zip(self.online_seen).is_some_and(|(now, seen)| now == seen.wrapping_add(1)) && (self.showing == scene::Showing::MainMenu || menu);
++        let chosen = asked.zip(self.online_seen).is_some_and(|(now, seen)| now == seen.wrapping_add(1)) && menu;
+         self.online_seen = asked;
+         // the launcher's game came back to the online menu (a search left, a match over), or was started to open it
+         let back = menu && self.online.is_none() && self.link.as_mut().is_some_and(|link| link.take_open());
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index f2508ad..6961e92 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -90,10 +90,6 @@ pub enum Showing {
+     /// a menu, or anything not known: both screens are in use
+     #[default]
+     Menu,
+-    /// the main menu: the top screen shows the entry under the cursor (its art, its name, the INFO line), the
+-    /// bottom one the buttons for a finger. Up and Down walk every entry w/ the library of the OPFG repository
+-    /// (overrides\op-jp\opfg_menu.c there), A opens one and B goes back: the top screen is enough
+-    MainMenu,
+     /// the logos, the opening film or the title screen: all of it is on the top screen, the bottom one is black or
+     /// asks for a touch. `waiting`: the title is up and waits for START or a touch
+     Opening { waiting: bool },
+@@ -172,7 +168,7 @@ impl Scene {
+     /// the game running is Dragon Ball
+     /// the game's main menu is up (the scene now, `showing` of it): the screen our online menu lies over
+     pub fn main_menu(&self, showing: Showing) -> bool {
+-        showing == Showing::MainMenu || (showing == Showing::Listed && self.class == crate::select::DB_MAIN)
++        showing == Showing::Listed && (self.class == crate::select::DB_MAIN || self.class == MAIN_MENU)
+     }
+ 
+     pub fn dragon_ball(&self) -> bool {
+@@ -323,7 +319,9 @@ fn showing(class: u32, read: &mut impl FnMut(u32) -> u32, scene: u32) -> Showing
+                 && read(title + TITLE_PAGE) & 0xFF == 0;
+             Showing::Opening { waiting }
+         }
+-        MAIN_MENU => Showing::MainMenu,
++        // (the main menu: the top screen shows the entry under the cursor, its art, its name and the INFO line; the
++        // entries are a list of ours beside it, walked w/ Up and Down: overrides\op-jp\opfg_menu.c in the OPFG repository)
++        MAIN_MENU => Showing::Listed,
+         VERSUS => Showing::Fight { paused: false },
+         BATTLE => Showing::Fight { paused: read(PAUSED) != 0 },
+         CHARACTER_SELECT => Showing::Select,
+@@ -377,7 +375,6 @@ mod tests {
+         assert!(!wide(Showing::Fight { paused: false }, false));
+         assert!(!wide(Showing::Fight { paused: true }, true));
+         assert!(!wide(Showing::Menu, true));
+-        assert!(!wide(Showing::MainMenu, false));
+         assert!(!wide(Showing::Opening { waiting: true }, false));
+     }
+ 
+@@ -417,7 +414,7 @@ mod tests {
+         let stage = shown(tasks(&[(0x0050_1234, 0), (STAGE_SELECT, SCENE)]));
+         assert_eq!(stage, Showing::Stage);
+         assert!(stage.listed() && !stage.both_screens());
+-        assert!(!Showing::Menu.listed() && !Showing::MainMenu.listed() && (Showing::Fight { paused: true }).listed() && !(Showing::Fight { paused: false }).listed());
++        assert!(!Showing::Menu.listed() && (Showing::Fight { paused: true }).listed() && !(Showing::Fight { paused: false }).listed());
+         // the wide view is the fight's alone
+         assert!(!wide(Showing::Select, true) && !wide(Showing::Stage, true));
+     }
+@@ -425,8 +422,7 @@ mod tests {
+     #[test]
+     fn menus_and_what_is_not_known_use_both_screens() {
+         assert_eq!(shown(tasks(&[(0x0050_2AE4, SCENE)])), Showing::Menu, "the VS menu");
+-        assert_eq!(shown(tasks(&[(MAIN_MENU, SCENE)])), Showing::MainMenu);
+-        assert!(!Showing::MainMenu.both_screens(), "the main menu is walked as a list on the top screen");
++        assert_eq!(shown(tasks(&[(MAIN_MENU, SCENE)])), Showing::Listed, "the main menu is a list of ours beside the top screen");
+         assert_eq!(shown(Vec::new()), Showing::Menu);
+         assert!(Showing::Menu.both_screens());
+     }
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 71a4cf5..6d7f384 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -246,6 +246,8 @@ pub struct Rows {
+     pub keys: &'static str,
+     /// the character select's filter by cost, Left and Right: 0 all, 1 to 7
+     pub tab: Option<u32>,
++    /// the label of the game's sentence about the row under the cursor, shown under the rows; empty for none
++    pub note: String,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -286,6 +288,25 @@ const DB_ASSIST_FIRST: u32 = 0x19;
+ /// rows of Dragon Ball's on the screen at a time
+ pub const DB_SHOWN: usize = 8;
+ 
++/// One Piece's main menu (docs\engine\MENUS.md section 2 in the OPFG repository): its scene's class, the pointer to
++/// its object, the cursor's byte (1 to 8, 9 on Back) and in the object the byte that says Grand Online is locked.
++/// the rows' names are pictures of the game's, so they are words of ours here (the ones of our English pictures);
++/// the sentence about a row is the game's, by its label
++pub const OP_MAIN: u32 = 0x0050_2AA8;
++const OP_MAIN_MENU: u32 = 0x0052_6A04;
++const OP_MAIN_CURSOR: u32 = 0x0052_6A00;
++const OP_MAIN_LOCKED: u32 = 0x261;
++const OP_MAIN_ROWS: [(&str, &str); 8] = [
++    ("BUILD A PIRATE CREW", "ModeText_Dantuku"),
++    ("GRAND ONLINE", "ModeText_Online"),
++    ("VS BATTLE", "ModeText_Vsbattle"),
++    ("LOCAL PLAY", "ModeText_Local"),
++    ("TRAINING", "ModeText_Training"),
++    ("ITEM SHOP", "ModeText_Shop"),
++    ("EXTRAS", "ModeText_EX"),
++    ("RECORDS", "ModeText_Senseki"),
++];
++
+ fn byte(read: &mut impl FnMut(u32) -> u32, addr: u32) -> u32 {
+     read(addr & !3) >> ((addr & 3) * 8) & 0xFF
+ }
+@@ -332,15 +353,23 @@ impl Rows {
+     pub fn read(class: u32, stages: usize, read: &mut impl FnMut(u32) -> u32) -> Option<Rows> {
+         let plain = |ours: &'static str, dim: bool| Line { ours, label: String::new(), mark: String::new(), dim };
+         match class {
++            OP_MAIN => {
++                let menu = Some(read(OP_MAIN_MENU)).filter(|&menu| menu != 0)?;
++                let locked = byte(read, menu + OP_MAIN_LOCKED) != 0;
++                // (9 is Back, which only B and a finger reach)
++                let cursor = (byte(read, OP_MAIN_CURSOR) as usize).clamp(1, OP_MAIN_ROWS.len()) - 1;
++                let rows = OP_MAIN_ROWS.iter().enumerate().map(|(at, (ours, _))| plain(ours, at == 1 && locked)).collect();
++                Some(Rows { head: "MAIN MENU".to_owned(), rows, count: OP_MAIN_ROWS.len(), first: 0, cursor, keys: "A CHOOSE    B BACK", tab: None, note: OP_MAIN_ROWS[cursor].1.to_owned() })
++            }
+             DB_MAIN => {
+                 let menu = Some(read(DB_MAIN_MENU)).filter(|&menu| menu != 0)?;
+                 let rows = (0u32..8).map(|at| plain(DB_MAIN_ROWS[at as usize], byte(read, menu + DB_MAIN_OPEN + at) == 0)).collect();
+-                Some(Rows { head: "MAIN MENU".to_owned(), rows, count: 8, first: 0, cursor: byte(read, menu + DB_MAIN_CURSOR) as usize % 8, keys: "A CHOOSE    B TITLE", tab: None })
++                Some(Rows { head: "MAIN MENU".to_owned(), rows, count: 8, first: 0, cursor: byte(read, menu + DB_MAIN_CURSOR) as usize % 8, keys: "A CHOOSE    B TITLE", tab: None, note: String::new() })
+             }
+             DB_VERSUS_MENU => {
+                 let menu = Some(read(DB_VERSUS)).filter(|&menu| menu != 0)?;
+                 let rows = vec![plain("FREE BATTLE", false), plain("TRAINING", false)];
+-                Some(Rows { head: "FREE BATTLE".to_owned(), rows, count: 2, first: 0, cursor: byte(read, menu + DB_VERSUS_CURSOR) as usize % 2, keys: "A CHOOSE    B BACK", tab: None })
++                Some(Rows { head: "FREE BATTLE".to_owned(), rows, count: 2, first: 0, cursor: byte(read, menu + DB_VERSUS_CURSOR) as usize % 2, keys: "A CHOOSE    B BACK", tab: None, note: String::new() })
+             }
+             DB_SELECT => {
+                 let select = Some(read(DB_CHARSEL)).filter(|&select| select != 0)?;
+@@ -363,7 +392,7 @@ impl Rows {
+                     .collect();
+                 let side = if read(select + DB_CHARSEL_TEAM) == 0 { "TEAM 1" } else { "TEAM 2" };
+                 let head = format!("{side}    {}", if assists { "Z ASSISTS" } else { "FIGHTERS" });
+-                Some(Rows { head, rows, count, first, cursor, keys: "A PICK    START DONE    B BACK", tab: Some(byte(read, select + DB_CHARSEL_TAB)) })
++                Some(Rows { head, rows, count, first, cursor, keys: "A PICK    START DONE    B BACK", tab: Some(byte(read, select + DB_CHARSEL_TAB)), note: String::new() })
+             }
+             DB_STAGE => {
+                 let select = Some(read(DB_STAGES)).filter(|&select| select != 0)?;
+@@ -371,7 +400,7 @@ impl Rows {
+                 let count = stages.max(cursor + 1);
+                 let first = cursor.saturating_sub(DB_SHOWN / 2).min(count.saturating_sub(DB_SHOWN));
+                 let rows = (first..count.min(first + DB_SHOWN)).map(|at| Line { ours: "", label: format!("Stage_Name{:02}", at + 1), mark: String::new(), dim: false }).collect();
+-                Some(Rows { head: "STAGE".to_owned(), rows, count, first, cursor, keys: "A CHOOSE    B BACK", tab: None })
++                Some(Rows { head: "STAGE".to_owned(), rows, count, first, cursor, keys: "A CHOOSE    B BACK", tab: None, note: String::new() })
+             }
+             OP_EXTRAS if gallery_characters(read) => {
+                 let extras = read(OP_EXTRAS_OBJECT);
+@@ -387,7 +416,7 @@ impl Rows {
+                         Line { ours: if label.is_empty() { "-" } else { "" }, label, mark: if cost == 0 { String::new() } else { format!("GP {cost}") }, dim: cost == 0 }
+                     })
+                     .collect();
+-                Some(Rows { head: "GALLERY".to_owned(), rows, count, first, cursor, keys: "A VIEW    B BACK", tab: None })
++                Some(Rows { head: "GALLERY".to_owned(), rows, count, first, cursor, keys: "A VIEW    B BACK", tab: None, note: String::new() })
+             }
+             OP_SHOP => {
+                 let shop = Some(read(OP_SHOP_OBJECT)).filter(|&shop| shop != 0)?;
+@@ -405,7 +434,7 @@ impl Rows {
+                         Line { ours: "", label, mark: if owned == 0 { String::new() } else { format!("x {owned}") }, dim: false }
+                     })
+                     .collect();
+-                Some(Rows { head: format!("ITEM SHOP    {} P", read(shop + OP_SHOP_POINTS)), rows, count, first, cursor, keys: "A BUY    B BACK", tab: None })
++                Some(Rows { head: format!("ITEM SHOP    {} P", read(shop + OP_SHOP_POINTS)), rows, count, first, cursor, keys: "A BUY    B BACK", tab: None, note: String::new() })
+             }
+             _ => None,
+         }
+@@ -786,6 +815,23 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                     canvas.text(right - 14.0, y + (high - 4.0) / 2.0 + 0.5, Align2::RIGHT_CENTER, &row.mark, 10.0, if on { INK } else { GOLD });
+                 }
+             }
++            // the game's sentence about the row under the cursor, in two lines at most
++            if let Some(sentence) = names.and_then(|names| names.labelled(&list.note)).filter(|_| !list.note.is_empty()) {
++                let (room, size) = (right - left - 12.0, 8.5);
++                let mut lines = vec![String::new()];
++                for word in sentence.replace("^n", " ").split_whitespace() {
++                    let (second, last) = (lines.len() > 1, lines.last_mut().unwrap());
++                    let longer = if last.is_empty() { word.to_owned() } else { format!("{last} {word}") };
++                    if canvas.width(&longer, size) > room && !last.is_empty() && !second {
++                        lines.push(word.to_owned());
++                    } else {
++                        *last = longer;
++                    }
++                }
++                for (at, line) in lines.iter().enumerate() {
++                    fitted(&canvas, left + 2.0, ROWS_TOP + SHOWN as f32 * ROW + 5.0 + at as f32 * 11.0, Align2::LEFT_CENTER, line, size, WHITE, room);
++                }
++            }
+             if let Some(tab) = list.tab {
+                 let y = ROWS_TOP + SHOWN as f32 * ROW + 2.0;
+                 for (index, name) in ["ALL", "1", "2", "3", "4", "5", "6", "7"].into_iter().enumerate() {
+@@ -1072,6 +1118,26 @@ mod tests {
+         assert_eq!(Pause::read(&mut memory.read()).unwrap().entries(), &[0, 0, PAUSE_ON]);
+     }
+ 
++    #[test]
++    fn one_piece_s_main_menu_as_rows() {
++        use std::collections::HashMap;
++        let mut memory: HashMap<u32, u32> = HashMap::new();
++        assert_eq!(Rows::read(OP_MAIN, 15, &mut |_| 0), None, "the scene b4 its menu is made");
++        let menu = 0x0810_0000;
++        memory.insert(OP_MAIN_MENU, menu);
++        memory.insert(OP_MAIN_CURSOR, 3);
++        let rows = Rows::read(OP_MAIN, 15, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap();
++        assert_eq!((rows.head.as_str(), rows.count, rows.cursor, rows.rows.len()), ("MAIN MENU", 8, 2, 8));
++        assert_eq!((rows.rows[2].ours, rows.note.as_str()), ("VS BATTLE", "ModeText_Vsbattle"));
++        assert!(rows.rows.iter().all(|row| !row.dim && row.label.is_empty()));
++        // Grand Online locked, and the cursor on Back (B's and a finger's): the list has no row for it
++        memory.insert(menu + (OP_MAIN_LOCKED & !3), 1 << 8);
++        memory.insert(OP_MAIN_CURSOR, 9);
++        let rows = Rows::read(OP_MAIN, 15, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap();
++        assert_eq!(rows.rows.iter().map(|row| row.dim).collect::<Vec<_>>(), [false, true, false, false, false, false, false, false]);
++        assert_eq!((rows.cursor, rows.note.as_str()), (7, "ModeText_Senseki"));
++    }
++
+     #[test]
+     fn one_piece_s_gallery_and_shop_as_rows() {
+         use std::collections::HashMap;
+-- 
+2.55.0.windows.2
+

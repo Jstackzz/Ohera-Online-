@@ -1,0 +1,336 @@
+From ca3ff2a820ce9ea7a87f199f2e0011d0c879966a Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Wed, 2 Dec 2026 18:45:56 -0500
+Subject: [PATCH 05/81] OPFG: matches of a session: the end of one, another
+ from the kept start state, leaving
+
+The driver notes the session frame that brought the result screen up, asks both
+sides once it is confirmed, loads the start state with the next seeds for another
+match or ends the session and hands the buttons back. A lost line, a refusal or a
+desync end it too. Link struct version 3 (exits counted, `after` gone).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/rollback/link.rs |   4 +-
+ crates/zakuro-core/src/rollback/net.rs  | 174 +++++++++++++++++++++++-
+ 2 files changed, 170 insertions(+), 8 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback/link.rs b/crates/zakuro-core/src/rollback/link.rs
+index 2a38db0..6050449 100644
+--- a/crates/zakuro-core/src/rollback/link.rs
++++ b/crates/zakuro-core/src/rollback/link.rs
+@@ -17,7 +17,6 @@ pub struct GameLink {
+     pub hold: u32,
+     pub quiet: u32,
+     pub input: [u32; 2],
+-    pub after: u32,
+     // game -> host
+     pub started: u32,
+     pub waiting: u32,
+@@ -26,11 +25,12 @@ pub struct GameLink {
+     pub sends: u32,
+     pub gets: [u32; 2],
+     pub results: u32,
++    pub exits: u32,
+     pub problem: u32,
+ }
+ 
+ /// the version of the struct this code knows
+-pub const VERSION: u32 = 2;
++pub const VERSION: u32 = 3;
+ 
+ /// where the lib keeps its GameLink, and the build id it carries
+ /// one lib is one struct: two consoles in a process running the same lib would share it
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index db3449d..0f18150 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -15,9 +15,16 @@
+ //!   OPFG_NET_LOCAL=hid|mash:seed   where the local words come from in a session (hid: the buttons held)
+ //!   OPFG_NET_DELAY=frames, OPFG_NET_WINDOW=frames, OPFG_NET_HASH=frames
+ //!                            the input delay (2), the most frames run on guesses (8), a state hash every so many frames (30)
++//!   OPFG_NET_AFTER=again,leave   what the local player says after each match of a session, in turn (leave after the last);
++//!                            w/o it A is another match and B is leaving, w/ the buttons, or leaving when made up
+ //!   OPFG_NET_PACE=1          ticks at 60 a second by itself (the harness does not pace, the app does)
+ //!   OPFG_SIM=regions         what the state hash covers (see regions.rs); all writable memory w/o it
+-//!   OPFG_NET_LOG=file        the confirmed words (`w`), the final state hashes (`h`) and what it all cost (`#`)
++//!   OPFG_NET_LOG=file        each match (`m number seeds`), the confirmed words (`w`), the final state hashes (`h`) and
++//!                            what it all cost (`#`)
++//!
++//! after a match of a session: the result screen runs on in the session until both sides said what they want. two times
++//! "again" loads the state the first match started from w/ the next seeds; anything else, or the screen ending by itself,
++//! ends the session, and the game's result screen leads to the character select of versus CPU (the lib's doing)
+ 
+ use std::fs::File;
+ use std::io::Write;
+@@ -33,6 +40,10 @@ use crate::{FrameOutcome, System};
+ 
+ /// passes the battle scene has to have spent in its wait b4 the fight is started: by then it runs every frame
+ const WAITED: u32 = 2;
++/// ms of nothing heard after which the other side counts as gone
++const GONE: u64 = 5000;
++/// ticks the result screen shows b4 the local player is asked
++const CHOICE: u64 = 90;
+ 
+ enum Line {
+     Ghost { seed: u64 },
+@@ -92,6 +103,38 @@ pub(crate) struct Net {
+     logged_hashes: usize,
+     last_sent: u32,
+     failed: Option<String>,
++    /// the console as the first match started from it: where another match starts
++    start_state: Option<Vec<u8>>,
++    /// matches started
++    matches: u32,
++    /// the session frame whose last run brought the result screen up, and the one that left it
++    marks: Marks,
++    /// the tick the end of the match became sure at
++    over: Option<u64>,
++    chose: bool,
++    /// what the local player says after each match, when it is not asked w/ the buttons
++    after: Option<Vec<u8>>,
++    last_word: Word,
++    /// the session is over: the game runs on by itself, w/ the buttons
++    left: bool,
++}
++
++/// what the lib counted in the last run of which session frame; a frame taken back and run again w/o it clears it
++#[derive(Default, Clone, Copy)]
++struct Marks {
++    result: Option<u32>,
++    exit: Option<u32>,
++}
++
++/// the seeds of the match after one w/ these
++fn next_seeds(seeds: [[u32; 2]; 2]) -> [[u32; 2]; 2] {
++    let mix = |seed: u32, salt: u32| {
++        let mut x = (seed ^ salt).wrapping_mul(0x9E37_79B9).rotate_left(13) ^ 0x85EB_CA6B;
++        x ^= x >> 16;
++        x = x.wrapping_mul(0xC2B2_AE35);
++        x ^ x >> 13
++    };
++    [[mix(seeds[0][0], 1), mix(seeds[0][1], 2)], [mix(seeds[1][0], 3), mix(seeds[1][1], 4)]]
+ }
+ 
+ fn number(text: &str) -> Option<u64> {
+@@ -197,6 +240,7 @@ struct Console<'a> {
+     sim: Option<&'a Regions>,
+     outcome: FrameOutcome,
+     failed: &'a mut Option<String>,
++    marks: &'a mut Marks,
+ }
+ 
+ impl Console<'_> {
+@@ -221,9 +265,10 @@ impl Game for Console<'_> {
+         }
+     }
+ 
+-    fn run(&mut self, _frame: u32, words: [Word; 2], again: bool) {
++    fn run(&mut self, frame: u32, words: [Word; 2], again: bool) {
+         self.link.input = [words[0] as u32, words[1] as u32];
+         self.link.ready = 1;
++        let (results, exits) = (self.link.results, self.link.exits);
+         // the fight gets its input from the words alone: the same console on both sides, whatever each player holds
+         self.system.set_input(InputState::default());
+         if again {
+@@ -235,6 +280,13 @@ impl Game for Console<'_> {
+         } else {
+             self.outcome = self.system.run_frame_plain();
+         }
++        for (mark, rose) in [(&mut self.marks.result, self.link.results != results), (&mut self.marks.exit, self.link.exits != exits)] {
++            if rose {
++                *mark = Some(frame);
++            } else if *mark == Some(frame) {
++                *mark = None;
++            }
++        }
+     }
+ 
+     fn hash(&mut self) -> u64 {
+@@ -298,6 +350,14 @@ impl Net {
+             logged_hashes: 0,
+             last_sent: u32::MAX,
+             failed: None,
++            start_state: None,
++            matches: 0,
++            marks: Marks::default(),
++            over: None,
++            chose: false,
++            after: var("OPFG_NET_AFTER").map(|after| after.split(',').map(|word| if word.trim() == "again" { 1 } else { 2 }).collect()),
++            last_word: NEUTRAL,
++            left: false,
+         }))
+     }
+ 
+@@ -327,7 +387,15 @@ impl Net {
+             self.seeds,
+             String::from_utf8_lossy(&link.build)
+         ));
++        self.matches = 1;
++        self.write(format!("m 1 {:08x} {:08x} {:08x} {:08x}", self.seeds[0][0], self.seeds[0][1], self.seeds[1][0], self.seeds[1][1]));
+         let (side, hash_every) = (self.side as usize, self.hash_every);
++        // kept for another match of a session; taken in every kind of play, so all of them go on from the same memory
++        // (saving brings down what the host GPU drew)
++        match system.save_state() {
++            Ok(state) => self.start_state = matches!(self.play, Play::Session(..)).then_some(state),
++            Err(error) => log::error!("no state kept for another match, {error}"),
++        }
+         if let Play::Session(spec, live) = &mut self.play {
+             if !system.rollback_start(spec.window as usize + 2) {
+                 self.failed = Some("the system does not note writes to memory here, no checkpoints, no session".into());
+@@ -361,6 +429,9 @@ impl Net {
+ 
+     fn frame(&mut self, system: &mut System) -> FrameOutcome {
+         let Some(mut link) = system.link else { return system.run_frame_plain() };
++        if self.left {
++            return system.run_frame_plain();
++        }
+         link.net = 1;
+         link.side = self.side;
+         link.seed = self.seeds;
+@@ -373,18 +444,31 @@ impl Net {
+         if let Some(failed) = self.failed.take() {
+             log::error!("{failed}");
+             self.write(format!("# FAILED: {failed}"));
++            // the fight goes on w/ the local player alone, and the result screen leads out
++            system.rollback_stop();
+             self.play = Play::Probe;
+         }
+         link.ready = 1;
+         let mut play = std::mem::replace(&mut self.play, Play::Probe);
+         let outcome = match &mut play {
+             Play::Probe => {
++                // the local side gets the word the host makes of the buttons, the game's own for them is logged beside it
++                let input = system.input();
++                let mine = encode(&input);
+                 link.input = [NEUTRAL as u32; 2];
++                link.input[self.side as usize] = mine as u32;
+                 let outcome = system.run_frame_plain();
+                 if link.sent != self.last_sent {
+                     self.last_sent = link.sent;
+-                    let input = system.input();
+-                    self.write(format!("s {} {:04x} side {} buttons {:08x} touch {:?}", self.frame, link.sent, link.sent_side, input.buttons.bits(), input.touch));
++                    self.write(format!(
++                        "s {} {:04x} side {} buttons {:08x} touch {:?} host {mine:04x}{}",
++                        self.frame,
++                        link.sent,
++                        link.sent_side,
++                        input.buttons.bits(),
++                        input.touch,
++                        if link.sent == mine as u32 || link.sent == 0 { "" } else { " DIFFERENT" }
++                    ));
+                 }
+                 self.frame += 1;
+                 outcome
+@@ -425,11 +509,15 @@ impl Net {
+             Local::Mash(source) => source.word(live.peer.frame() + delay),
+         };
+         let held = system.input();
+-        let mut console = Console { system, link, sim: self.sim.as_ref(), outcome: FrameOutcome::Completed, failed: &mut self.failed };
++        let mut console =
++            Console { system, link, sim: self.sim.as_ref(), outcome: FrameOutcome::Completed, failed: &mut self.failed, marks: &mut self.marks };
+         let tick = live.peer.tick(&mut console, &mut live.link, word, now);
+         let outcome = console.outcome;
+         system.set_input(held);
+         if let Some(ghost) = &mut live.ghost {
++            if ghost.peer.decision() == Some(1) {
++                ghost.peer.next_match();
++            }
+             let word = ghost.source.word(ghost.peer.frame() + ghost.peer.config.delay);
+             ghost.peer.tick(&mut Nothing, &mut ghost.link, word, now);
+         }
+@@ -458,6 +546,10 @@ impl Net {
+         if let Some(refused) = live.peer.refused.take() {
+             self.failed = Some(format!("the other side was refused: {refused}"));
+         }
++        if live.real_time && live.peer.silence(now).is_some_and(|silence| silence > GONE) {
++            self.failed.get_or_insert(format!("nothing heard from the other side for {} s", GONE / 1000));
++        }
++        self.after_match(system, link, live, encode(&held));
+         if live.real_time && (tick == Tick::Waited || self.pace) {
+             // a tick is a sixtieth of a second: a frame that did not run leaves the time for the other side to catch up
+             let due = self.began + Duration::from_micros((self.ticks + 1) * 1_000_000 / 60);
+@@ -467,9 +559,79 @@ impl Net {
+         outcome
+     }
+ 
++    /// the end of a match and what follows it
++    fn after_match(&mut self, system: &mut System, mut link: Link, live: &mut Live, held: Word) {
++        let sure = live.peer.confirmed();
++        let fresh = held & !self.last_word;
++        self.last_word = held;
++        let Some(over) = self.over else {
++            if let Some(end) = self.marks.result.filter(|&end| end < sure) {
++                self.over = Some(self.ticks);
++                self.write(format!("# match {} is over w/ frame {end}, at tick {}", self.matches, self.ticks));
++            }
++            return;
++        };
++        let waited = self.ticks - over;
++        if !self.chose {
++            let choice = match &self.after {
++                Some(list) => (waited >= CHOICE).then(|| list.get(self.matches as usize - 1).copied().unwrap_or(2)),
++                None if live.ghost.is_some() => (waited >= CHOICE).then_some(2),
++                // the buttons: a new press of A for another match, of B to leave
++                None => (waited >= CHOICE).then_some(fresh).and_then(|fresh| if fresh & 0x40 != 0 { Some(1) } else if fresh & 0x80 != 0 { Some(2) } else { None }),
++            };
++            if let Some(choice) = choice {
++                live.peer.choose(choice);
++                self.chose = true;
++                self.write(format!("# the local player says {} at tick {}", if choice == 1 { "again" } else { "leave" }, self.ticks));
++                if let Some(ghost) = &mut live.ghost {
++                    ghost.peer.choose(choice);
++                }
++            }
++        }
++        let ended = self.marks.exit.is_some_and(|exit| exit < sure);
++        match live.peer.decision() {
++            Some(1) if self.start_state.is_some() => {
++                let state = self.start_state.take().expect("checked");
++                match system.load_state(&state) {
++                    Ok(()) => {
++                        self.seeds = next_seeds(self.seeds);
++                        link.seed = self.seeds;
++                        link.input = [NEUTRAL as u32; 2];
++                        live.peer.next_match();
++                        self.matches += 1;
++                        self.logged_words = 0;
++                        self.logged_hashes = 0;
++                        self.marks = Marks::default();
++                        self.over = None;
++                        self.chose = false;
++                        self.write(format!(
++                            "m {} {:08x} {:08x} {:08x} {:08x}",
++                            self.matches, self.seeds[0][0], self.seeds[0][1], self.seeds[1][0], self.seeds[1][1]
++                        ));
++                    }
++                    Err(error) => self.failed = Some(format!("no other match, {error}")),
++                }
++                self.start_state = Some(state);
++            }
++            Some(_) => self.leave(system, link, "both sides said what they want"),
++            None if ended => self.leave(system, link, "the result screen ended by itself"),
++            None => {}
++        }
++    }
++
++    /// the session is over: the game goes on w/ the buttons, and its result screen leads to the menus
++    fn leave(&mut self, system: &mut System, mut link: Link, why: &str) {
++        self.left = true;
++        link.net = 0;
++        link.input = [NEUTRAL as u32; 2];
++        system.rollback_stop();
++        self.start_state = None;
++        self.write(format!("# the session ends at tick {}: {why}", self.ticks));
++    }
++
+     /// what the session did so far, in a line
+     pub(crate) fn report(&self) -> String {
+-        let mut line = format!("# tick {} frame {}", self.ticks, self.frame);
++        let mut line = format!("# tick {} match {} frame {}", self.ticks, self.matches, self.frame);
+         if let Play::Session(_, Some(live)) = &self.play {
+             let stats = &live.peer.stats;
+             line += &format!(
+-- 
+2.55.0.windows.2
+

@@ -1,0 +1,1330 @@
+From f1be27f099bc8195245c440d9392e5fdbb5d4e6e Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Fri, 4 Dec 2026 12:47:26 -0500
+Subject: [PATCH 32/81] OPFG: the after-match menu in the game, the game's own
+ menu sounds
+
+After a match's result the game keeps its own result screen for six
+seconds (a `hold`, `park` or `ask` of the launcher is claimed at once
+and done when the time is over), then draws the after-match menu over
+the top screen: REMATCH, CHARACTER SELECT, LEAVE, the score, what the
+next match is, the other player's choice and the time left, as the
+launcher's `ask` line carries them (docs\LAUNCHER.md 4.5 in the OPFG
+repository). Pad and stick move it; the choice goes back on the status
+line. `start ... again=1` plays the last team on the last stage again
+straight from there; w/o it the game goes to its character select.
+A launcher whose ask has no `match=` says neither: then the player's
+own choice decides.
+
+A press on the online menu, the MATCH FOUND box or the after-match menu
+asks the library for one of the game's own menu sounds through the byte
+0x00526A03 (the override of 0x001F70C8 in the OPFG repository plays it;
+a library w/o it leaves the byte alone).
+
+A test's key script knows CARD2 and CARD3, the buttons of the second
+and third card.
+
+The example online_picture draws the after-match menu (after=) and can
+read the letters out of the game's image (game=).
+---
+ crates/zakuro/examples/online_picture.rs |  32 +-
+ crates/zakuro/src/lib.rs                 |  55 ++-
+ crates/zakuro/src/link.rs                | 267 +++++++++--
+ crates/zakuro/src/online.rs              | 565 +++++++++++++++++++++++
+ 4 files changed, 871 insertions(+), 48 deletions(-)
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index 8385bc0..f360956 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -2,22 +2,26 @@
+ //!
+ //!     online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>]
+ //!                    [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>]
++//!                    [after="<the ask line's keys>" [chosen=rematch|select|leave] [left=<seconds>]]
++//!                    [game=<game.cxi>]
+ //!
+ //! frame.png is both screens as the harness saves them (the top one over the bottom one, at any whole scale): the
+ //! main menu for the menu itself, the character select w/ select=1 (what is drawn over that screen while a search
+-//! runs). ui= is the launcher's `ui.json`; w/o it, or w/ client=, the screen is the one for nobody at the other
++//! runs), the game's result screen w/ after= (the after-match menu: the words of the launcher's `ask` line w/o
++//! the `ask`, cursor= its row, frame= how long it has been up, left= the seconds on its clock). ui= is the launcher's `ui.json`; w/o it, or w/ client=, the screen is the one for nobody at the other
+ //! end. font= is the game's menu font out of the player's own game (romfs data_n3ds/layout): w/ it the letters
+-//! are the game's, as in the window; w/o it the window's stand-ins. egui runs here as in the window, its
++//! are the game's, as in the window; w/o it the window's stand-ins. game= reads that font out of the game's image
++//! itself, as the app does. egui runs here as in the window, its
+ //! triangles are filled in software: what is written is the top screen as the window shows it, but for the
+ //! font's fallbacks (the window adds the system's fonts for Japanese, which this text has none of)
+ 
+ use egui::epaint::Primitive;
+-use zakuro::online::{Client, Menu, Select};
++use zakuro::online::{After, Asked, Client, Menu, Select};
+ 
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     if args.len() < 2 {
+-        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>]");
++        eprintln!("online_picture <frame.png> <out.png> [ui=<ui.json>] [page=top|settings] [cursor=<row>] [frame=<n>] [client=alone|silent] [select=1] [picking=1] [font=<LayoutFont.bffnt>] [after=\"<ask keys>\" [chosen=<choice>] [left=<seconds>]]");
+         std::process::exit(2);
+     }
+     let named = |name: &str| args[2..].iter().find_map(|piece| piece.strip_prefix(name)?.strip_prefix('='));
+@@ -39,8 +43,21 @@ fn main() {
+         let data = std::fs::read(file).unwrap_or_else(|error| panic!("{file}: {error}"));
+         zakuro::font::Font::parse(&data).unwrap_or_else(|| panic!("{file}: not the game's menu font"))
+     });
++    if let Some(game) = named("game") {
++        let title = zakuro_fs::Title::load(game).unwrap_or_else(|error| panic!("{game}: {error}"));
++        letters = Some(zakuro::font::Font::load(&title).unwrap_or_else(|| panic!("{game}: no {} in it", zakuro::font::FILE)));
++    }
+     let select = (named("select") == Some("1")).then(|| Select::of(ui.as_ref(), client, named("picking") == Some("1"), &menu));
+ 
++    let after = named("after").map(|line| {
++        let keys: Vec<(String, String)> = line.split_whitespace().filter_map(|piece| piece.split_once('=')).map(|(key, value)| (key.to_string(), value.to_string())).collect();
++        let asked = Asked::parse(&keys).unwrap_or_else(|| panic!("after= takes the keys of an ask line (id=, secs=, ...)"));
++        // w/o frame= it has been up for a while: all of it shows and it takes presses
++        let frames = named("frame").map_or(600, |_| number("frame") as u32);
++        let left = named("left").map_or(asked.secs, |_| number("left") as u32);
++        (After::at(number("cursor") as usize, frames).view(&asked, named("chosen"), left), (frames as f32 / zakuro::online::COMES_IN as f32).min(1.0))
++    });
++
+     let frame = image::open(&args[0]).unwrap_or_else(|error| panic!("{}: {error}", args[0])).to_rgb8();
+     let scale = frame.width() as f32 / 400.0;
+     let mut top = image::imageops::crop_imm(&frame, 0, 0, frame.width(), (240.0 * scale) as u32).to_image();
+@@ -59,9 +76,10 @@ fn main() {
+             if let Some(font) = &mut letters {
+                 font.texture(ui.ctx());
+             }
+-            match &select {
+-                Some(select) => zakuro::online::paint_select(&painter, screen, select, letters.as_ref()),
+-                None => zakuro::online::paint(&painter, screen, &view, 1.0, letters.as_ref()),
++            match (&after, &select) {
++                (Some((view, shown)), _) => zakuro::online::paint_after(&painter, screen, view, *shown, letters.as_ref()),
++                (None, Some(select)) => zakuro::online::paint_select(&painter, screen, select, letters.as_ref()),
++                (None, None) => zakuro::online::paint(&painter, screen, &view, 1.0, letters.as_ref()),
+             }
+         });
+         for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b33e502..88b22b5 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -149,6 +149,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         online: None,
+         online_held: false,
+         online_menu: online::Menu::default(),
++        after_menu: online::After::default(),
+         online_last: online::Pad::default(),
+         letters: None,
+         letters_asked: false,
+@@ -506,6 +507,8 @@ struct App {
+     online_held: bool,
+     /// OPFG: the online menu's own state, and the pad as it was a frame ago on the select of a search
+     online_menu: online::Menu,
++    /// OPFG: the after-match menu's own state
++    after_menu: online::After,
+     online_last: online::Pad,
+     /// OPFG: the game's own menu font for it, read from the game's files when the menu first comes up
+     letters: Option<font::Font>,
+@@ -1260,7 +1263,7 @@ impl App {
+         }
+         self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
+         // the menu's letters, once: the game's own where its font is in its files
+-        if (up || self.link.as_ref().is_some_and(|link| link.online_select())) && !self.letters_asked {
++        if (up || self.link.as_ref().is_some_and(|link| link.online_select() || link.after().is_some())) && !self.letters_asked {
+             self.letters_asked = true;
+             self.letters = self.game.as_ref().and_then(|game| font::Font::load(game.system.title.as_ref()?));
+             match &self.letters {
+@@ -1779,13 +1782,36 @@ impl App {
+         let client = self.link.as_ref().map_or(online::Client::Alone, |link| link.client());
+         let pad = online::Pad::of(&input);
+         let last = std::mem::replace(&mut self.online_last, pad);
+-        if let Some(frames) = self.online {
++        // the game's own menu sound for a press on a screen of ours
++        let mut sound = None;
++        // the after-match menu b4 everything else: it is up over the game's result screen (or wherever the game
++        // was held), has the pad, and the game gets a still one
++        let after = self.link.as_ref().and_then(|link| link.after());
++        if let Some((asked, chosen, _)) = after {
++            input = zakuro_core::services::hid::InputState::default();
++            if self.after_menu.id() != asked.id {
++                self.after_menu.open(&asked);
++                // the fight scene's bit that keeps the menus' sounds from starting (docs\engine in the OPFG repository)
++                let muted = game.system.memory.peek32(online::SOUND_MUTED.0) & online::SOUND_MUTED.1 != 0;
++                log::info!(target: "opfg::online", "the after-match menu is up: {} (the game's menu sounds {})", asked.id, if muted { "are muted by the fight scene" } else { "play" });
++            }
++            if let (Some(choice), Some(link)) = (self.after_menu.press(pad, &asked, chosen.as_deref()), &mut self.link) {
++                link.choose(&mut game.system, choice);
++                // the game doesn't get that press where the choice takes it (the character select)
++                self.online_held = true;
++            }
++            sound = self.after_menu.take_sound();
++        } else if self.link.as_ref().is_some_and(|link| link.result_shows()) {
++            // the result screen is to be seen: no button ends it
++            input = zakuro_core::services::hid::InputState::default();
++        } else if let Some(frames) = self.online {
+             input = zakuro_core::services::hid::InputState::default();
+             // the menu takes the pad once it is drawn
+             let act = match frames > online::COMES_AFTER {
+                 true => self.online_menu.press(pad, self.link.as_ref().and_then(|link| link.ui()), client),
+                 false => None,
+             };
++            sound = self.online_menu.take_sound();
+             match act {
+                 Some(online::Act::Close) => {
+                     self.online = None;
+@@ -1820,12 +1846,17 @@ impl App {
+                     _ => None,
+                 };
+                 if let Some(answer) = answer {
++                    sound = Some(if answer == "accept" { online::Sound::Choose } else { online::Sound::Back });
+                     link.ask(answer);
+                     // the game's select doesn't get that press
+                     self.online_held = true;
+                 }
+             }
+         }
++        // the library plays it in the frame that runs now (a library w/o that override leaves the byte alone)
++        if let Some(sound) = sound {
++            game.system.memory.write_bytes(online::SOUND, &[sound as u8]);
++        }
+         // OPFG: a card's button: alone it switches to the card's fighter, after a quarter circle it calls one of the
+         // card's two assists (decision 33). what it comes to is a touch, so a session's word and a recording carry it
+         if game.replay.is_none() {
+@@ -1835,7 +1866,9 @@ impl App {
+                 scene::Showing::Fight { paused: false } => cards::Fight::read(&mut |addr| game.system.memory.peek32(addr), team),
+                 _ => None,
+             };
+-            if let Some(press) = self.cards.frame(&mut input, self.keyboard.cards() | pads, fight) {
++            // a test's script presses them too (`keys seq=…:CARD2`)
++            let keys = self.link.as_ref().map_or(0, |link| link.cards());
++            if let Some(press) = self.cards.frame(&mut input, self.keyboard.cards() | pads | keys, fight) {
+                 log::info!(target: "opfg::cards", "{press}");
+             }
+         }
+@@ -2101,6 +2134,13 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (online::Select::of(link.ui(), link.client(), link.picking(), &self.online_menu), top))
+         });
++        // OPFG: the after-match menu, over the top screen
++        let after = self.link.as_ref().filter(|_| self.game.is_some()).and_then(|link| link.after()).zip(self.window.as_ref()).and_then(|((asked, chosen, left), window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            let shown = (self.after_menu.frames() as f32 / online::COMES_IN as f32).min(1.0);
++            top.filter(|_| self.orientation == Orientation::North && self.after_menu.id() == asked.id).map(|top| (self.after_menu.view(&asked, chosen.as_deref(), left), top, shown))
++        });
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
+@@ -2166,6 +2206,15 @@ impl App {
+                         }
+                         online::paint_select(&painter, top, select, letters.as_ref());
+                     }
++                    if let Some((view, top, shown)) = &after {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        online::paint_after(&painter, top, view, *shown, letters.as_ref());
++                    }
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index ea5adbb..2ee3b6e 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -14,7 +14,7 @@ use zakuro_core::rollback::{Choice, End, SessionSetup, SessionState, Team};
+ use zakuro_core::services::hid::{InputState, PadState};
+ use zakuro_core::{Config, FrameOutcome, System};
+ 
+-use crate::online::Client;
++use crate::online::{Asked, Client};
+ 
+ /// the console's clock at boot, the one the harness runs w/ (tools\build\drive.py, netplay\tools\rb.py)
+ const CLOCK: u64 = 3_900_000_000_000;
+@@ -47,8 +47,13 @@ const UI_EVERY: Duration = Duration::from_millis(200);
+ const SILENT: Duration = Duration::from_secs(5);
+ /// on the select for online w/ no search and no series for that long: back to the online menu
+ const NO_SEARCH: Duration = Duration::from_secs(3);
+-/// the after-match menu isn't drawn yet: its answer is given by itself, that long after it was asked
++/// a test's answer to the after-match menu (`test=` in the ask) is given by itself, that long after the menu came up
+ const ANSWER_AFTER: Duration = Duration::from_secs(1);
++/// w/ the launcher's menu contract the game's own result screen is seen for that long: a `hold` or a `park` that
++/// comes sooner is done when it is over (the launcher sends one about a second after the result)
++const RESULT_SHOW: Duration = Duration::from_secs(6);
++/// LEAVE on the after-match menu waits that long for the launcher's `park`, then the game goes by itself
++const LEAVE_ALONE: Duration = Duration::from_secs(3);
+ /// the game's pointer to the stage select's screen object, and in it the cursor of its list: the row on the screen in
+ /// the first byte, how far the list is scrolled in the second. their sum is the stage's id, 0 to 14: it is what the game
+ /// writes into the object's byte 0x251 when A is pressed there, and that byte is what its exit takes (seen w/ the
+@@ -62,7 +67,8 @@ const BLOCK: usize = 0x8000;
+ 
+ pub type Press = (u64, PadState, Option<(u16, u16)>);
+ 
+-/// `300:A,420:DOWN+A,500:@160x120`, as the harness reads ZAKURO_INPUT
++/// `300:A,420:DOWN+A,500:@160x120`, as the harness reads ZAKURO_INPUT. `CARD2` and `CARD3` are the buttons of the
++/// second and third card (`card_presses` has those: here they are a press of nothing)
+ pub fn presses(spec: &str) -> Vec<Press> {
+     spec.split(',')
+         .filter_map(|entry| {
+@@ -86,6 +92,7 @@ pub fn presses(spec: &str) -> Vec<Press> {
+                     "DOWN" => PadState::DOWN,
+                     "LEFT" => PadState::LEFT,
+                     "RIGHT" => PadState::RIGHT,
++                    "CARD2" | "CARD3" => PadState::empty(),
+                     _ => return None,
+                 };
+             }
+@@ -94,6 +101,23 @@ pub fn presses(spec: &str) -> Vec<Press> {
+         .collect()
+ }
+ 
++/// the cards' buttons of a script, `509:CARD2,530:DOWN+CARD3`: the frame and the bits `Cards::frame` takes (bit 0 the
++/// second card's button, bit 1 the third's)
++pub fn card_presses(spec: &str) -> Vec<(u64, u8)> {
++    spec.split(',')
++        .filter_map(|entry| {
++            let (frame, buttons) = entry.trim().split_once(':')?;
++            let bits = buttons.split('+').fold(0, |bits, name| bits | match name { "CARD2" => 1, "CARD3" => 2, _ => 0 });
++            (bits != 0).then_some((frame.parse().ok()?, bits))
++        })
++        .collect()
++}
++
++/// the cards' buttons a script holds at a frame, each for six frames as the rest
++pub fn cards_held(presses: &[(u64, u8)], frame: u64) -> u8 {
++    presses.iter().filter(|(start, _)| (*start..*start + 6).contains(&frame)).fold(0, |all, (_, bits)| all | bits)
++}
++
+ /// what a list of presses holds at a frame, each for six frames
+ pub fn held(presses: &[Press], frame: u64) -> InputState {
+     let held = || presses.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
+@@ -223,6 +247,9 @@ pub struct GameLink {
+     second_boot: bool,
+     /// presses a test put in for the player (the `keys` command w/ OPFG_TEST_KEYS), and the frame they are at
+     keys: Option<(u64, Vec<Press>)>,
++    /// the cards' buttons of that script, and what it holds of them in this frame
++    key_cards: Vec<(u64, u8)>,
++    carded: u8,
+     /// the game has to boot again, the app does it
+     pub reboot: bool,
+     /// the side the local player has in the session begun last
+@@ -250,11 +277,25 @@ pub struct GameLink {
+     online_select: bool,
+     /// since when no search and no series was seen there
+     no_search: Option<Instant>,
+-    /// the after-match menu the launcher asked last, its answer, and when that is due; given, it stays on the
+-    /// `ready` line till the next command
+-    asked: String,
+-    answer: Option<(String, Instant)>,
++    /// the after-match menu the launcher asked for (its `ask` line) and when it came, since when the game could
++    /// show it, and the player's choice there: that stays on the `ready` line till the next match or the menu
++    after: Option<(Asked, Instant)>,
++    after_up: Option<Instant>,
+     answered: Option<String>,
++    /// since when the last match's result is on the screen, and the `hold` or `park` that came while it is to be seen
++    result_at: Option<Instant>,
++    pending: Option<&'static str>,
++    /// the after-match menu is up over the game's own result screen: the session is over, the game stands there
++    /// w/o the pad, and the status says `ready at=select` (a start is taken, the game goes to the select itself
++    /// when the next match needs a pick)
++    behind: bool,
++    /// LEAVE was taken, the launcher's `park` is waited for since then
++    leaving: Option<Instant>,
++    /// the team and the stage of the session begun last, and whether the match being started plays them again
++    last: Option<(Team, Option<u16>)>,
++    keep: bool,
++    /// the launcher says `again=1` on a start (its asks name the next match)
++    says_again: bool,
+     /// a test presses the player's buttons (OPFG_TEST_KEYS): `keys` in cmd.txt, or a keys.txt of its own
+     test_keys: bool,
+ }
+@@ -292,6 +333,8 @@ impl GameLink {
+             waiting: None,
+             second_boot: false,
+             keys: None,
++            key_cards: Vec::new(),
++            carded: 0,
+             reboot: false,
+             side: 0,
+             quit: false,
+@@ -307,9 +350,16 @@ impl GameLink {
+             open: var("OPFG_ONLINE_OPEN").is_some_and(|value| value == "1"),
+             online_select: false,
+             no_search: None,
+-            asked: String::new(),
+-            answer: None,
++            after: None,
++            after_up: None,
+             answered: None,
++            result_at: None,
++            pending: None,
++            behind: false,
++            leaving: None,
++            last: None,
++            keep: false,
++            says_again: false,
+             test_keys: var("OPFG_TEST_KEYS").is_some(),
+         };
+         link.session = var("OPFG_SESSION_DIR").map(PathBuf::from).or_else(|| link.status.parent().map(Path::to_path_buf)).unwrap_or_default();
+@@ -499,14 +549,21 @@ impl GameLink {
+     /// the player's buttons for this frame, as the game gets them: a test's presses in their place. on the stage select
+     /// (the team is picked) only the cursor moves, and A is kept from the game: it says the stage is chosen, the match
+     /// starts from this screen. after that nothing gets through till the match starts
++    /// the cards' buttons a test's script holds in this frame (after `input`), as `Cards::frame` takes them
++    pub fn cards(&self) -> u8 {
++        self.carded
++    }
++
+     /// the team the local player plays: the session's side while one is on, else the first
+     pub fn local_team(&self) -> u32 {
+         if self.at == At::Session { self.side as u32 } else { 0 }
+     }
+ 
+     pub fn input(&mut self, input: &mut InputState) {
++        self.carded = 0;
+         if let Some((frame, presses)) = &mut self.keys {
+             *input = held(presses, *frame);
++            self.carded = cards_held(&self.key_cards, *frame);
+             *frame += 1;
+             if presses.iter().all(|(start, ..)| start + 6 < *frame) {
+                 self.keys = None;
+@@ -549,8 +606,10 @@ impl GameLink {
+         self.armed = false;
+         self.cursor = None;
+         self.picks = system.session_pick().map_or(0, |(count, _)| count);
+-        self.answer = None;
+         self.answered = None;
++        self.result_at = None;
++        self.pending = None;
++        self.leaving = None;
+         self.no_search = None;
+         if !select {
+             self.online_select = false;
+@@ -608,7 +667,48 @@ impl GameLink {
+ 
+     /// the game is on the character select or the stage select of the online menu
+     pub fn online_select(&self) -> bool {
+-        self.online_select && self.select && matches!(self.at, At::Ready | At::Picking)
++        self.online_select && self.select && !self.behind && matches!(self.at, At::Ready | At::Picking)
++    }
++
++    /// the after-match menu, while it is up: what the launcher asked, what the player took there already, and the
++    /// seconds left to choose in. it is up w/ the game at a hold point (over the result screen as a rule) till the
++    /// next match starts, the launcher parks the game, or the player went to the character select from it
++    pub fn after(&self) -> Option<(Asked, Option<String>, u32)> {
++        let (asked, came) = self.after.as_ref()?;
++        let up = self.menus && self.at == At::Ready && self.script.is_none() && self.answered.as_deref() != Some("select");
++        up.then(|| (asked.clone(), self.answered.clone(), (u64::from(asked.secs)).saturating_sub(came.elapsed().as_secs()) as u32))
++    }
++
++    /// the last match's result is on the screen and the game keeps it there: the player's buttons stay out of it
++    /// (the session lets none through, but a session the other side ended first gives them back)
++    pub fn result_shows(&self) -> bool {
++        self.menus && self.at == At::Session && self.result_at.is_some()
++    }
++
++    /// the player's choice on the after-match menu: on the `ready` line, as the launcher reads it. CHARACTER
++    /// SELECT goes to the select at once, to pick while the other player chooses. LEAVE after another choice
++    /// (the launcher takes one a menu) goes out as an ask
++    pub fn choose(&mut self, system: &mut System, choice: &str) {
++        let Some(choice) = self.after.as_ref().and_then(|(asked, _)| asked.allowed(choice)) else { return };
++        if self.at != At::Ready || matches!(self.answered.as_deref(), Some("leave" | "select")) {
++            return;
++        }
++        log::info!(target: "opfg::link", "menu: the after-match menu: {choice}");
++        match choice {
++            "leave" => {
++                if self.answered.is_some() {
++                    self.ask("leave");
++                }
++                self.leaving = Some(Instant::now());
++            }
++            "select" => self.to_select(system),
++            _ if self.answered.is_some() => return,
++            _ => {}
++        }
++        if self.at == At::Ready {
++            self.answered = Some(choice.to_owned());
++            self.say_ready();
++        }
+     }
+ 
+     /// a match is starting and waits for the player's pick there
+@@ -655,12 +755,27 @@ impl GameLink {
+         match self.load(system, "select") {
+             Ok(()) => {
+                 self.online_select = self.menus;
++                self.behind = false;
+                 self.ready(system, true);
+             }
+             Err(error) => self.say(&format!("error {}", plain(&error))),
+         }
+     }
+ 
++    /// the launcher's `hold` after a result. w/ its after-match menu asked for, the menu comes up over the game's
++    /// own result screen: the session is ended (the launcher needs the game's port for the next match), the game
++    /// stays where it is, and the status is the select's, where a start is taken. else to the character select
++    fn hold(&mut self, system: &mut System) {
++        if self.menus && self.after.is_some() && self.at == At::Session && self.result_at.is_some() {
++            system.session_end();
++            self.behind = true;
++            self.online_select = true;
++            self.ready(system, true);
++        } else {
++            self.to_select(system);
++        }
++    }
++
+     /// back to the hold point. w/ the launcher's menu contract that is the online menu: the main menu w/ its cursor
+     /// on Grand Online, our screen up over it, `ready`
+     fn to_menu(&mut self, system: &mut System) {
+@@ -669,6 +784,9 @@ impl GameLink {
+             Ok(()) => {
+                 self.online = self.menus;
+                 self.open = self.menus;
++                self.behind = false;
++                self.after = None;
++                self.after_up = None;
+                 self.ready(system, false);
+             }
+             Err(error) => self.say(&format!("error {}", plain(&error))),
+@@ -710,7 +828,7 @@ impl GameLink {
+         let (queue, series) = (part("queue"), part("series"));
+         let searching = !matches!(queue.as_str(), "" | "idle");
+         let in_series = matches!(series.as_str(), "playing" | "choosing" | "waiting");
+-        if crate::scene::left_select(system) {
++        if !self.behind && crate::scene::left_select(system) {
+             log::info!(target: "opfg::link", "menu: the player went back from the select");
+             if searching {
+                 self.ask("cancel");
+@@ -797,6 +915,7 @@ impl GameLink {
+                 let seq = line.split_whitespace().find_map(|token| token.strip_prefix("seq=")).unwrap_or("");
+                 log::info!(target: "opfg::link", "keys: {seq}");
+                 self.keys = Some((0, presses(seq)));
++                self.key_cards = card_presses(seq);
+             }
+         }
+         if let Some(line) = self.take() {
+@@ -820,8 +939,13 @@ impl GameLink {
+                     // a test's player: presses counted from this frame on, `keys seq=10:DOWN,40:A`
+                     let seq = keys.iter().find(|(key, _)| key == "seq").map_or("", |(_, value)| value.as_str());
+                     self.keys = Some((0, presses(seq)));
++                    self.key_cards = card_presses(seq);
+                 }
+                 (_, None) => self.say("error the game stopped"),
++                // the result screen is to be seen first: done when its time is over
++                ("park" | "hold", Some(_)) if self.result_shows() && self.result_at.is_some_and(|at| at.elapsed() < RESULT_SHOW) => {
++                    self.pending = Some(if verb == "park" { "park" } else { "hold" });
++                }
+                 ("park", Some(system)) => self.to_menu(system),
+                 // w/ the launcher's menu contract a start or a hold is taken at the online screen or on the select,
+                 // not from a player who is elsewhere in the game: the status says `away` again
+@@ -831,35 +955,60 @@ impl GameLink {
+                 }
+                 // already on the character select or the stage select and still picking: the pick under way stays
+                 ("hold", Some(_)) if self.at == At::Ready && self.select && self.staged.is_none() => {}
+-                ("hold", Some(system)) => self.to_select(system),
++                ("hold", Some(system)) => self.hold(system),
+                 ("start", Some(system)) => self.start(system, keys),
+                 ("rematch", Some(system)) => self.rematch(system, keys),
+-                // the menu after a match. w/o the menu contract it is the launcher's own. w/ it the game is to draw it:
+-                // till it does (step 6 of docs\ONLINE-IN-GAME.md) the answer is given by itself, a test's (`test=`)
+-                // or to leave
+-                ("ask", _) if self.menus => {
+-                    let get = |name: &str| keys.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+-                    let id = get("id").unwrap_or("").to_owned();
+-                    if !id.is_empty() && id != self.asked {
+-                        let choice = match get("test") {
+-                            Some("none") => None,
+-                            Some("select") if get("select") != Some("1") => Some("rematch"),
+-                            Some(test @ ("rematch" | "select" | "leave")) => Some(test),
+-                            _ => Some("leave"),
+-                        };
+-                        self.asked = id;
+-                        self.answer = choice.map(|choice| (choice.to_owned(), Instant::now() + ANSWER_AFTER));
++                // the menu after a match. w/o the menu contract it is the launcher's own. w/ it the game draws it
++                // (the app, w/ `after`) once it is at a hold point. the same id again brings what the other took
++                ("ask", _) if self.menus => match (Asked::parse(&keys), &mut self.after) {
++                    // (its seconds are those left now: the clock is set by every line)
++                    (Some(asked), Some((old, came))) if old.id == asked.id => {
++                        *old = asked;
++                        *came = Instant::now();
+                     }
+-                }
++                    (Some(asked), _) => {
++                        self.says_again = asked.next.is_some();
++                        self.after = Some((asked, Instant::now()));
++                        self.after_up = None;
++                        self.leaving = None;
++                        if self.answered.take().is_some() && self.at == At::Ready {
++                            self.say_ready();
++                        }
++                    }
++                    (None, _) => {}
++                },
+                 ("ask", _) => {}
+                 _ => self.say(&format!("error bad command {}", plain(verb))),
+             }
+         }
+         let Some(system) = system else { return };
+-        if self.at == At::Ready && self.answer.as_ref().is_some_and(|(_, due)| Instant::now() >= *due) {
+-            self.answered = self.answer.take().map(|(choice, _)| choice);
+-            log::info!(target: "opfg::link", "menu: the after-match menu is answered by itself: {}", self.answered.as_deref().unwrap_or(""));
+-            self.say_ready();
++        // the result screen was seen: what the launcher asked meanwhile
++        if let Some(what) = self.pending.filter(|_| self.result_at.is_none_or(|at| at.elapsed() >= RESULT_SHOW)) {
++            self.pending = None;
++            log::info!(target: "opfg::link", "the result screen was seen: {what}");
++            match what {
++                "park" => self.to_menu(system),
++                _ => self.hold(system),
++            }
++        }
++        // the after-match menu's answer that nobody presses: a test's, a moment after the menu came up. when the
++        // time runs out the launcher answers for the player (the ask's `default`), the game writes nothing
++        if let Some((asked, _, _)) = self.after() {
++            let up = *self.after_up.get_or_insert_with(Instant::now);
++            if self.answered.is_none() {
++                if !asked.test.is_empty() && up.elapsed() >= ANSWER_AFTER {
++                    log::info!(target: "opfg::link", "menu: the after-match menu is answered by a test: {}", asked.test);
++                    // once: a choice that comes to nothing isn't tried every frame
++                    if let Some((asked, _)) = &mut self.after {
++                        asked.test.clear();
++                    }
++                    self.choose(system, &asked.test);
++                }
++            }
++        }
++        if self.at == At::Ready && self.leaving.is_some_and(|since| since.elapsed() >= LEAVE_ALONE) {
++            log::info!(target: "opfg::link", "menu: no park after LEAVE: back to the online menu");
++            self.to_menu(system);
+         }
+         if self.at == At::Ready && self.online_select && self.select {
+             self.watch_select(system);
+@@ -927,8 +1076,28 @@ impl GameLink {
+                 // a test names the team; a player picks it on the character select, b4 the start or now
+                 let named = get("p1").or(get("p2")).is_some_and(|team| team != "-");
+                 let wait = get("pick").and_then(|seconds| seconds.parse().ok()).unwrap_or(PICK);
++                // a series' next match: `again=1` is the last team again, straight to the fight; w/o it the player
++                // picks. a launcher from b4 that key (its ask named no next match) says neither: then it is this
++                // player's own choice on the after-match menu, a rematch unless they went to the select
++                let keep = match (get("again"), self.says_again) {
++                    (Some("1"), _) => true,
++                    (_, true) => false,
++                    _ => self.behind || self.answered.as_deref() == Some("rematch"),
++                };
++                self.keep = keep && !named && self.last.is_some();
+                 self.match_id = id;
+                 self.start = keys.clone();
++                if self.keep {
++                    log::info!(target: "opfg::link", "the last team again");
++                    return self.begin(system);
++                }
++                if self.behind {
++                    // a new pick, and the game still stands on the result screen
++                    self.to_select(system);
++                    if !(self.at == At::Ready && self.select) {
++                        return;
++                    }
++                }
+                 if self.select && !named && self.staged.is_none() {
+                     self.at = At::Picking;
+                     self.pick_until = Some(Instant::now() + Duration::from_secs(wait));
+@@ -949,15 +1118,22 @@ impl GameLink {
+         // the team: a test's when the start names one (p1, p2), else what the player picked on the game's own character
+         // select since the hold point, else the first fighter alone
+         let named = get(if side == 0 { "p1" } else { "p2" }).filter(|team| *team != "-").and_then(Team::parse);
+-        let team = match (named, self.pick(system)) {
+-            (Some(team), _) => team,
+-            (None, Some(team)) => team,
+-            (None, None) => {
++        let kept = self.last.filter(|_| self.keep);
++        let team = match (named, kept, self.pick(system)) {
++            (Some(team), ..) => team,
++            (None, Some((team, _)), _) => team,
++            (None, None, Some(team)) => team,
++            (None, None, None) => {
+                 log::warn!(target: "opfg::link", "no team picked on the character select: the first fighter alone");
+                 Team::parse("500").expect("a fighter's id")
+             }
+         };
+         log::info!(target: "opfg::link", "the local team: fighters {:?}, assists {:?}", team.fighters, team.assists);
++        // the stage the player chose, a rematch's the last one
++        let stage = match kept {
++            Some((_, stage)) => stage,
++            None => self.staged,
++        };
+         let setup = (|| {
+             Some(SessionSetup {
+                 side,
+@@ -967,7 +1143,7 @@ impl GameLink {
+                 seed: number("seed").unwrap_or(0),
+                 // the stage: a test's key, else the one the player chose on the game's own stage select (the host's is
+                 // the match's, the core carries it in the greeting), else the first
+-                stage: number("stage").map(|stage| stage as u16).or(self.staged).unwrap_or(0),
++                stage: number("stage").map(|stage| stage as u16).or(stage).unwrap_or(0),
+                 rounds: number("rounds").unwrap_or(1) as u8,
+                 time: number("time").unwrap_or(0) as u8,
+                 team,
+@@ -977,6 +1153,14 @@ impl GameLink {
+         })();
+         self.pick_until = None;
+         self.side = side;
++        self.last = Some((team, stage));
++        self.keep = false;
++        self.behind = false;
++        self.after = None;
++        self.after_up = None;
++        self.leaving = None;
++        self.result_at = None;
++        self.pending = None;
+         let Some(setup) = setup else {
+             self.at = At::Ready;
+             return self.say("error bad command start");
+@@ -1041,6 +1225,7 @@ impl GameLink {
+             SessionState::Connecting | SessionState::Loading => self.say(&format!("starting match={id}")),
+             SessionState::InMatch { .. } => {
+                 self.again_after = None;
++                self.result_at = None;
+                 self.say(&format!("in_match match={id}"));
+             }
+             // waiting for the other side's answer to a rematch keeps saying so
+@@ -1052,6 +1237,7 @@ impl GameLink {
+                     Some(_) => (2, 0, 1),
+                     None => (0, 0, 0),
+                 };
++                self.result_at.get_or_insert_with(Instant::now);
+                 self.say(&format!("result winner={winner} p1_rounds={one} p2_rounds={two} match={id}"));
+             }
+             // after a result: the launcher has the result, and parks the game when it's done w/ it
+@@ -1135,6 +1321,11 @@ mod tests {
+         }
+         assert_eq!(presses("500:@160x120")[0], (500, PadState::empty(), Some((160, 120))));
+         assert_eq!(presses("7:DOWN+A")[0], (7, PadState::DOWN | PadState::A, None));
++        // a card's button is a press of nothing for the pad, and its own bit for the cards
++        assert_eq!(presses("3:DOWN,9:CARD2,20:RIGHT+CARD3"), vec![(3, PadState::DOWN, None), (9, PadState::empty(), None), (20, PadState::RIGHT, None)]);
++        let cards = card_presses("3:DOWN,9:CARD2,20:RIGHT+CARD3,22:CARD2");
++        assert_eq!(cards, vec![(9, 1), (20, 2), (22, 1)]);
++        assert_eq!([8, 9, 14, 15, 20, 23, 26, 28].map(|frame| cards_held(&cards, frame)), [0, 1, 1, 0, 2, 3, 1, 0]);
+         let script = presses("10:A,12:DOWN");
+         assert_eq!(held(&script, 9).buttons, PadState::empty());
+         assert_eq!(held(&script, 13).buttons, PadState::A | PadState::DOWN);
+diff --git a/crates/zakuro/src/online.rs b/crates/zakuro/src/online.rs
+index fdfa119..ba150fb 100644
+--- a/crates/zakuro/src/online.rs
++++ b/crates/zakuro/src/online.rs
+@@ -21,6 +21,22 @@ use zakuro_core::services::hid::{InputState, PadState};
+ /// the word that holds the main menu's cursor in its first byte and, in its second, how often Grand Online was
+ /// chosen (the library's count; the game uses the first byte only)
+ pub const ASKED: u32 = 0x0052_6A00;
++/// ours, the next byte of that word: a number written there is one of the game's own menu sounds, which the
++/// library plays in the game's next frame and clears (the override of the main loop's leaf 0x001F70C8 in
++/// overrides\op-jp\opfg_online.c of the OPFG repository)
++pub const SOUND: u32 = 0x0052_6A03;
++/// the word and the bit of the game that keep such a sound from starting: the fight scene sets it
++pub const SOUND_MUTED: (u32, u32) = (0x0068_23C0, 0x0002_0000);
++
++/// the game's menu sounds by that number: the cursor moved, a row was chosen, back, a row that can't be taken
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Sound {
++    Cursor = 1,
++    Choose = 2,
++    Back = 3,
++    Refused = 4,
++}
++
+ /// frames from the choice to the screen: the game fades out, loads its main menu again and fades in (the menu is
+ /// back 3 frames after the count, loaded and half faded in after 50, whole after 100)
+ pub const COMES_AFTER: u32 = 56;
+@@ -166,6 +182,9 @@ pub struct Menu {
+     message: Option<(String, u32)>,
+     said: Option<i64>,
+     frame: u64,
++    /// notes put up so far, and the sound of the last press, till the app takes it
++    notes: u32,
++    sound: Option<Sound>,
+ }
+ 
+ impl Menu {
+@@ -210,10 +229,35 @@ impl Menu {
+ 
+     fn note(&mut self, line: &str) {
+         self.note = Some((line.to_owned(), MESSAGE / 2));
++        self.notes += 1;
+     }
+ 
+     /// one frame of the pad w/ the menu up: what it comes to. a direction held repeats, A and B count once a press
+     pub fn press(&mut self, pad: Pad, ui: Option<&Value>, client: Client) -> Option<Act> {
++        let was = (self.page, self.cursor, self.setting, self.notes);
++        let act = self.pressed(pad, ui, client);
++        // the game's own sound for what the press did
++        let sound = match &act {
++            Some(Act::Close) => Some(Sound::Back),
++            Some(Act::Queue(_)) => Some(Sound::Choose),
++            Some(Act::Ask(line)) if line == "accept" => Some(Sound::Choose),
++            Some(Act::Ask(line)) if line == "decline" || line == "cancel" => Some(Sound::Back),
++            Some(Act::Ask(_)) => Some(Sound::Cursor),
++            None if self.notes != was.3 => Some(Sound::Refused),
++            None if self.page != was.0 => Some(if self.page == Page::Settings { Sound::Choose } else { Sound::Back }),
++            None if (self.cursor, self.setting) != (was.1, was.2) => Some(Sound::Cursor),
++            None => None,
++        };
++        self.sound = sound.or(self.sound);
++        act
++    }
++
++    /// the sound of the last press, once
++    pub fn take_sound(&mut self) -> Option<Sound> {
++        self.sound.take()
++    }
++
++    fn pressed(&mut self, pad: Pad, ui: Option<&Value>, client: Client) -> Option<Act> {
+         let last = std::mem::replace(&mut self.last, pad);
+         if !self.armed {
+             self.armed = !pad.any();
+@@ -494,6 +538,260 @@ impl Select {
+     }
+ }
+ 
++/// the after-match menu as the launcher asks for it: its `ask` line in `cmd.txt` (docs\LAUNCHER.md section 4.5
++/// in the OPFG repository, "The match and after it")
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Asked {
++    /// `<series>/<n>`: a new one is a new menu, the same one again brings what the other player took
++    pub id: String,
++    /// CHARACTER SELECT is this player's to take
++    pub select: bool,
++    /// this player has a say (not a ranked set's winner): w/o it only LEAVE can be taken
++    pub choose: bool,
++    pub ranked: bool,
++    pub opponent: String,
++    pub me: String,
++    /// matches won so far, and what takes a ranked set (0 in Casual)
++    pub mine: u32,
++    pub theirs: u32,
++    pub need: u32,
++    /// what the other player took: `rematch`, `select`, `leave`, or nothing yet
++    pub them: String,
++    /// the other player has no say and waits for this one's choice
++    pub waits: bool,
++    /// what the launcher takes for the player when the time runs out: `rematch` in a ranked set, `leave` in Casual
++    /// (the series ends)
++    pub default: String,
++    /// seconds left to choose in when the line came; every line of the same id sets the clock anew
++    pub secs: u32,
++    /// the number of the match that comes next. a launcher that says it also says on the `start` whether this
++    /// player keeps their team (`again=1`); an older one says neither
++    pub next: Option<u32>,
++    /// a test's choice, taken by itself
++    pub test: String,
++}
++
++impl Asked {
++    /// out of the line's keys, their values decoded
++    pub fn parse(keys: &[(String, String)]) -> Option<Asked> {
++        let get = |name: &str| keys.iter().find(|(key, _)| key == name).map_or("", |(_, value)| value.as_str());
++        let number = |name: &str| get(name).parse::<u32>().unwrap_or(0);
++        let (mine, theirs) = get("wins").split_once('-').map_or((0, 0), |(mine, theirs)| (mine.parse().unwrap_or(0), theirs.parse().unwrap_or(0)));
++        (!get("id").is_empty()).then(|| Asked {
++            id: get("id").to_owned(),
++            select: get("select") == "1",
++            choose: get("choose") != "0",
++            ranked: get("ranked") == "1",
++            opponent: get("opponent").to_uppercase(),
++            me: get("me").to_uppercase(),
++            mine,
++            theirs,
++            need: number("need"),
++            them: get("them").to_owned(),
++            waits: get("waits") == "1",
++            default: get("default").to_owned(),
++            secs: number("secs"),
++            next: get("match").parse().ok(),
++            test: get("test").to_owned(),
++        })
++    }
++
++    /// what a choice comes to for this player: CHARACTER SELECT that isn't theirs is a rematch (the server does
++    /// the same), and w/o a say only leaving counts
++    pub fn allowed(&self, choice: &str) -> Option<&'static str> {
++        match choice {
++            "leave" => Some("leave"),
++            "rematch" | "select" if !self.choose => None,
++            "select" if self.select => Some("select"),
++            "rematch" | "select" => Some("rematch"),
++            _ => None,
++        }
++    }
++}
++
++const AFTER: [(&str, &str); 3] = [("REMATCH", "rematch"), ("CHARACTER SELECT", "select"), ("LEAVE", "leave")];
++/// frames the after-match menu is up b4 it takes a press: the buttons of the fight are still being pressed
++const AFTER_TAKES: u32 = 60;
++
++/// the after-match menu's own state: the cursor, and the pad as it was
++#[derive(Default)]
++pub struct After {
++    /// the ask the menu is up for
++    id: String,
++    cursor: usize,
++    last: Pad,
++    held: u32,
++    armed: bool,
++    /// frames it has been up
++    frames: u32,
++    note: Option<(String, u32)>,
++    /// the sound of the last press, till the app takes it
++    sound: Option<Sound>,
++}
++
++impl After {
++    /// the menu comes up for an ask: the cursor on REMATCH, on LEAVE for a player w/o a say
++    pub fn open(&mut self, asked: &Asked) {
++        *self = After { id: asked.id.clone(), cursor: if asked.choose { 0 } else { 2 }, ..After::default() };
++    }
++
++    /// the ask it is up for
++    pub fn id(&self) -> &str {
++        &self.id
++    }
++
++    /// frames it has been up, for its coming in
++    pub fn frames(&self) -> u32 {
++        self.frames
++    }
++
++    /// one frame of the pad w/ the menu up: the choice it comes to, `rematch`, `select` or `leave`. `chosen` is
++    /// what this player took already: then only LEAVE is left to take. a direction held repeats, A counts once a
++    /// press, and B puts the cursor on LEAVE w/o taking it
++    pub fn press(&mut self, pad: Pad, asked: &Asked, chosen: Option<&str>) -> Option<&'static str> {
++        let was = (self.cursor, self.note.as_ref().map(|(_, left)| *left));
++        let choice = self.pressed(pad, asked, chosen);
++        let noted = self.note.as_ref().map(|(_, left)| *left).is_some_and(|left| was.1.is_none_or(|b4| left > b4));
++        let sound = match choice {
++            Some(_) => Some(Sound::Choose),
++            None if noted => Some(Sound::Refused),
++            None if self.cursor != was.0 => Some(Sound::Cursor),
++            None => None,
++        };
++        self.sound = sound.or(self.sound);
++        choice
++    }
++
++    /// the sound of the last press, once
++    pub fn take_sound(&mut self) -> Option<Sound> {
++        self.sound.take()
++    }
++
++    fn pressed(&mut self, pad: Pad, asked: &Asked, chosen: Option<&str>) -> Option<&'static str> {
++        self.frames += 1;
++        self.note = self.note.take().filter(|(_, left)| *left > 1).map(|(line, left)| (line, left - 1));
++        let last = std::mem::replace(&mut self.last, pad);
++        if !self.armed || self.frames <= AFTER_TAKES {
++            self.armed |= !pad.any();
++            return None;
++        }
++        if chosen == Some("leave") {
++            return None;
++        }
++        let direction = pad.direction();
++        self.held = if direction.is_some() && direction == last.direction() { self.held + 1 } else { 0 };
++        let moved = direction.filter(|_| self.held == 0 || (self.held >= REPEAT_AFTER && (self.held - REPEAT_AFTER) % REPEAT_EVERY == 0));
++        match moved {
++            Some(Direction::Up) => self.cursor = (self.cursor + AFTER.len() - 1) % AFTER.len(),
++            Some(Direction::Down) => self.cursor = (self.cursor + 1) % AFTER.len(),
++            _ => {}
++        }
++        if pad.b && !last.b {
++            self.cursor = AFTER.len() - 1;
++            return None;
++        }
++        if !(pad.a && !last.a) {
++            return None;
++        }
++        let (name, choice) = AFTER[self.cursor];
++        match (choice, chosen) {
++            ("leave", _) => Some("leave"),
++            (_, Some(_)) => None,
++            _ if !asked.choose => {
++                self.note = Some((format!("{} CHOOSES THE NEXT MATCH", asked.opponent), MESSAGE / 2));
++                None
++            }
++            ("select", _) if !asked.select => {
++                self.note = Some((format!("{name} IS NOT YOURS TO TAKE THIS TIME"), MESSAGE / 2));
++                None
++            }
++            _ => Some(choice),
++        }
++    }
++
++    /// the menu as it stands, to draw. `left`: seconds left to choose in
++    pub fn view(&self, asked: &Asked, chosen: Option<&str>, left: u32) -> AfterView {
++        let played = asked.mine + asked.theirs;
++        let title = if asked.ranked { "RANKED SET" } else { "CASUAL" }.to_owned();
++        let me = if asked.me.is_empty() { "YOU" } else { asked.me.as_str() };
++        let score = format!("{me}  {} - {}  {}", asked.mine, asked.theirs, asked.opponent);
++        let coming = asked.next.unwrap_or(played + 1);
++        let next = match (asked.ranked, asked.need) {
++            // a set: what takes it, and where it stands for the match that comes
++            (true, need) if need > 0 => {
++                let point = match (asked.mine + 1 >= need, asked.theirs + 1 >= need) {
++                    (true, true) => "     THE LAST MATCH",
++                    (true, false) => "     YOUR SET POINT",
++                    (false, true) => "     THEIR SET POINT",
++                    _ => "",
++                };
++                format!("FIRST TO {need} WINS     NEXT: MATCH {coming}{point}")
++            }
++            _ => format!("NEXT: MATCH {coming}"),
++        };
++        let rows = AFTER
++            .iter()
++            .map(|(name, choice)| Row {
++                name: (*name).to_owned(),
++                value: if chosen == Some(*choice) { "CHOSEN".to_owned() } else { String::new() },
++                grey: match *choice {
++                    "leave" => chosen == Some("leave"),
++                    "select" => !asked.choose || !asked.select || chosen.is_some(),
++                    _ => !asked.choose || chosen.is_some(),
++                },
++            })
++            .collect();
++        // what the other player does, or what this one waits for
++        let them = match (chosen, asked.them.as_str()) {
++            (Some("leave"), _) => "LEAVING".to_owned(),
++            (_, "leave") => format!("{} LEFT", asked.opponent),
++            (_, "select") => format!("{} WANTS TO CHANGE CHARACTERS", asked.opponent),
++            (Some(_), "rematch") => "THE MATCH STARTS".to_owned(),
++            (None, "rematch") => format!("{} WANTS A REMATCH", asked.opponent),
++            _ if !asked.choose => format!("{} CHOOSES THE NEXT MATCH", asked.opponent),
++            (Some(_), _) => format!("WAITING FOR {}", asked.opponent),
++            _ if asked.waits => format!("{} WAITS FOR YOUR CHOICE", asked.opponent),
++            _ => format!("{} HAS NOT CHOSEN YET", asked.opponent),
++        };
++        // the clock: what it runs to
++        let time = match (chosen, asked.default.as_str()) {
++            (Some(_), _) => String::new(),
++            _ if !asked.choose => String::new(),
++            (None, "rematch") => format!("REMATCH IN {left}"),
++            (None, "leave") => format!("THE SERIES ENDS IN {left}"),
++            _ => format!("{left} S TO CHOOSE"),
++        };
++        let keys = if chosen == Some("leave") { "" } else { "A  CHOOSE" }.to_owned();
++        let foot = self.note.as_ref().map_or(String::new(), |(line, _)| line.clone());
++        AfterView { title, score, next, rows, cursor: self.cursor, them, time, foot, keys, dots: if chosen.is_some() { (self.frames / 20 % 4) as usize } else { 0 } }
++    }
++
++    /// a menu put at a row w/o a pad, for the pictures
++    pub fn at(cursor: usize, frames: u32) -> After {
++        After { cursor, frames, armed: true, ..After::default() }
++    }
++}
++
++/// what the after-match menu shows
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct AfterView {
++    /// the kind of series, on the plate
++    pub title: String,
++    /// both names and the matches each won, and under it what the next match is
++    pub score: String,
++    pub next: String,
++    pub rows: Vec<Row>,
++    pub cursor: usize,
++    /// what the other player took, or who is waited for; `dots` of three are lit while this player waits
++    pub them: String,
++    pub dots: usize,
++    /// the time left, and what it runs to
++    pub time: String,
++    /// a line of the menu's own (a row that can't be taken), and what the buttons do
++    pub foot: String,
++    pub keys: String,
++}
++
+ const GOLD: Color32 = Color32::from_rgb(0xF2, 0xC2, 0x3A);
+ const GOLD_DARK: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x12);
+ const RED: Color32 = Color32::from_rgb(0x8E, 0x10, 0x12);
+@@ -705,6 +1003,55 @@ pub fn paint_select(painter: &Painter, top: Rect, select: &Select, letters: Opti
+     }
+ }
+ 
++/// draws the after-match menu on the top screen: the game's own result screen stays behind it, dimmed. the kind
++/// of series on a plate w/ the clock beside it, the score and what the next match is, the three rows, then what
++/// the other player took. `shown` is 0 to 1 while it comes up
++pub fn paint_after(painter: &Painter, top: Rect, view: &AfterView, shown: f32, letters: Option<&Font>) {
++    let canvas = Canvas::new(painter, top, shown, letters);
++    canvas.fill(0.0, 0.0, 400.0, 240.0, 0.0, INK, 0.45);
++    let (x0, y0, width, height) = (64.0, 20.0, 272.0, 200.0);
++    canvas.framed(x0, y0, width, height, RED_DARK, 0.95);
++    canvas.framed(x0, y0, 124.0, 22.0, GOLD, 1.0);
++    canvas.text(x0 + 62.0, y0 + 11.0, Align2::CENTER_CENTER, &view.title, 13.0, INK);
++    canvas.text_in(x0 + width - 8.0, y0 + 11.0, Align2::RIGHT_CENTER, &view.time, 9.5, GOLD, width - 140.0);
++
++    canvas.text_in(200.0, y0 + 41.0, Align2::CENTER_CENTER, &view.score, 14.0, WHITE, width - 16.0);
++    canvas.text_in(200.0, y0 + 58.0, Align2::CENTER_CENTER, &view.next, 8.5, GOLD, width - 16.0);
++
++    let (rows_at, pitch, row_height, row_x, row_width) = (y0 + 71.0, 25.0, 21.0, x0 + 26.0, width - 52.0);
++    for (index, row) in view.rows.iter().enumerate() {
++        let y = rows_at + index as f32 * pitch;
++        let on = index == view.cursor;
++        canvas.framed(row_x, y, row_width, row_height, if on { GOLD } else { RED }, if on { 1.0 } else { 0.92 });
++        if on {
++            canvas.text(row_x + 8.0, y + row_height / 2.0, Align2::LEFT_CENTER, ">", 12.0, INK);
++        }
++        let color = match (on, row.grey) {
++            (true, false) => INK,
++            (true, true) => GOLD_DARK,
++            (false, false) => WHITE,
++            (false, true) => GREY,
++        };
++        canvas.text_in(row_x + 22.0, y + row_height / 2.0, Align2::LEFT_CENTER, &row.name, 13.0, color, row_width - 32.0);
++        if !row.value.is_empty() {
++            canvas.text(row_x + row_width - 8.0, y + row_height / 2.0, Align2::RIGHT_CENTER, &row.value, 8.5, if on { INK } else { GOLD });
++        }
++    }
++
++    // what the other player took, the dots of a wait beside it
++    let y = rows_at + view.rows.len() as f32 * pitch + 11.0;
++    let room = width - 16.0 - if view.dots > 0 { 36.0 } else { 0.0 };
++    canvas.text_in(200.0 - if view.dots > 0 { 18.0 } else { 0.0 }, y, Align2::CENTER_CENTER, &view.them, 9.5, WHITE, room);
++    if view.dots > 0 {
++        canvas.dots(x0 + width - 40.0, y - 3.0, view.dots);
++    }
++
++    // the foot: the menu's own note at the left, the buttons at the right
++    let foot = y0 + height - 12.0;
++    canvas.text_in(x0 + 8.0, foot, Align2::LEFT_CENTER, &view.foot, 8.5, WHITE, width - 16.0 - canvas.width(&view.keys, 9.0) - 10.0);
++    canvas.text(x0 + width - 8.0, foot, Align2::RIGHT_CENTER, &view.keys, 9.0, GOLD);
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -906,4 +1253,222 @@ mod tests {
+         assert_eq!(encode("60 ms"), "60%20ms");
+         assert_eq!(encode("a_b.c:d-e/f\\g~h"), "a_b.c:d-e/f\\g~h");
+     }
++    fn ask_line(line: &str) -> Asked {
++        let keys: Vec<(String, String)> = line.split_whitespace().filter_map(|token| token.split_once('=')).map(|(key, value)| (key.to_owned(), value.to_owned())).collect();
++        Asked::parse(&keys).expect("an id")
++    }
++
++    /// an after-match menu that is up and takes presses
++    fn after(asked: &Asked) -> After {
++        let mut menu = After::default();
++        menu.open(asked);
++        for _ in 0..=AFTER_TAKES {
++            assert_eq!(menu.press(Pad::default(), asked, None), None);
++        }
++        menu
++    }
++
++    fn tap_after(menu: &mut After, pad: Pad, asked: &Asked, chosen: Option<&str>) -> Option<&'static str> {
++        let choice = menu.press(pad, asked, chosen);
++        assert_eq!(menu.press(Pad::default(), asked, chosen), None);
++        choice
++    }
++
++    #[test]
++    fn the_ask_line_is_read_whole() {
++        let ranked = ask_line("id=ab12/1 select=1 secs=15 opponent=Zoro ranked=1 me=Luffy wins=0-1 need=2 default=rematch");
++        assert_eq!((ranked.id.as_str(), ranked.select, ranked.choose, ranked.ranked), ("ab12/1", true, true, true));
++        assert_eq!((ranked.opponent.as_str(), ranked.me.as_str(), ranked.mine, ranked.theirs, ranked.need), ("ZORO", "LUFFY", 0, 1, 2));
++        assert_eq!((ranked.default.as_str(), ranked.secs, ranked.them.as_str(), ranked.waits), ("rematch", 15, "", false));
++        let winner = ask_line("id=ab12/1 select=0 secs=15 opponent=Zoro ranked=1 me=Luffy wins=1-0 need=2 choose=0");
++        assert!(!winner.choose && !winner.select);
++        let casual = ask_line("id=cd/2 select=1 secs=58 opponent=Zoro ranked=0 them=select me=Luffy wins=1-1 need=0 test=rematch");
++        assert_eq!((casual.them.as_str(), casual.test.as_str(), casual.need), ("select", "rematch", 0));
++        assert_eq!(Asked::parse(&[("select".to_owned(), "1".to_owned())]), None);
++    }
++
++    #[test]
++    fn a_choice_is_what_the_player_may_take() {
++        let all = ask_line("id=a/1 select=1 secs=58 opponent=Zoro");
++        assert_eq!((all.allowed("rematch"), all.allowed("select"), all.allowed("leave"), all.allowed("none")), (Some("rematch"), Some("select"), Some("leave"), None));
++        // CHARACTER SELECT that isn't this player's is a rematch
++        assert_eq!(ask_line("id=a/1 select=0 secs=58 opponent=Zoro").allowed("select"), Some("rematch"));
++        // w/o a say only leaving counts
++        let winner = ask_line("id=a/1 select=0 secs=15 opponent=Zoro choose=0");
++        assert_eq!((winner.allowed("rematch"), winner.allowed("select"), winner.allowed("leave")), (None, None, Some("leave")));
++    }
++
++    #[test]
++    fn the_stick_moves_as_the_buttons_do() {
++        let stick = |x: f32, y: f32| Pad::of(&InputState { circle_x: x, circle_y: y, ..InputState::default() });
++        assert_eq!(stick(0.0, 0.9), Pad { up: true, ..Pad::default() });
++        assert_eq!(stick(0.0, -0.9), DOWN);
++        assert_eq!(stick(0.9, 0.0), RIGHT);
++        assert_eq!(stick(-0.9, 0.0), Pad { left: true, ..Pad::default() });
++        // a stick that only leans is no press
++        assert!(!stick(0.3, -0.4).any());
++        assert_eq!(Pad::of(&InputState { buttons: PadState::DOWN | PadState::A, ..InputState::default() }), Pad { down: true, a: true, ..Pad::default() });
++        // on the after-match menu: the stick down twice is LEAVE
++        let ask = ask_line("id=a/1 select=1 secs=58 opponent=Zoro");
++        let mut menu = after(&ask);
++        tap_after(&mut menu, stick(0.0, -1.0), &ask, None);
++        tap_after(&mut menu, stick(0.1, -0.8), &ask, None);
++        assert_eq!(menu.view(&ask, None, 50).cursor, 2);
++        assert_eq!(tap_after(&mut menu, A, &ask, None), Some("leave"));
++    }
++
++    #[test]
++    fn the_after_match_menu_walks_and_chooses() {
++        let ask = ask_line("id=a/1 select=1 secs=58 opponent=Zoro me=Luffy wins=1-0 need=0");
++        let mut menu = after(&ask);
++        assert_eq!(tap_after(&mut menu, A, &ask, None), Some("rematch"));
++        tap_after(&mut menu, DOWN, &ask, None);
++        assert_eq!(tap_after(&mut menu, A, &ask, None), Some("select"));
++        tap_after(&mut menu, DOWN, &ask, None);
++        assert_eq!(tap_after(&mut menu, A, &ask, None), Some("leave"));
++        // around to the first row, and B puts the cursor on LEAVE w/o taking it
++        tap_after(&mut menu, DOWN, &ask, None);
++        assert_eq!(menu.view(&ask, None, 50).cursor, 0);
++        assert_eq!(tap_after(&mut menu, B, &ask, None), None);
++        assert_eq!(menu.view(&ask, None, 50).cursor, 2);
++        // a direction held repeats, A held doesn't
++        let mut menu = after(&ask);
++        let mut moves = 0;
++        for _ in 0..REPEAT_AFTER + REPEAT_EVERY * 2 + 1 {
++            let at = menu.cursor;
++            menu.press(DOWN, &ask, None);
++            moves += usize::from(menu.cursor != at);
++        }
++        assert_eq!(moves, 4, "the press, then one at the wait's end and two repeats");
++        let mut menu = after(&ask);
++        assert_eq!(menu.press(A, &ask, None), Some("rematch"));
++        assert_eq!(menu.press(A, &ask, None), None);
++    }
++
++    #[test]
++    fn a_press_has_the_games_sound() {
++        let ui = ui("signed_in", "idle");
++        let mut menu = up();
++        assert_eq!(menu.take_sound(), None);
++        tap(&mut menu, DOWN, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Cursor));
++        assert_eq!(menu.take_sound(), None, "once");
++        tap(&mut menu, A, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Choose), "a search");
++        // LOBBIES can't be taken: the refusal; SETTINGS opens, a value steps, B is back
++        tap(&mut menu, DOWN, &ui);
++        menu.take_sound();
++        tap(&mut menu, A, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Refused));
++        tap(&mut menu, DOWN, &ui);
++        menu.take_sound();
++        tap(&mut menu, A, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Choose));
++        tap(&mut menu, RIGHT, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Cursor));
++        tap(&mut menu, B, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Back));
++        tap(&mut menu, B, &ui);
++        assert_eq!(menu.take_sound(), Some(Sound::Back));
++        // a button that does nothing is silent
++        let mut menu = up();
++        tap(&mut menu, RIGHT, &ui);
++        assert_eq!(menu.take_sound(), None);
++        // the after-match menu: the cursor, a row that isn't the player's, a choice
++        let ask = ask_line("id=a/1 select=0 secs=58 opponent=Zoro");
++        let mut menu = after(&ask);
++        tap_after(&mut menu, DOWN, &ask, None);
++        assert_eq!(menu.take_sound(), Some(Sound::Cursor));
++        tap_after(&mut menu, A, &ask, None);
++        assert_eq!(menu.take_sound(), Some(Sound::Refused));
++        tap_after(&mut menu, B, &ask, None);
++        assert_eq!(menu.take_sound(), Some(Sound::Cursor), "B puts the cursor on LEAVE");
++        tap_after(&mut menu, A, &ask, None);
++        assert_eq!(menu.take_sound(), Some(Sound::Choose));
++        tap_after(&mut menu, A, &ask, Some("leave"));
++        assert_eq!(menu.take_sound(), None);
++    }
++
++    #[test]
++    fn the_after_match_menu_takes_no_press_as_it_comes_up() {
++        let ask = ask_line("id=a/1 select=1 secs=58 opponent=Zoro");
++        let mut menu = After::default();
++        menu.open(&ask);
++        // A is still down from the fight, and let go and pressed again within the first second
++        for frame in 0..AFTER_TAKES {
++            let pad = if frame % 10 < 5 { A } else { Pad::default() };
++            assert_eq!(menu.press(pad, &ask, None), None);
++        }
++        assert_eq!(menu.press(Pad::default(), &ask, None), None);
++        assert_eq!(menu.press(A, &ask, None), Some("rematch"));
++        // a button held thru the whole of it has to be let go first
++        let mut menu = After::default();
++        menu.open(&ask);
++        for _ in 0..AFTER_TAKES + 30 {
++            assert_eq!(menu.press(A, &ask, None), None);
++        }
++        assert_eq!(menu.press(Pad::default(), &ask, None), None);
++        assert_eq!(menu.press(A, &ask, None), Some("rematch"));
++    }
++
++    #[test]
++    fn rows_that_are_not_the_players_are_grey_and_not_taken() {
++        // CHARACTER SELECT isn't this player's
++        let ask = ask_line("id=a/1 select=0 secs=58 opponent=Zoro");
++        let mut menu = after(&ask);
++        assert_eq!(menu.view(&ask, None, 50).rows.iter().map(|row| row.grey).collect::<Vec<_>>(), [false, true, false]);
++        tap_after(&mut menu, DOWN, &ask, None);
++        assert_eq!(tap_after(&mut menu, A, &ask, None), None);
++        assert_eq!(menu.view(&ask, None, 50).foot, "CHARACTER SELECT IS NOT YOURS TO TAKE THIS TIME");
++        // a ranked set's winner: the cursor is on LEAVE, and only that is taken
++        let winner = ask_line("id=a/1 select=0 secs=15 opponent=Zoro ranked=1 me=Luffy wins=1-0 need=2 choose=0");
++        let mut menu = after(&winner);
++        let view = menu.view(&winner, None, 15);
++        assert_eq!((view.cursor, view.them.as_str(), view.time.as_str()), (2, "ZORO CHOOSES THE NEXT MATCH", ""));
++        assert_eq!(view.rows.iter().map(|row| row.grey).collect::<Vec<_>>(), [true, true, false]);
++        tap_after(&mut menu, DOWN, &winner, None);
++        assert_eq!(tap_after(&mut menu, A, &winner, None), None);
++        tap_after(&mut menu, DOWN, &winner, None);
++        tap_after(&mut menu, DOWN, &winner, None);
++        assert_eq!(tap_after(&mut menu, A, &winner, None), Some("leave"));
++        // once a rematch is chosen only LEAVE is left to take
++        let ask = ask_line("id=a/1 select=1 secs=58 opponent=Zoro");
++        let mut menu = after(&ask);
++        assert_eq!(tap_after(&mut menu, A, &ask, Some("rematch")), None);
++        tap_after(&mut menu, DOWN, &ask, Some("rematch"));
++        assert_eq!(tap_after(&mut menu, A, &ask, Some("rematch")), None);
++        tap_after(&mut menu, DOWN, &ask, Some("rematch"));
++        assert_eq!(tap_after(&mut menu, A, &ask, Some("rematch")), Some("leave"));
++        // and nothing once the player is leaving
++        assert_eq!(tap_after(&mut menu, A, &ask, Some("leave")), None);
++    }
++
++    #[test]
++    fn the_after_match_menu_says_the_score_and_what_comes_next() {
++        let ranked = ask_line("id=a/1 select=1 secs=15 opponent=Zoro ranked=1 me=Luffy wins=0-1 need=2 default=rematch");
++        let view = After::at(0, 0).view(&ranked, None, 12);
++        assert_eq!((view.title.as_str(), view.score.as_str()), ("RANKED SET", "LUFFY  0 - 1  ZORO"));
++        assert_eq!((view.next.as_str(), view.time.as_str()), ("FIRST TO 2 WINS     NEXT: MATCH 2     THEIR SET POINT", "REMATCH IN 12"));
++        assert_eq!((view.them.as_str(), view.keys.as_str(), view.dots), ("ZORO HAS NOT CHOSEN YET", "A  CHOOSE", 0));
++        let casual = ask_line("id=b/3 select=1 secs=58 opponent=Zoro ranked=0 me=Luffy wins=2-1 need=0 them=select");
++        let view = After::at(0, 0).view(&casual, None, 40);
++        assert_eq!((view.title.as_str(), view.next.as_str(), view.time.as_str()), ("CASUAL", "NEXT: MATCH 4", "40 S TO CHOOSE"));
++        assert_eq!(view.them, "ZORO WANTS TO CHANGE CHARACTERS");
++        // chosen: the row says so, the clock is gone, the dots run
++        let waits = ask_line("id=b/3 select=1 secs=58 opponent=Zoro ranked=0 me=Luffy wins=2-1 need=0");
++        let view = After::at(0, 25).view(&waits, Some("rematch"), 40);
++        assert_eq!((view.rows[0].value.as_str(), view.rows[0].grey, view.rows[2].grey), ("CHOSEN", true, false));
++        assert_eq!((view.them.as_str(), view.time.as_str(), view.dots), ("WAITING FOR ZORO", "", 1));
++        assert_eq!(After::at(0, 0).view(&ask_line("id=b/3 opponent=Zoro them=rematch"), Some("rematch"), 1).them, "THE MATCH STARTS");
++        assert_eq!(After::at(0, 0).view(&ask_line("id=b/3 opponent=Zoro waits=1"), None, 1).them, "ZORO WAITS FOR YOUR CHOICE");
++        assert_eq!(After::at(2, 0).view(&waits, Some("leave"), 1).them, "LEAVING");
++        // the launcher's newer line: the match that comes by its number, and what the clock runs to
++        let newer = ask_line("id=c/1 select=1 secs=58 opponent=Zoro ranked=0 me=Luffy wins=0-1 need=0 match=2 default=leave");
++        let view = After::at(0, 0).view(&newer, None, 30);
++        assert_eq!((newer.next, view.next.as_str(), view.time.as_str()), (Some(2), "NEXT: MATCH 2", "THE SERIES ENDS IN 30"));
++        let set = ask_line("id=c/4 select=1 secs=20 opponent=Zoro ranked=1 me=Luffy wins=2-2 need=3 match=5 default=rematch");
++        assert_eq!(After::at(0, 0).view(&set, None, 20).next, "FIRST TO 3 WINS     NEXT: MATCH 5     THE LAST MATCH");
++        let ahead = ask_line("id=c/3 select=0 secs=20 opponent=Zoro ranked=1 me=Luffy wins=2-1 need=3 match=4 choose=0");
++        assert_eq!(After::at(2, 0).view(&ahead, None, 20).next, "FIRST TO 3 WINS     NEXT: MATCH 4     YOUR SET POINT");
++    }
+ }
+-- 
+2.55.0.windows.2
+

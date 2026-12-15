@@ -1,0 +1,385 @@
+# One Piece: Great Pirate Colosseum: drawing instructions for layout pictures (.bflim) that carry Japanese text.
+# Built by tools/formats/redraw.py with the game's own LayoutFont (read from the dump at build time); nothing
+# cut from the game is stored here. Key: <picture>.bflim, or <container>/<picture>.bflim where one name holds
+# different pictures in different containers. Then |<settings>|<English>; \n is a line break.
+# Settings (see redraw.py): size, fill, outline, bold, spacing, align, x, y.
+# This is the first proof (text on a clear background); docs/formats/TEXT.md lists the rest and the plan.
+
+# yes / no of the confirmation boxes (black letters, thick white outline)
+text_yes.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Yes
+text_no.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|No
+
+# question lines above the yes / no buttons (black letters, about 12 px)
+text_check.bflim|fill=000000 size=13 bold=0.7 spacing=-1|Is this scenario OK?
+text_piratesselect.bflim|fill=000000 size=13 bold=0.7 spacing=-1|Go with these members?
+text_newgame.bflim|fill=000000 size=13 bold=0.7 spacing=-1|Starting a new story will overwrite\nyour current save data.\nAre you sure?
+charstatus_under_LZ.bin/text_backicon.bflim|fill=000000 size=13 bold=0.7 spacing=-1|Return to the main menu.
+levelup_under_LZ.bin/text_backicon.bflim|fill=000000 size=13 bold=0.7 spacing=-1|Return to the menu screen.
+
+# menu buttons (black letters, thick white outline)
+icontex_continue01.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Continue
+icontex_newgame01.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|New Game
+icontex_option1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Options
+icontex_galley1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Gallery
+icontex_character1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Characters
+icontex_credit1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Credits
+icontex_sound1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Sound
+
+# main menu (bottom screen): gold and blue plates; the original is kept, its lettering wiped (clear=) and the
+# English drawn on it in black
+icon_KOs01.bflim|clear=7,4,44,17,-3/r box=8,3,44,19 fill=000000 size=15 bold=0.5 spacing=-1|Records
+icon_KOs02.bflim|clear=9,4,44,17,-3/r box=10,3,44,19 fill=ffffff outline=000000/1.6 size=15 bold=0.3 spacing=-1|Records
+icon_extra01.bflim|clear=6,4,77,17,-3/r box=8,3,74,19 fill=000000 size=15 bold=0.5 spacing=-1|Extras
+icon_extra02.bflim|clear=6,4,77,17,-3/r box=8,3,74,19 fill=ffffff outline=000000/1.6 size=15 bold=0.3 spacing=-1|Extras
+icon_shop01.bflim|clear=6,4,77,17,-3/r box=8,3,74,19 fill=000000 size=15 bold=0.5 spacing=-1|Item Shop
+icon_shop02.bflim|clear=6,4,77,17,-3/r box=8,3,74,19 fill=ffffff outline=000000/1.6 size=15 bold=0.3 spacing=-1|Item Shop
+# mode icons (black letters, white outline, over the banner and the gold scroll): only the black-and-white
+# lettering is wiped (/g), the art around it is kept
+modeicon_dantuku01.bflim|clear=0,64,128,30/g box=0,64,128,28 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|Build a Pirate Crew
+modeicon_dantuku02.bflim|clear=0,64,128,30/g box=0,64,128,28 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|Build a Pirate Crew
+modeicon_graon01.bflim|clear=10,40,110,44/g box=8,40,112,44 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|Grand\nOnline
+modeicon_graon02.bflim|clear=10,40,110,44/g box=8,40,112,44 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|Grand\nOnline
+modeicon_local01.bflim|clear=6,34,82,30/g box=4,31,86,34 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Local\nPlay
+modeicon_local02.bflim|clear=6,34,82,30/g box=4,31,86,34 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Local\nPlay
+modeicon_training01.bflim|clear=0,26,92,24/g box=0,24,92,27 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|Training
+modeicon_training02.bflim|clear=0,26,92,24/g box=0,24,92,27 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|Training
+modeicon_vs01.bflim|clear=4,32,84,31/g box=2,36,88,27 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|VS Battle
+modeicon_vs02.bflim|clear=4,32,84,31/g box=2,36,88,27 fill=000000 outline=ffffff/2.2 bold=1.1 spacing=-1|VS Battle
+# Back plates (gold: black letters; selected: white letters, black outline)
+icon_back01.bflim|clear=11,9,37,18/r box=12,8,36,20 fill=000000 size=15 bold=0.5 spacing=-1|Back
+icon_back02.bflim|clear=18,9,32,15/r box=17,7,34,19 fill=ffffff outline=000000/1.6 size=15 bold=0.3 spacing=-1|Back
+
+# button hints (white letters next to a button icon, on no ground): the icon is kept, the kana made clear
+sousatex_A.bflim|clear=9,0,60,10/t box=10,0,34,10 align=left fill=ffffff size=11 bold=0.3|Confirm
+sousatex_B.bflim|clear=9,0,60,10/t box=10,0,24,10 align=left fill=ffffff size=11 bold=0.3|Back
+sousatex_LR.bflim|clear=23,0,60,10/t box=24,0,32,10 align=left fill=ffffff size=11 bold=0.3|Switch
+sousatex_STR01.bflim|clear=23,0,60,10/t box=24,0,34,10 align=left fill=ffffff size=11 bold=0.3|Confirm
+sousatex_STR02.bflim|clear=23,0,60,10/t box=24,0,34,10 align=left fill=ffffff size=11 bold=0.3|Skip
+sousatex_key.bflim|clear=8,0,60,10/t box=9,0,35,10 align=left fill=ffffff size=11 bold=0.3|Select
+
+# top-screen mode pictures: two halves (01 left, 02 right) with one caption on the wood bar across the seam;
+# each half wipes its part (/r: the bar is striped from top to bottom) and draws the same text box, shifted
+dantuku_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Build a Pirate Crew
+dantuku_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Build a Pirate Crew
+vsbattle_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|VS Battle
+vsbattle_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|VS Battle
+shop_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Item Shop
+shop_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Item Shop
+training_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Training
+training_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Training
+graon_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Grand Online
+graon_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Grand Online
+local_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Local Play
+local_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Local Play
+extra_image01.bflim|clear=118,187,82,24/r box=115,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Extras
+extra_image02.bflim|clear=0,187,82,24/r box=-85,186,170,26 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Extras
+# VS menu buttons (black letters, white outline)
+icontex_vsdantuku1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|VS CPU: Your Crew
+icontex_vsnromal1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|VS CPU: Normal
+
+# title ribbons (white letters with a dark edge on a striped red ribbon; /r keeps the stripes)
+title_charselect01.bflim|clear=16,3,126,21/r box=16,3,126,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Character Select
+title_stageselect.bflim|clear=16,3,100,21/r box=16,3,100,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Stage Select
+title_pause.bflim|clear=16,3,78,21/r box=16,3,78,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Controls
+title_itemshop.bflim|clear=16,3,120,21/r box=16,3,120,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Item Shop
+title_itemselect.bflim|clear=16,3,98,21/r box=16,3,98,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Item Select
+title_pirates.bflim|clear=16,3,62,21/r box=16,3,62,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Pirate Crew
+title_treasurehouse.bflim|clear=16,3,62,21/r box=16,3,62,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Treasury
+title_savedata01.bflim|clear=16,3,164,21/r box=16,3,164,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Suspend Save Data
+title_scenarioselect.bflim|clear=16,3,100,21/r box=16,3,100,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Scenario Select
+title_battleconditions.bflim|clear=16,3,88,21/r box=16,3,88,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Battle Rules
+title_extra.bflim|clear=16,3,80,21/r box=16,3,80,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Extras
+title_ranking.bflim|clear=16,3,84,21/r box=16,3,84,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Rankings
+title_result.bflim|clear=16,3,70,21/r box=16,3,70,23 fill=ffffff outline=3a0806/1.2 size=19 bold=0.6 spacing=-1|Results
+
+# character select: tabs, info and crew buttons, battle / assist plates
+tab_battle01.bflim|clear=32,4,72,13/r box=32,3,72,15 fill=000000 size=12 bold=0.15|Battle Characters
+tab_assist01.bflim|clear=5,4,72,13/r box=5,3,72,15 fill=000000 size=12 bold=0.15|Assist Characters
+tab_battle02.bflim|clear=12,4,86,13/r box=12,3,86,15 fill=b01010 outline=ffffff/1.4 size=12 bold=0.4 spacing=-1|Battle Characters
+tab_assist02.bflim|clear=12,4,86,13/r box=12,3,86,15 fill=b01010 outline=ffffff/1.4 size=12 bold=0.4 spacing=-1|Assist Characters
+icon_underinfo01.bflim|clear=21,3,38,19/r box=21,2,38,21 fill=000000 size=17 bold=0.6 spacing=-1|Info
+icon_underinfo02.bflim|clear=21,3,38,19/r box=21,2,38,21 fill=ffffff outline=000000/1.6 size=17 bold=0.4 spacing=-1|Info
+icon_pirates01.bflim|clear=9,9,50,20/rs box=9,8,50,22 fill=000000 outline=ffffff/1.6 size=18 bold=0.7 spacing=-1|Crew
+icon_pirates02.bflim|clear=6,8,56,20/rs box=6,7,56,22 fill=000000 outline=ffffff/1.6 size=20 bold=0.7 spacing=-1|Crew
+icon_battolechar.bflim|clear=26,3,50,13/r box=6,2,90,15 fill=ffffff outline=000000/1.4 size=14 bold=0.5 spacing=-1|Battle
+icon_assistchar.bflim|clear=20,2,62,14/r box=8,2,86,15 fill=ffffff outline=000000/1.4 size=14 bold=0.5 spacing=-1|D-Assist
+
+# stage cards: two halves (_1 left, _2 right) with the name at the bottom right across the seam (white letters,
+# black outline over the picture: /g wipes only those)
+casino_1.bflim|clear=172,139,14,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Gran Tesoro
+casino_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Gran Tesoro
+checkpoint_isle_1.bflim|clear=144,139,42,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Broken Ships
+checkpoint_isle_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Broken Ships
+climax1_1.bflim|clear=144,139,42,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Limited Island
+climax1_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Limited Island
+climax2_1.bflim|clear=157,139,29,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Limited Legacy
+climax2_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Limited Legacy
+colosseum_1.bflim|clear=143,139,43,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Corrida Colosseum
+colosseum_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Corrida Colosseum
+gyoncold_1.bflim|clear=163,139,23,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Gyoncorde Plaza
+gyoncold_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Gyoncorde Plaza
+impeldown_1.bflim|clear=185,139,1,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Impel Down
+impeldown_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Impel Down
+marineford_1.bflim|clear=0,139,0,37/w box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Marineford
+marineford_2.bflim|clear=1,139,164,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Marineford
+punkhazard_1.bflim|clear=183,139,3,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Punk Hazard
+punkhazard_2.bflim|clear=0,139,170,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Punk Hazard
+rocketman_1.bflim|clear=0,139,0,37/w box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Runaway Sea Train
+rocketman_2.bflim|clear=32,139,133,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Runaway Sea Train
+sandy_1.bflim|clear=0,139,0,37/w box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Alabasta
+sandy_2.bflim|clear=36,139,129,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Alabasta
+shabondy_1.bflim|clear=163,139,23,37/ws box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Sabaody Archipelago
+shabondy_2.bflim|clear=0,139,165,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Sabaody Archipelago
+skypia_1.bflim|clear=0,139,0,37/w box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Skypiea
+skypia_2.bflim|clear=37,139,128,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Skypiea
+thrillerbark_1.bflim|clear=0,139,0,37/w box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Thriller Bark
+thrillerbark_2.bflim|clear=8,139,157,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Thriller Bark
+zou_1.bflim|clear=0,139,0,37/w box=60,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Zou
+zou_2.bflim|clear=86,139,79,37/ws box=-126,143,285,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Zou
+
+# options and extras menu labels (black letters, white outline, left aligned)
+icontex_backdefault1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Restore Defaults
+icontex_button1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Buttons
+icontex_datadelete1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Delete Data
+icontex_datalink1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Data Link
+icontex_difficulty1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Difficulty
+icontex_register1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Profile
+icontex_time1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Time Limit
+
+# result screens (versus and online): gold headings with a dark edge and small black labels on clear ground;
+# several labels in one picture, each wiped and drawn in turn
+result_text01.bflim|clear=0,0,52,19/t box=2,1,60,17 align=left fill=fff4a0/c08a10 outline=3a2408/1.3 size=15 bold=0.5|Bounty
+result_text01.bflim|clear=0,42,19,18/t box=0,44,20,15 align=left fill=000000 size=11 bold=0.45 spacing=-1|Total
+result_text01.bflim|clear=0,78,60,22/t box=2,80,60,18 align=left fill=fff4a0/c08a10 outline=3a2408/1.3 size=15 bold=0.5|Points
+result_text01.bflim|clear=0,126,19,10/t box=0,126,20,10 align=left fill=000000 size=11 bold=0.45 spacing=-1|Total
+result_text02.bflim|clear=0,0,110,17/t box=12,0,96,17 align=left fill=fff4a0/c08a10 outline=3a2408/1.3 size=15 bold=0.5|Reward
+result_text03.bflim|clear=0,0,80,17/t box=12,0,70,17 align=left fill=fff4a0/c08a10 outline=3a2408/1.3 size=15 bold=0.5|Bounty
+# "next" arrow (black letters, white edge, over a white cloud and a red arrow): /k wipes only the black
+icon_next01.bflim|clear=40,34,82,36/k box=40,34,84,34 fill=000000 outline=ffffff/2 size=26 bold=0.9 spacing=-1|Next
+# fight: the assist card label on the bottom screen (a HIP inside an FPAC pack)
+Bottom/bt_bottom_cmn.pac/assist_icon.hip|clear=33,9,62,14/r box=18,8,92,16 fill=ffffff outline=000000/1.4 size=15 bold=0.5 spacing=-1|D-Assist
+
+# key-config sheet: six labels in one picture (black letters, white outline), each wiped and drawn in turn
+keyconfig_text01.bflim|clear=0,0,140,24/t box=0,1,108,18 align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-1|Light Attack
+keyconfig_text01.bflim|clear=0,37,140,24/t box=0,38,108,18 align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-1|Strong Attack
+keyconfig_text01.bflim|clear=0,74,140,26/t box=0,75,108,18 align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-1|Akuma Drive
+keyconfig_text01.bflim|clear=142,0,122,24/t box=142,1,108,18 align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-1|Emergency Evade
+keyconfig_text01.bflim|clear=142,37,122,24/t box=142,38,108,18 align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-1|Force Trigger
+keyconfig_text01.bflim|clear=142,74,122,26/t box=142,75,108,18 align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-1|Skill Trigger
+
+# sort tabs (01: blue with black letters after the chevrons; 02: gold, white letters with a black edge)
+sort_assist01.bflim|clear=10,4,42,18/r box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Event
+sort_assist02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Event
+sort_battle01.bflim|clear=10,4,42,18/r box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Battle
+sort_battle02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Battle
+sort_carry01.bflim|clear=10,4,42,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Held
+sort_carry02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Held
+sort_consume01.bflim|clear=10,4,42,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Use-Up
+sort_consume02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Use-Up
+sort_crate01.bflim|clear=10,4,42,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Default
+sort_crate02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Default
+sort_efficacy01.bflim|clear=10,4,42,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|By Effect
+sort_efficacy02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|By Effect
+sort_gp01.bflim|clear=10,4,42,18/r box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|By GP
+sort_gp02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|By GP
+sort_name01.bflim|clear=10,4,42,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|By Name
+sort_name02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|By Name
+sort_seityou1.bflim|clear=7,4,45,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Growth
+sort_seityou02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Growth
+sort_skills01.bflim|clear=10,4,42,18/b box=12,3,38,20 fill=000000 size=14 bold=0.4 spacing=-1|Traits
+sort_skills02.bflim|clear=6,4,52,18/r box=6,3,52,20 fill=ffffff outline=000000/1.4 size=14 bold=0.4 spacing=-1|Traits
+# Item Shop: the points bar (black letters on a striped ground)
+money_bg.bflim|clear=0,1,50,15/r box=1,0,60,16 align=left fill=101010 size=14 bold=0.4 spacing=-1|Points
+
+# Options: difficulty ships and delete-data cards (lettering over art: /g wipes only the black and white)
+difficulty_easy01.bflim|clear=0,32,100,30/es box=4,34,78,26 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Easy
+difficulty_normal01.bflim|clear=0,37,110,32/es box=8,39,82,28 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Normal
+difficulty_difficult01.bflim|clear=0,46,110,31/es box=6,48,90,28 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Hard
+datadelete_no01.bflim|clear=30,68,84,46/g box=28,70,86,40 fill=ffffff outline=000000/2 bold=0.8 spacing=-1|Keep\nData
+datadelete_yes01.bflim|clear=20,68,102,44/g box=18,70,106,40 fill=ffffff outline=000000/2 bold=0.8 spacing=-1|Delete\nAll Data
+difficulty_easy02.bflim|clear=0,32,100,30/es box=4,34,78,26 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Easy
+difficulty_normal02.bflim|clear=0,37,110,32/es box=8,39,82,28 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Normal
+difficulty_difficult02.bflim|clear=0,46,110,31/es box=6,48,90,28 fill=000000 outline=ffffff/2.2 bold=1.0 spacing=-1|Hard
+datadelete_no02.bflim|clear=30,68,84,46/g box=28,70,86,40 fill=ffffff outline=000000/2 bold=0.8 spacing=-1|Keep\nData
+datadelete_yes02.bflim|clear=20,68,102,44/g box=18,70,106,40 fill=ffffff outline=000000/2 bold=0.8 spacing=-1|Delete\nAll Data
+
+# Extras: Data Link, Profile and Team registration, room settings
+icon_DL01.bflim|clear=14,4,104,16,-3/rs box=12,3,108,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Download Again
+icon_DL02.bflim|clear=14,4,104,16,-3/rs box=12,3,108,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Download Again
+icontex_DL1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Enter Download Code
+icontex_DLC1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Extra Content
+icontex_savedata1.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Save Data
+icontex_extrateam1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Register Team
+icontex_menberselect.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Crew Members
+icontex_teamname.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Team Name
+icontex_profireset1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Register Profile
+profile_text00.bflim|fill=ffffff outline=000000/2 bold=0.6 spacing=-1|Records
+profile_text01.bflim|clear=0,0,180,30/t box=0,0,150,15 align=left fill=fff2a0/d89020 outline=3a1a00/1.6 bold=0.5 spacing=-1|Bounty Ranking
+profile_text01.bflim|box=140,15,40,15 align=right fill=ffffff outline=000000/1.6 bold=0.5 spacing=-1|place
+profile_text02.bflim|clear=0,0,180,30/t box=0,0,150,15 align=left fill=fff2a0/d89020 outline=3a1a00/1.6 bold=0.5 spacing=-1|Grand Online
+profile_text03.bflim|clear=0,0,180,30/t box=0,0,150,15 align=left fill=fff2a0/d89020 outline=3a1a00/1.6 bold=0.5 spacing=-1|Local Play
+profile_text04.bflim|clear=0,0,180,30/t box=0,0,150,15 align=left fill=fff2a0/d89020 outline=3a1a00/1.6 bold=0.5 spacing=-1|VS Battle
+profile_text05.bflim|clear=0,0,180,30/t box=0,0,150,15 align=left fill=fff2a0/d89020 outline=3a1a00/1.6 bold=0.5 spacing=-1|Build a Pirate Crew
+profile_text05.bflim|box=140,15,40,15 align=right fill=ffffff outline=000000/1.6 bold=0.5 spacing=-1|x
+text_roomsetting02.bflim|clear=38,0,66,34/t box=38,5,66,24 align=left fill=ffffff outline=000000/2 bold=0.6 spacing=-1|Match Type
+text_roomsetting04.bflim|clear=36,0,68,34/t box=38,5,66,24 align=left fill=ffffff outline=000000/2 bold=0.6 spacing=-1|Time
+profile_text02.bflim|box=29,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|F
+profile_text02.bflim|box=72,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|W
+profile_text02.bflim|box=115,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|L
+profile_text02.bflim|box=158,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|D
+profile_text03.bflim|box=29,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|F
+profile_text03.bflim|box=72,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|W
+profile_text03.bflim|box=115,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|L
+profile_text03.bflim|box=158,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|D
+profile_text04.bflim|box=29,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|F
+profile_text04.bflim|box=72,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|W
+profile_text04.bflim|box=115,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|L
+profile_text04.bflim|box=158,15,20,15 align=right fill=ffffff outline=000000/1.6 bold=0.5|D
+
+# title screen, bottom: "touch the screen" (dark letters in an orange glow); START works there, and decision 30 wants no touch
+touch_text01.bflim|clear=0,0,256,48/t box=20,10,216,28 fill=4a1200/000000 outline=ff6a18/3 bold=0.8 spacing=0|Press START
+touch_text02.bflim|clear=0,0,256,48/t box=20,10,216,28 fill=4a1200/000000 outline=ff8a30/4 bold=0.8 spacing=0|Press START
+
+# Build a Pirate Crew: save screen, prologue, events, island, command menu, departure, level-up
+text01.bflim|clear=0,0,80,34/t box=0,0,80,16 align=left fill=000000 outline=ffffff/1 size=12 bold=0.4 spacing=-1|Ship Durability
+text01.bflim|box=0,17,80,16 align=left fill=000000 outline=ffffff/1 size=12 bold=0.4 spacing=-1|Island Actions
+icontex_prologue01.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Skip Cutscenes
+icon_skip01.bflim|clear=22,4,62,16,-3/rs box=22,3,64,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Skip
+icon_skip02.bflim|clear=22,4,62,16,-3/rs box=22,3,64,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Skip
+sousatex_ASkip.bflim|clear=9,0,35,10/t box=10,0,34,10 align=left fill=ffffff size=11 bold=0.3|Skip
+icon_treasurehouse01.bflim|clear=9,9,50,20/rs box=8,8,54,22 fill=000000 outline=ffffff/1.6 size=16 bold=0.7 spacing=-1|Treasury
+icon_treasurehouse02.bflim|clear=6,8,56,20/rs box=5,7,60,22 fill=000000 outline=ffffff/1.6 size=17 bold=0.7 spacing=-1|Treasury
+icontex_charselect01.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Character Select
+icontex_itemselect01.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Item Select
+text_datadelete.bflim|fill=000000 size=13 bold=0.7 spacing=-1|This will erase all the data\nyou have played so far.\nAre you sure?
+text_info09.bflim|align=left fill=000000 size=11 bold=0.5 spacing=-1|Choose a stat to raise
+text_info10.bflim|align=left fill=000000 size=11 bold=0.5 spacing=-1|The stat above goes up
+
+# Build a Pirate Crew: command cards (white lettering with a dark outline at the bottom of the card) and stat labels
+command01_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Adventure
+command01_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Adventure
+command02_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Supplies
+command02_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Supplies
+command03_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Feast
+command03_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Feast
+command04_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Hunt
+command04_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Hunt
+command05_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Search
+command05_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Search
+command06_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Track
+command06_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Track
+command07_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Study
+command07_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Study
+command08_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=101a60/2 size=20 bold=0.8 spacing=-1|Train
+command08_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=101a60/2 size=22 bold=0.8 spacing=-1|Train
+command09_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=0a3a10/2 size=20 bold=0.8 spacing=-1|Sleep
+command09_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=0a3a10/2 size=22 bold=0.8 spacing=-1|Sleep
+command10_1.bflim|clear=10,70,66,40/rs box=8,76,70,28 fill=ffffff outline=5a0a0a/2 size=20 bold=0.8 spacing=-1|Force
+command10_2.bflim|clear=12,72,62,40/rs box=10,78,66,30 fill=ffffff outline=5a0a0a/2 size=22 bold=0.8 spacing=-1|Force
+icon_com01.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Fame
+icon_com02.bflim|clear=8,2,52,12/rs box=8,1,44,14 fill=000000 size=12 bold=0.5 spacing=-1|Growth Pts
+icon_com03.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Bond
+icon_com04.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Charm
+icon_com05.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Ship HP
+icon_com06.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Ship HP
+icon_com07.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Items
+icon_com08.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Crew
+icon_com09.bflim|clear=8,2,52,12/rs box=10,1,52,14 fill=000000 size=12 bold=0.5 spacing=-1|Traits
+
+# Build a Pirate Crew: command screen buttons, level-up, result stamps
+icon_danninn01.bflim|clear=14,5,42,19,-3/rs box=12,4,48,21 fill=000000 outline=ffffff/1.4 size=16 bold=0.6 spacing=-1|Crew
+icon_danninn02.bflim|clear=14,5,42,19,-3/rs box=12,4,48,21 fill=000000 outline=ffffff/1.4 size=16 bold=0.6 spacing=-1|Crew
+icon_treasure01.bflim|clear=14,5,42,19,-3/rs box=10,4,52,21 fill=000000 outline=ffffff/1.4 size=15 bold=0.6 spacing=-1|Treasure
+icon_treasure02.bflim|clear=14,5,42,19,-3/rs box=10,4,52,21 fill=000000 outline=ffffff/1.4 size=15 bold=0.6 spacing=-1|Treasure
+icon_enter01.bflim|clear=9,8,32,18,-2/rs box=8,7,36,20 fill=000000 outline=ffffff/1.4 size=16 bold=0.6 spacing=-1|OK
+icon_enter02.bflim|clear=7,6,34,19,-2/rs box=6,5,38,21 fill=000000 outline=ffffff/1.4 size=16 bold=0.6 spacing=-1|OK
+icontex_next01.bflim|fill=ffffff outline=000000/2 bold=0.6 spacing=-1|Next
+levelup_bg01.bflim|clear=58,6,90,14/rs box=56,5,94,17 fill=3a1a10 size=14 bold=0.5 spacing=-1|Level Up
+levelup_bg02.bflim|clear=58,6,90,14/rs box=56,5,94,17 fill=3a1a10 size=14 bold=0.5 spacing=-1|Level Up
+result_charisma.bflim|clear=0,0,160,52/t box=2,4,156,44 fill=fff4a0/e88a10 outline=4a0a00/3 bold=1.0 spacing=-1|Charm UP!
+result_kizuna.bflim|clear=0,0,130,52/t box=2,4,126,44 fill=f0ffb0/40b020 outline=0a3a00/3 bold=1.0 spacing=-1|Bond UP!
+result_popularity.bflim|clear=0,0,188,52/t box=2,4,184,44 fill=fff0f0/e83020 outline=4a0000/3 bold=1.0 spacing=-1|Fame UP!
+status_text01.bflim|clear=0,0,106,44/t box=0,1,106,20 align=left fill=ffffff outline=000000/1.6 size=13 bold=0.5 spacing=-1|Ship Durability
+status_text01.bflim|box=0,23,106,20 align=left fill=ffffff outline=000000/1.6 size=13 bold=0.5 spacing=-1|Island Actions
+text_getskill.bflim|clear=0,0,202,48/t box=0,4,202,20 fill=000000 size=13 bold=0.7 spacing=-1|will be given this trait.
+text_getskill.bflim|box=0,24,202,20 fill=000000 size=13 bold=0.7 spacing=-1|Are you sure?
+text_levelup.bflim|clear=0,0,202,48/t box=0,4,202,20 fill=000000 size=13 bold=0.7 spacing=-1|will level up.
+text_levelup.bflim|box=0,24,202,20 fill=000000 size=13 bold=0.7 spacing=-1|Are you sure?
+
+# Build a Pirate Crew: ship-trouble stamps (white hand lettering with a black outline over a red ship; plain wording)
+icon_hune01.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Hull\nDamaged
+icon_hune02.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Broken\nMast
+icon_hune03.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Ship\nFlooding
+icon_hune04.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Cursed
+icon_hune05.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Stomach\nAche
+icon_hune06.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Out of\nMoney
+icon_hune07.bflim|clear=0,16,10,34/t;60,16,10,34/t;10,16,50,34/g box=0,18,70,31 fill=ffffff outline=000000/2 size=14 bold=0.7 spacing=-1|Crew\nQuarrel
+# the departure sign "Set Sail" (gold lettering over the wheel and the cloud)
+icon_start01.bflim|clear=18,28,98,44/rs box=12,30,108,40 fill=fff6a0/e8a010 outline=3a1a00/3 size=30 bold=1.0 spacing=-1|Set Sail!
+
+# Build a Pirate Crew: status labels (dark letters on clear ground, one row each)
+charstatus_top_LZ.bin/charstatus_p2.bflim|clear=0,0,60,64/t box=0,1,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Level
+charstatus_top_LZ.bin/charstatus_p2.bflim|box=0,25,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Bond
+charstatus_top_LZ.bin/charstatus_p2.bflim|box=0,50,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Charm
+charstatus_top_LZ.bin/charstatus_p3.bflim|clear=0,0,70,114/t box=0,1,70,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|HP
+charstatus_top_LZ.bin/charstatus_p3.bflim|box=0,20,70,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Attack
+charstatus_top_LZ.bin/charstatus_p3.bflim|box=0,40,70,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Defense
+charstatus_top_LZ.bin/charstatus_p3.bflim|box=0,59,70,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Dash SP
+charstatus_top_LZ.bin/charstatus_p3.bflim|box=0,79,70,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Jump SP
+charstatus_top_LZ.bin/charstatus_p3.bflim|box=0,100,70,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Special
+charstatus_top_LZ.bin/charstatus_p4.bflim|clear=0,0,60,64/t box=0,1,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Level
+charstatus_top_LZ.bin/charstatus_p4.bflim|box=0,25,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Bond
+levelup_top_LZ.bin/charstatus_p2.bflim|clear=0,0,60,74/t box=0,0,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Bond
+levelup_top_LZ.bin/charstatus_p2.bflim|box=0,21,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Level
+levelup_top_LZ.bin/charstatus_p2.bflim|box=0,39,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Loyalty
+levelup_top_LZ.bin/charstatus_p2.bflim|box=0,59,60,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Charisma
+levelup_top_LZ.bin/charstatus_p3.bflim|clear=0,0,56,114/t box=0,0,56,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|HP
+levelup_top_LZ.bin/charstatus_p3.bflim|box=0,20,56,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Attack
+levelup_top_LZ.bin/charstatus_p3.bflim|box=0,39,56,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Defense
+levelup_top_LZ.bin/charstatus_p3.bflim|box=0,59,56,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Speed
+levelup_top_LZ.bin/charstatus_p3.bflim|box=0,78,56,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Jump
+levelup_top_LZ.bin/charstatus_p3.bflim|box=0,100,56,14 align=left fill=101010 size=13 bold=0.6 spacing=-1|Haki
+# battle conditions: three headings on the paper
+conditions_left.bflim|clear=26,10,70,14/rs box=26,7,120,18 align=left fill=201008 size=14 bold=0.6 spacing=-1|Opponent
+conditions_left.bflim|clear=26,64,70,16/rs box=26,63,120,18 align=left fill=201008 size=14 bold=0.6 spacing=-1|Win Condition
+conditions_left.bflim|clear=26,143,50,18/rs box=26,144,120,18 align=left fill=201008 size=14 bold=0.6 spacing=-1|Reward
+icontex_newregistration.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Register New
+
+# online and ranking: battle code, block list, rooms, ranking
+battlecode_del01.bflim|clear=22,5,38,23/rs box=22,7,40,18 fill=ffffff outline=1a2a50/1.6 size=14 bold=0.6 spacing=-1|Delete
+battlecode_ent01.bflim|clear=10,5,44,23/rs box=8,7,48,18 fill=ffffff outline=5a2a00/1.6 size=15 bold=0.6 spacing=-1|OK
+icon_battlecode01.bflim|clear=10,4,82,16,-3/rs box=12,3,80,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Battle Code
+icon_battlecode02.bflim|clear=10,4,82,16,-3/rs box=12,3,80,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Battle Code
+icon_block01.bflim|clear=26,4,60,16,-3/rs box=26,3,62,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Block
+icon_block02.bflim|clear=26,4,60,16,-3/rs box=26,3,62,19 fill=000000 outline=ffffff/1.4 size=15 bold=0.5 spacing=-1|Block
+icontex_localcreate1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Create a Room
+icontex_localsearch1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Find a Room
+icontex_ranking1.bflim|align=left fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Rankings
+text_roomsetting01.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Rule Settings
+rankingnear_01.bflim|clear=10,4,44,16/rs box=8,3,50,18 fill=000000 outline=ffffff/1.2 size=13 bold=0.5 spacing=-1|Near 10
+rankingnear_02.bflim|clear=10,4,44,16/rs box=8,3,50,18 fill=000000 outline=ffffff/1.2 size=13 bold=0.5 spacing=-1|Near 10
+search_01.bflim|clear=0,0,80,28/t box=0,2,80,24 fill=d0f0ff/2070d0 outline=0a1a40/2 bold=0.8 spacing=-1|Searching
+sousatex_STR03.bflim|clear=25,0,83,12 box=30,1,78,11 align=left fill=ffffff size=11 bold=0|Unblock All
+wait_icon.bflim|clear=0,6,110,24/t box=4,6,102,24 fill=fff6a0/e8a010 outline=3a1a00/2 bold=0.9 spacing=-1|Waiting
+# Local wireless lobby (localonline_top): the title runs across the two halves; the English sits in the right one
+localonline_image01.bflim|clear=186,150,14,17/ws|
+localonline_image02.bflim|clear=0,142,174,33/ws box=2,145,170,28 fill=ffffff outline=000000/1.6 size=20 bold=0.5 spacing=-1|Local Wireless Setup
+text_info14-1.bflim|align=left fill=ffffff size=11 bold=0.3 spacing=-1|Battle the CPU or other players with
+text_info14-2.bflim|align=left fill=ffffff size=11 bold=0.3 spacing=-1|your favorite characters
+icontex_doui.bflim|fill=000000 outline=ffffff/2 bold=0.6 spacing=-2|Agree
+sousatex_A2.bflim|clear=9,0,60,10/t box=10,0,34,10 align=left fill=ffffff size=11 bold=0.3|Agree
+sousatex_B2.bflim|clear=9,0,60,10/t box=10,0,38,10 align=left fill=ffffff size=11 bold=0.3|Cancel
+sousatex_key2.bflim|clear=8,0,60,10/t box=9,0,35,10 align=left fill=ffffff size=11 bold=0.3|Switch
+result_window03.bflim|clear=44,49,15,14/k box=44,49,15,13 fill=27160a size=13 bold=0.4|B
+result_window03.bflim|clear=89,49,15,14/k box=89,49,15,13 fill=27160a size=13 bold=0.4|W
+result_window03.bflim|clear=131,49,18,14/k box=133,49,15,13 fill=27160a size=13 bold=0.4|L
+result_window03.bflim|clear=177,49,14,14/k box=177,49,14,13 fill=27160a size=13 bold=0.4|D
+# Dragon Ball stage cards (stageselect_texpac): the name sits in the right half only
+DBZ_cellgame_02.bflim|clear=40,138,122,44/ws box=0,153,152,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Cell Games
+DBZ_heiti_02.bflim|clear=40,138,122,44/ws box=0,153,152,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Plains
+DBZ_kouya_02.bflim|clear=40,138,122,44/ws box=0,153,152,26 align=right fill=ffffff outline=000000/2 size=22 bold=0.8 spacing=-1|Wasteland
+# Button hints of the story dialogs (layout/STR_kaiwa_l.arc, ETC1 on black)
+cmn_U_sousa_kettei.bflim|clear=17,3,43,25/v box=18,5,42,22 align=left fill=ffffff size=15 bold=0.3|Confirm
+cmn_U_sousa_modoru.bflim|clear=16,3,32,25/v box=17,5,31,22 align=left fill=ffffff size=15 bold=0.3|Back
+cmn_U_sousa_sentaku.bflim|clear=16,3,44,25/v box=17,5,43,22 align=left fill=ffffff size=15 bold=0.3|Select
+cmn_U_sousa_start.bflim|clear=46,3,46,25/v box=48,5,44,22 align=left fill=ffffff size=15 bold=0.3|Skip
