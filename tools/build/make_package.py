@@ -189,6 +189,8 @@ def make(out, launcher):
     licences(os.path.join(out, "licenses"))
     for name in ("README.md", "LICENSE"):
         copy(os.path.join(ROOT, name), os.path.join(out, name))
+    # the server a new player starts with (launcher\\src\\AppPaths.cpp reads it); Settings, then Server changes it
+    copy(os.path.join(ROOT, "launcher", "data", "defaults.ini"), os.path.join(out, "defaults.ini"))
     with open(os.path.join(ROOT, "launcher", "CMakeLists.txt"), encoding="utf-8") as f:
         version = re.search(r"project\([^)]*VERSION ([\d.]+)", f.read())
     with open(os.path.join(out, "package.json"), "w", encoding="utf-8", newline="\n") as f:

@@ -118,8 +118,8 @@ class Test:
             if not os.path.exists(os.path.join(self.package, name)):
                 self.fail(f"{name} is not in the package")
         with open(os.path.join(self.package, "package.json"), encoding="utf-8") as f:
-            if json.load(f).get("version") != "0.1.0":
-                self.fail("the package's version is not 0.1.0")
+            if json.load(f).get("version") != "0.1.1":
+                self.fail("the package's version is not 0.1.1")
 
     def refuse(self):
         short = os.path.join(self.home, "kaputt é.3ds")

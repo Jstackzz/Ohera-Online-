@@ -29,7 +29,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.0.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.1.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -39,7 +39,7 @@ The zip `Ohera-Online-0.1.0.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.0.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.1.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -77,8 +77,8 @@ differs, set its buttons in the launcher's Controls page.
 
 ## Playing online
 
-- **There is no public server yet.** Online play works with a server that you or a friend run; nothing here connects to
-  anything until you give it an address (Settings, then Server).
+- **The launcher is set to the Ohera Online server already.** Make an account in the launcher, press PLAY, and choose
+  Casual, Ranked or a lobby in the game's online menu. Settings, then Server takes the address of another server.
 - **A server of your own** is in the sources: `python -m server --host 0.0.0.0 --port 7777` (Python 3.11 or newer; it needs
   the `cryptography` package or OpenSSL to make its certificate the first time). It makes a certificate whose
   fingerprint the launcher shows the first time you connect; compare it with what the server's owner tells you. Open TCP
