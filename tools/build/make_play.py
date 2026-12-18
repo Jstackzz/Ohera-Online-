@@ -25,8 +25,8 @@ version (nobody here has one), and answering the last of them with the 3DS B but
 of an Xbox controller, leads back to the one before, for ever. So when the play build has no save yet, this
 script lets the game make its first save in a headless run (tools\build\drive.py, the dialogs answered by
 script) and sets the one thing the game itself sets when the dialogs are answered: the first-boot flag (file
-offset 0x9F0, docs\engine\SAVE.md), with the block's checksum redone. Nothing is unlocked and nothing else is
-changed: the player starts with the four fighters of a new save. A save that is there is never touched.
+offset 0x9F0, docs\engine\SAVE.md), with the block's checksum redone. Nothing else is
+changed but the unlock bits: every fighter and assist is open, as online. A save that is there keeps all else.
 --no-save leaves this step out; --dist <folder> makes the play build somewhere else than dist\.
 
 Two more files for One Piece, beside it: dist\Watch Netplay Test.cmd (tools\build\link_test.py --watch: a netplay
@@ -185,6 +185,46 @@ def past_the_dialogs(save):
 # save is written. w/ that save the next boot has neither dialogs nor notice nor those messages
 DBZ_FIRST_BOOT = "300:A,480:A,640:UP,700:A,2300:START,3400:A,9500:START,9800:A,10100:A"
 DBZ_FIRST_BOOT_FRAMES = 10600
+# Everything open offline too (the owner, 2026-12-18): every fighter and assist of the player's own save, as online.
+# The same bits as the netplay save's (tools\save\mksave.py, link.rs of the app); nothing else of the save changes.
+OP_UNLOCKS = (0xDC, range(125))                          # 23 fighters and 102 assists
+DBZ_SAVES = ("SYSTEM0.DAT", "SYSTEM1.DAT", "SYSTEM2.DAT")  # three profiles, each with One Piece's header and checksum
+DBZ_PROFILE = 0x2B80
+DBZ_UNLOCKS = (0xE4, [n for n in range(0x9B) if n not in (49, 50, 104, 110, 122, 123, 126, 134)])  # 25 fighters, the assists
+
+
+def unlock_all(path, size, at, bits):
+    """sets the unlock bits of one save file where it lies; returns how many were closed. A file that is not a save
+    this script knows stays as it is."""
+    with open(path, "rb") as f:
+        save = bytearray(f.read())
+    block = save[:size]
+    if len(block) != size or block[8:12] != b"Save" or save_checksum(block) != 0xFFFF:
+        print("not a save this script knows, left as it is:", path)
+        return 0
+    closed = [n for n in bits if not block[at + (n >> 3)] >> (n & 7) & 1]
+    if not closed:
+        return 0
+    for n in closed:
+        block[at + (n >> 3)] |= 1 << (n & 7)
+    struct.pack_into("<H", block, 0, 0)
+    struct.pack_into("<H", block, 0, 0xFFFF - save_checksum(block))
+    assert save_checksum(block) == 0xFFFF
+    save[:size] = block
+    with open(path + ".new", "wb") as f:
+        f.write(save)
+    os.replace(path + ".new", path)
+    return len(closed)
+
+
+def everything_open(a, g, data):
+    """the play build's own save, new or a player's of long ago: every fighter and assist unlocked"""
+    folder = os.path.join(data, "user", "savedata", g["title_id"])
+    names, size, (at, bits) = (DBZ_SAVES, DBZ_PROFILE, DBZ_UNLOCKS) if a.game == "dbz-jp" else ((SAVE_NAME,), SAVE_BLOCK, OP_UNLOCKS)
+    opened = sum(unlock_all(os.path.join(folder, name), size, at, bits) for name in names if os.path.exists(os.path.join(folder, name)))
+    print(f"the save has every fighter and assist unlocked ({opened} opened now): {folder}")
+
+
 DBZ_SAVE_NAME = "SYSTEM0.DAT"
 
 
@@ -209,7 +249,7 @@ def first_save_dbz(a, g, data, zakuro, build):
         shutil.copytree(made, target, dirs_exist_ok=True)
         if os.path.exists(made + ".format"):
             shutil.copyfile(made + ".format", target + ".format")
-        print(f"wrote a new player's save, past the first-boot dialogs, nothing unlocked: {target}")
+        print(f"wrote a new player's save, past the first-boot dialogs: {target}")
     finally:
         shutil.rmtree(run, ignore_errors=True)
 
@@ -242,7 +282,7 @@ def first_save(a, g, data, zakuro, build):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "wb") as f:
             f.write(block)
-        print(f"wrote a new player's save, past the first-boot dialogs, nothing unlocked: {target}")
+        print(f"wrote a new player's save, past the first-boot dialogs: {target}")
     finally:
         shutil.rmtree(run, ignore_errors=True)
 
@@ -366,6 +406,7 @@ def main():
 
     if not a.no_save:
         first_save(a, g, data, zakuro, build)
+        everything_open(a, g, data)
 
     cmd = os.path.join(dist, f"Play {g['title']}.cmd")
     with open(cmd, "w", encoding="ascii", newline="\r\n") as f:

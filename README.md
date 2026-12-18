@@ -29,7 +29,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.1.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.2.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -39,7 +39,7 @@ The zip `Ohera-Online-0.1.1.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.1.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.2.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -52,6 +52,10 @@ so again. Check the zip against `Ohera-Online-0.1.1.zip.sha256` (`certutil -hash
    library that runs on your PC. That takes about four minutes on a recent PC and about 1 GB of disk at its peak; the
    progress shows in the launcher. Your files are only read, never changed.
 6. Press **PLAY**. The first start prepares the online save and takes a few seconds.
+
+**Every fighter and assist is unlocked, offline as well as online.** If you built your game with 0.1.0 or 0.1.1, unzip the
+new version over the old folder and press CHECK AND BUILD once more: it takes a few seconds, builds nothing again, and
+opens everything in the save you have. Nothing else in your save changes.
 
 If the build stops, the launcher says why (a wrong file, a file cut short, a full disk). Fix that and press the button
 again; it carries on from what it already made.
