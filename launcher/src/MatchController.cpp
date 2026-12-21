@@ -1022,6 +1022,40 @@ bool MatchController::attachPlayerGame(const QString& gameId, const QString& ses
     return takePlayerGame(gameId, error, sessionDir, pid);
 }
 
+bool MatchController::adoptPlayerGame(const QString& gameId, const QString& sessionDir, qint64 pid, QString* error) {
+    auto refuse = [error](const QString& text) {
+        if (error) *error = text;
+        return false;
+    };
+    if (!GameData::instance().game(gameId)) return refuse(tr("Ohera Online does not know the game %1.").arg(gameId));
+    if (playerGameRunning()) return refuse(tr("Ohera Online serves another game already: close it first."));
+    if (localA_ || localB_) return refuse(tr("A test runs in Ohera Online: close it first."));
+    if (phase_ != Phase::Idle && phase_ != Phase::Solo)
+        return refuse(tr("Ohera Online is busy (%1): finish that there first.").arg(phaseText_));
+    if (pid <= 0 || winutil::parentProcess(pid) == 0) return refuse(tr("No game runs with process id %1.").arg(pid));
+    if (solo_) {
+        // PLAY started it through its play file: the game is that process's child (or the process itself)
+        const bool same = solo_->gameId() == gameId && !soloFrozen_ &&
+                          (solo_->pid() == pid || winutil::parentProcess(pid) == solo_->pid());
+        if (!same) return refuse(tr("Another game is open in Ohera Online: close it first."));
+        GameProcess* g = solo_;
+        solo_ = nullptr;
+        soloPractice_ = false;
+        soloVersus_ = false;
+        soloFrozen_ = false;
+        practiceForSearch_ = false;
+        soloHidden_.clear();
+        // not closed: the play file's process stays in the launcher's job, as the game does, until the game ends
+        disconnect(g, nullptr, this, nullptr);
+        connect(g, &GameProcess::exited, g, &QObject::deleteLater);
+        log(tr("Single player went to Grand Online: the launcher serves that game now"));
+        if (phase_ == Phase::Solo) setPhase(Phase::Idle, tr("Your game went online"));
+    }
+    if (!attachPlayerGame(gameId, sessionDir, pid, error)) return false;
+    emit gameStatusChanged(gameStatus());
+    return true;
+}
+
 bool MatchController::takePlayerGame(const QString& gameId, QString* error, const QString& attachDir, qint64 attachPid) {
     if (game_) {  // the old pages' match game, or one that ended: the player's game takes its place
         disconnect(game_, nullptr, this, nullptr);

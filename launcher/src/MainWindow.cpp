@@ -23,6 +23,7 @@
 #include <QVBoxLayout>
 
 #include "AppPaths.h"
+#include "AttachLink.h"
 #include "ControlsPage.h"
 #ifdef OPFG_JUKEBOX
 #include "JukeboxPage.h"
@@ -118,6 +119,8 @@ MainWindow::MainWindow(const LaunchOptions& opts, QWidget* parent)
     setMinimumSize(1120, 720);
     resize(1320, 820);
     theme::setScaleFor(1320, 820);  // before anything is laid out: every size follows it
+    // the game PLAY started (or one opened alone) goes to Grand Online: its client hands it here (LAUNCHER.md 4.8)
+    attachlink::serve(controller_, this);
 
     if (!opts_.server.isEmpty()) cfg::set(QStringLiteral("server/address"), opts_.server);
     if (!opts_.fingerprint.isEmpty())

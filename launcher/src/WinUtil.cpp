@@ -200,6 +200,21 @@ bool freezeProcess(qint64 pid, QList<quintptr>* hidden) {
     return ok;
 }
 
+qint64 parentProcess(qint64 pid) {
+    qint64 parent = 0;
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W e{};
+        e.dwSize = sizeof e;
+        for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+            if (e.th32ProcessID == static_cast<DWORD>(pid)) {
+                parent = e.th32ParentProcessID;
+                break;
+            }
+        CloseHandle(snap);
+    }
+    return parent;
+}
+
 bool thawProcess(qint64 pid, const QList<quintptr>& hidden) {
     if (pid <= 0) return false;
     bool ok = true;

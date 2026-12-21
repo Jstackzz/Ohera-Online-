@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(opfg_launcher VERSION 0.1.2 LANGUAGES CXX)
+project(opfg_launcher VERSION 0.1.3 LANGUAGES CXX)
 
 # The product's name, in one place: the window titles, messages and the exe's details (the owner chooses the real one;
 # the server's is PRODUCT_NAME in server/protocol.py)
@@ -39,6 +39,7 @@ qt_add_library(opfg_online STATIC
     src/MenuBridge.cpp src/MenuBridge.h
     src/FeedLink.cpp src/FeedLink.h
     src/Updater.cpp src/Updater.h
+    src/AttachLink.cpp src/AttachLink.h
 )
 target_include_directories(opfg_online PUBLIC src)
 target_compile_definitions(opfg_online PUBLIC

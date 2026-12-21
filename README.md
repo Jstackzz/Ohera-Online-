@@ -29,7 +29,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.2.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.3.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -39,7 +39,7 @@ The zip `Ohera-Online-0.1.2.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.2.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.3.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -81,8 +81,8 @@ differs, set its buttons in the launcher's Controls page.
 
 ## Playing online
 
-- **The launcher is set to the Ohera Online server already.** Make an account in the launcher, press PLAY, and choose
-  Casual, Ranked or a lobby in the game's online menu. Settings, then Server takes the address of another server.
+- **The launcher is set to the Ohera Online server already.** Make an account in the launcher, press PLAY, take Grand Online
+  in the game's main menu, and choose Casual, Ranked or a lobby there. Keep the launcher open while you play. Settings, then Server takes the address of another server.
 - **A server of your own** is in the sources: `python -m server --host 0.0.0.0 --port 7777` (Python 3.11 or newer; it needs
   the `cryptography` package or OpenSSL to make its certificate the first time). It makes a certificate whose
   fingerprint the launcher shows the first time you connect; compare it with what the server's owner tells you. Open TCP
@@ -102,7 +102,8 @@ differs, set its buttons in the launcher's Controls page.
   Japanese. A thin vertical line can show in the middle of some menu pictures.
 - The launcher builds One Piece and the cross battle. Dragon Ball's own game cannot be built in the launcher yet.
 - Windows only, 64-bit. No Linux or macOS build.
-- Updating itself is off: there is no release feed yet. Download the next zip and unzip it over the folder.
+- The launcher updates itself: when a newer version is out, it offers it once it is connected. Unzipping the next zip over
+  the folder does the same by hand.
 
 ## Building from the sources
 

@@ -120,6 +120,10 @@ public:
     bool startPlayerGame(const QString& gameId, QString* error);
     // The same for a game that started itself and then this client (LAUNCHER.md 4.8: OPFGOnline --attach)
     bool attachPlayerGame(const QString& gameId, const QString& sessionDir, qint64 pid, QString* error);
+    // The launcher is open and the game went to Grand Online on its own (the single player PLAY started, or one the
+    // player opened alone): its client found the launcher's lock and handed the game here (AttachLink). Single
+    // player's game is the player's game from then on, as after startPlayerGame (LAUNCHER.md 4.8)
+    bool adoptPlayerGame(const QString& gameId, const QString& sessionDir, qint64 pid, QString* error);
     bool playerGameRunning() const;
     // The player's own game (startPlayerGame) was used in this launcher session: online happens in it alone. Its
     // closing ends the search and the series, and the launcher never starts a game of its own for a match, never

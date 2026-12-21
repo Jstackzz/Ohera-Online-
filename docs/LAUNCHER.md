@@ -622,9 +622,21 @@ on its online menu works exactly as under the launcher (4.3 to 4.5).
 found, a lobby are left as when the launcher's game closes). Leaving Grand Online does not end it (`away`); the game
 starts a new client only when `ui.json`'s `t` is older than 5 s and `online.txt` is not `starting`.
 
-**A launcher already open.** The client takes the launcher's lock (one client per settings file) and says `error
-busy`: "Ohera Online is open: close this game and choose PLAY there." The open launcher does not take over a game it
-did not start (that would be the same `--attach` in the launcher; not built).
+**A launcher already open (0.1.3, found by the owner on 0.1.2).** The home's PLAY starts the game as single player
+(`startSolo`: the player's own save, no `OPFG_NET`), so Grand Online in it starts the client as above, and the client
+cannot take the lock the launcher holds. Up to 0.1.2 it said `error busy` ("Ohera Online is open: close this game and
+choose PLAY there.") and online could not be reached from a game PLAY started. Since 0.1.3 the client hands the game to
+the launcher instead (`AttachLink`): over the local socket `OheraOnline-attach-<SHA-1 of the settings file's path>`,
+one line `attach <game> <pid> <session folder, %-encoded>`, answered `ok` or `no <sentence, %-encoded>`. The launcher
+takes it with `MatchController::adoptPlayerGame`: single player's game (the play file's `cmd.exe`, the game its child)
+is let go, not closed, and the game becomes the player's game through the folder it made (`attachPlayerGame`), as an
+OPFGOnline `--attach` would serve it; the launcher writes `online.txt` `ready` once its first `ui.json` is out. A game
+the player opened alone while the launcher is open is taken the same way. Refused, with the launcher's sentence in
+`online.txt`: another game open in the launcher, a search or match under way, a test. A launcher too old to answer
+leaves the old `error busy`. The player's own save is the single player's; the game switches to the netplay save for
+online by itself, as when opened alone, and back on B.
+Checked: `launcher\tools\attach_test.py` (a stand-in whose child process plays the game; `--real <Play One Piece.cmd>`,
+the real game on a new data folder with its presses by frame, to its online menu: `status.txt` `ready`).
 
 **The server** is the settings' `server/address` (127.0.0.1:7877 on this PC today; nothing is deployed).
 
@@ -923,7 +935,51 @@ choice 2), and one on a second PC (not yet), give the same SHA-256.
 - **Never touched:** the player's dumps, the carved game (`game\`), their settings, controls, account token and
   records, and the English files (rebuilt only when `text\en` or the tools that make them change).
 
-Self-update is off until there is a release feed (`server\protocol.py` `RELEASES_PAGE`, section 6).
+### Offering a later release (round 16, 2026-12-18)
+
+**Tried on this PC with the real 0.1.1 and 0.1.2 packages** (`launcher\tools\update_test.py`, a server and a download
+port of its own on 127.0.0.1, `--auto-update`): a shipped 0.1.1 is offered 0.1.2, downloads it, checks size and SHA-256
+and, when the zip's folder is `Ohera-Online`, unpacks, installs (936 files), starts as 0.1.2 and deletes what it set
+aside; `dist\`, `opfg-launcher.ini` and a build's `package.json` in the old folder were byte for byte the same after. A
+wrong SHA-256 is refused ("The download is not the release the server named... Nothing was changed.") and the old
+folder stays whole. A 0.1.2 launcher offered 0.1.2 gets no offer.
+
+**The posted `Ohera-Online-0.1.2.zip` cannot be installed by a shipped launcher**: its folder is `Ohera Online` (with a
+space, from `make_package.py --zip`) and `Updater.cpp` looks for `Ohera-Online`. Seen: it is offered, downloaded and
+checked, then "unpacking failed" and nothing changes. So an update is a **second zip** with the same files under
+`Ohera-Online\`, which `tools\publish\update_zip.py` makes (and the update file for it). The package zip a new player
+downloads stays as it is.
+
+**On since 2026-12-18**: the 0.1.2 update zip (`Ohera-Online-0.1.2-update.zip`, SHA-256 `03d22ba6...850e`) is a second
+asset of `v0.1.2`, and `/var/lib/opfg/update.json` on the Oracle machine names it (owner `opfg`, mode 644; there was no
+update file before, so nothing was kept). The deployed server reads it again by itself ("update file: launchers older
+than 0.1.2 are offered it" in `journalctl -u opfg-server`); no restart was needed and the other three servers were not
+touched. A real 0.1.1 with its shipped `defaults.ini` was offered 0.1.2 by the live server, downloaded it from GitHub
+(redirect included), installed and started as 0.1.2 (`update_test.py --live --update-json <file> --case ok`).
+**Switch the offer off** (one command; running launchers keep what they were offered, new connections get nothing):
+`ssh <the server> "sudo rm /var/lib/opfg/update.json"`.
+
+To tell the server about a release (the server reads its update file again whenever the file changes; no restart, and
+nothing of the other servers on that machine is touched):
+1. Make the package zip as before (`make_package.py --out <folder> --zip <file>`), post it as usual.
+2. `python -I tools\publish\update_zip.py <that zip> --url https://github.com/<owner>/<repo>/releases/download/<tag>/<name>-update.zip
+   --notes "what is new"` writes `<name>-update.zip` and `<name>-update.json`.
+3. Post `<name>-update.zip` as a second asset of the release (GitHub's own https link; the launcher follows its redirect).
+4. Check the posted asset's SHA-256 against the `.json` (`gh release download`, then `certutil -hashfile <file> SHA256`).
+5. Copy `<name>-update.json` to the server as its update file (`/var/lib/opfg/update.json` by default beside the
+   database, or the `--update-file` the service names). Do not change `--min-client`: a launcher older than that is told
+   to update and may not play, a launcher only older than the release is offered it.
+6. Try it before telling anyone: an unzipped previous release against `update_test.py --case reroot` first, then one
+   launcher with the live server's `defaults.ini`.
+
+**What a player sees**: the window's footer button and the home page news say `UPDATE TO <version>`; the first time in a
+run (and always when the server says it is needed to play online) a dialog offers it. UPDATE downloads with a progress
+bar, then waits until no match, search, Build game or single-player game is under way, installs, and the new launcher
+opens with a notice "now <version>, from <old>". LATER leaves the button. Their dumps, built game, settings and
+account stay. A folder the launcher cannot write to is told so, in words, before anything is downloaded. A source build
+never updates (it says so).
+
+The posting of an update is the coordinator's and the owner's; until an update zip with the folder `Ohera-Online` is posted and named in the live server's update file, self-update stays off in effect (`server\protocol.py` `RELEASES_PAGE`, section 6).
 
 **Open for the owner:** where the package is published, and whether the Qt source offer is a link or a copy kept
 with each release.

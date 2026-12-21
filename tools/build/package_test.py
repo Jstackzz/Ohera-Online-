@@ -117,9 +117,11 @@ class Test:
                      os.path.join("licenses", "Rust crates.txt"), os.path.join("licenses", "LLVM.txt")):
             if not os.path.exists(os.path.join(self.package, name)):
                 self.fail(f"{name} is not in the package")
+        with open(os.path.join(ROOT, "launcher", "CMakeLists.txt"), encoding="utf-8") as f:
+            version = re.search(r"project\([^)]*VERSION ([\d.]+)", f.read()).group(1)  # the launcher's, as make_package's
         with open(os.path.join(self.package, "package.json"), encoding="utf-8") as f:
-            if json.load(f).get("version") != "0.1.2":
-                self.fail("the package's version is not 0.1.2")
+            if json.load(f).get("version") != version:
+                self.fail(f"the package's version is not {version}")
 
     def refuse(self):
         short = os.path.join(self.home, "kaputt é.3ds")

@@ -64,6 +64,8 @@ void stayBehind(bool on);
 // takes no CPU and plays no sound, and comes back exactly where it was.
 bool freezeProcess(qint64 pid, QList<quintptr>* hidden);
 bool thawProcess(qint64 pid, const QList<quintptr>& hidden);
+// the process that started `pid` (0: none found, or `pid` has ended)
+qint64 parentProcess(qint64 pid);
 
 // The main monitor, where a game opens: its own resolution as the games read it (the desktop's saved mode), and every
 // size its display modes offer from 640x480 up, largest first

@@ -30,6 +30,7 @@
 #include <thread>
 
 #include "AppPaths.h"
+#include "AttachLink.h"
 #include "GameData.h"
 #include "GameProcess.h"
 #include "MatchController.h"
@@ -109,8 +110,14 @@ int main(int argc, char** argv) {
     QLockFile lock(paths::configFile() + QStringLiteral(".instance"));
     lock.setStaleLockTime(0);
     if (!lock.tryLock(200)) {
+        // the launcher is open: it serves the game itself (AttachLink); one too old to answer leaves the old refusal
+        QString refusal;
+        if (attach && attachlink::ask(game, attachDir, attachPid, &refusal)) {
+            say(QStringLiteral("the open launcher serves the game: exiting"));
+            return 0;
+        }
         if (attach)
-            fail(QStringLiteral("busy"), QStringLiteral("Ohera Online is open: close this game and choose PLAY there."));
+            fail(QStringLiteral("busy"), refusal.isEmpty() ? QStringLiteral("Ohera Online is open: close this game and choose PLAY there.") : refusal);
         else
             say(QStringLiteral("error: the launcher or another OPFGOnline runs with these settings"));
         return 2;
