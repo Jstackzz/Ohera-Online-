@@ -1,7 +1,7 @@
 From bcef9bef13c5edbe550dd4ffe6b56868f16cfbe3 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 00:07:23 -0500
-Subject: [PATCH 39/81] Harness: a replay counts frames from its run's first
+Subject: [PATCH 39/82] Harness: a replay counts frames from its run's first
  frame, as its recording does
 
 A run started from a state at frame 13100 asked the recording for frame 13100 on, so all of its input came at

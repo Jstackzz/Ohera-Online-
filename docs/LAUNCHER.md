@@ -935,6 +935,26 @@ choice 2), and one on a second PC (not yet), give the same SHA-256.
 - **Never touched:** the player's dumps, the carved game (`game\`), their settings, controls, account token and
   records, and the English files (rebuilt only when `text\en` or the tools that make them change).
 
+### The home shows one game (round 17, 2026-12-21)
+
+The owner's word: the base is One Piece, Dragon Ball is added to it. The home has ONE tile, ONE PIECE (`"listed": true`
+in `data\op.json`; `dbz.json` and `cross.json` are still loaded, the cross battle and its matches need them, but they are
+not listed: no tile, no PLAY or VERSUS for them, no game button, no PREV GAME / NEXT GAME hints; a saved `ui/game` that
+is not listed becomes `op`). Dragon Ball's files are an add-on of One Piece's own build: OPTIONS, SET UP GAMES, the
+section DRAGON BALL'S FILES (the optional dumps that were always on One Piece's page), and the page says
+`Cross battle: ready.` or `Cross battle: needs Dragon Ball's files. Choose them below and press CHECK AND BUILD.`
+(`cfg::crossReady()`: Dragon Ball's bottom-screen cards are in `build\op-jp\english`).
+
+**The box picture is One Piece's title screen**, made on the player's PC and never shipped: `tools\build\title_picture.py`
+runs the built game without a window (`drive.py`, Zakuro's `boot`) from a copy of the player's own save to about frame
+6000, keeps the top screen alone (400 x 240, no bottom screen, no dialog, no prompt) as `dist\title-op.png` beside the
+build, and the launcher (`TitlePictureMaker`, `GameArt.cpp`) starts it in the background 8 s after it opens when the file is
+missing and the game is built, or when a build finishes (about 40 s, below-normal priority, once per run). Until it is
+there the tile shows the name. The tile is the picture's shape (5:3), nothing cut, no shade over it. The frames of a
+running game's window are no longer kept for the home. `OPFG_NO_TITLE_PICTURE=1` switches it off (tests). The package
+carries `title_picture.py` (`make_package.py` SCRIPTS), so a package made from this version on has it; the posted 0.1.3
+package does not.
+
 ### Offering a later release (round 16, 2026-12-18)
 
 **Tried on this PC with the real 0.1.1 and 0.1.2 packages** (`launcher\tools\update_test.py`, a server and a download

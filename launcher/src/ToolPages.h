@@ -48,6 +48,7 @@ signals:
 private:
     enum class Step { Idle, Check, Build, Play };
     std::unique_ptr<winutil::KillOnCloseJob> job_;  // the running build: closed, everything in it ends
+    QLabel* moreNote_ = nullptr;                    // the sentence under it
     QLabel* moreInfo_ = nullptr;                    // over the files a game builds without
     int compiled_ = 0;                              // C files compiled so far
     void refreshInfo();

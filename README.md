@@ -10,6 +10,10 @@ There is a launcher with sign-in, a Casual and a Ranked search, lobbies, watchin
 In a **cross battle** a team from one game fights a team from the other; **mixed teams** (fighters and assists of both
 games in one team) work too, as a best effort. The English text is ours; the games are Japanese.
 
+**One Piece is the game; Dragon Ball is an add-on to it.** The launcher's home shows one game. With Dragon Ball's files
+added, press Right on CASUAL, RANKED or TRAINING in the game's main menu to get the cross battle kind: **Cross Battle
+Training** is training with the fighters, assists and stages of both games.
+
 **This project does not contain, offer or link to any game.** You need your own copy of each game, dumped from a
 3DS you own. The launcher turns your files into a game on your own PC; nothing leaves your PC while it does.
 
@@ -29,7 +33,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.3.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.4.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -39,7 +43,7 @@ The zip `Ohera-Online-0.1.3.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.3.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.4.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -89,7 +93,8 @@ differs, set its buttons in the launcher's Controls page.
   7777 and UDP 7778 on that PC's router, or run it with `--upnp`. Players can also hide their address: their matches are
   then relayed through the server.
 - Both players must have **the same version** of Ohera Online and the same built game. The launcher compares them before a
-  match and says in words which part differs (another version, another mods folder, another save or game file).
+  match and says in words which part differs (another version, another mods folder, another save or game file). A player
+  on 0.1.4 and one on 0.1.3 or older do not meet until the older one has updated.
 - Matches have only been played between two games on **one PC** so far. A match between two PCs, at home or across the
   Internet, is not tested yet.
 
@@ -100,7 +105,8 @@ differs, set its buttons in the launcher's Controls page.
 - Online play between two PCs is not tried yet (see above).
 - Dragon Ball's Adventure, World Tournament and Quest modes have not been looked at in English yet, and its opening film is
   Japanese. A thin vertical line can show in the middle of some menu pictures.
-- The launcher builds One Piece and the cross battle. Dragon Ball's own game cannot be built in the launcher yet.
+- Dragon Ball has no game of its own here: its fighters, assists and stages come into One Piece's cross battle.
+- Cross Battle Training is new in 0.1.4. It has been tried with scripted input only, not yet with a controller in hand.
 - Windows only, 64-bit. No Linux or macOS build.
 - The launcher updates itself: when a newer version is out, it offers it once it is connected. Unzipping the next zip over
   the folder does the same by hand.

@@ -1,7 +1,7 @@
 From 60f1f8ccf8e7c46fa69dd33392e0872f2c9f5a70 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 17:31:42 -0500
-Subject: [PATCH 54/81] OPFG: a cross battle's six stages
+Subject: [PATCH 54/82] OPFG: a cross battle's six stages
 
 One Piece's cross battle has six stages (0..5); a fight with an id of the other
 game on a higher one never loads, on either side. The core refuses it when the

@@ -1,7 +1,7 @@
 From ed9f6527d35b4bb2ceabd96a663ef36bb01dbbed Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 21:26:06 -0500
-Subject: [PATCH 10/81] OPFG: the launcher's game on the netplay save, waiting
+Subject: [PATCH 10/82] OPFG: the launcher's game on the netplay save, waiting
  for the player's pick
 
 The states are made in two boots now: a first boot writes the save, the netplay save is made of it (every

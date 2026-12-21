@@ -5,6 +5,9 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QPainter>
+#include <QProcess>
+
+#include <windows.h>
 
 #include <cmath>
 
@@ -22,11 +25,11 @@ QString folder(const QString& gameId) {
     return QDir(dev.isEmpty() ? QDir(paths::dataDir()).filePath(QStringLiteral("art")) : dev).filePath(gameId);
 }
 
+// the box picture: One Piece's title screen, made from the player's own game (TitlePictureMaker); no other frame of a
+// game window is kept for the home any more (a dialog or a menu was in some)
 QStringList stills(const QString& gameId) {
     QStringList out;
-    const QDir dir(folder(gameId));
-    for (const QFileInfo& fi : dir.entryInfoList({QStringLiteral("*.jpg"), QStringLiteral("*.png")}, QDir::Files, QDir::Time))
-        if (out.size() < kStills) out << fi.absoluteFilePath();
+    if (gameId == QLatin1String("op") && QFileInfo::exists(cfg::titlePicture())) out << cfg::titlePicture();
     return out;
 }
 
@@ -116,11 +119,54 @@ QImage soft(const QImage& source, const QSize& size) {
 
 }  // namespace gameart
 
+TitlePictureMaker::TitlePictureMaker(QObject* parent) : QObject(parent) {}
+
+TitlePictureMaker::~TitlePictureMaker() {
+    job_.reset();  // Python and the game it started (drive.py, boot.exe): killing proc_ alone left those running
+    if (proc_) {
+        proc_->kill();
+        proc_->waitForFinished(2000);
+    }
+}
+
+void TitlePictureMaker::ensure() {
+    if (proc_ || tried_ || qEnvironmentVariableIsSet("OPFG_NO_TITLE_PICTURE")) return;
+    if (QFileInfo::exists(cfg::titlePicture()) || !cfg::gameReady(QStringLiteral("op"))) return;
+    const QString folder = cfg::gameFolder(QStringLiteral("op"));
+    const QString script = QDir(folder).filePath(QStringLiteral("tools/build/title_picture.py"));
+    if (!QFileInfo::exists(script)) return;
+    tried_ = true;
+    proc_ = new QProcess(this);
+    proc_->setWorkingDirectory(folder);
+    proc_->setProcessChannelMode(QProcess::MergedChannels);
+    proc_->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a) {
+        a->flags |= CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+    });
+    connect(proc_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+        const QString said = QString::fromUtf8(proc_->readAll()).trimmed().left(200);
+        proc_->deleteLater();
+        proc_ = nullptr;
+        job_.reset();
+        applog::write(QStringLiteral("art: the title picture, exit %1 %2").arg(code).arg(said));
+        if (code == 0 && QFileInfo::exists(cfg::titlePicture())) {
+            gameart::bump();
+            emit made();
+        }
+    });
+    applog::write(QStringLiteral("art: making the title picture"));
+    proc_->start(cfg::python(), {QStringLiteral("-I"), QStringLiteral("-B"), QStringLiteral("-u"), script, QStringLiteral("--out"),
+                                 QDir::toNativeSeparators(cfg::titlePicture()), QStringLiteral("--build"),
+                                 QDir::toNativeSeparators(cfg::buildFolder(QStringLiteral("op"))), QStringLiteral("--save"),
+                                 QDir::toNativeSeparators(QDir(folder).filePath(QStringLiteral("dist/op-jp/appdata/zakuro")))});
+    job_ = std::make_unique<winutil::KillOnCloseJob>();
+    if (proc_->waitForStarted(5000)) job_->assign(proc_->processId());
+}
+
 GameArtGrabber::GameArtGrabber(std::function<QList<GameProcess*>()> running, QObject* parent)
     : QObject(parent), running_(std::move(running)) {
     timer_.setInterval(5000);
     connect(&timer_, &QTimer::timeout, this, &GameArtGrabber::tick);
-    if (!qEnvironmentVariableIsSet("OPFG_NO_ART_GRAB")) timer_.start();
+    // no frames of the running game are kept any more: the home's box picture is the title screen (TitlePictureMaker)
 }
 
 void GameArtGrabber::tick() {

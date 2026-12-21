@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "publish"))
 import licenses  # noqa: E402
 import make_two_pcs  # noqa: E402
 
-SCRIPTS = ("build.py", "toolchain.py", "carve_ncch.py", "drive.py", "make_play.py")
+SCRIPTS = ("build.py", "toolchain.py", "carve_ncch.py", "drive.py", "make_play.py", "title_picture.py")
 # of Python's standard library: what no script here uses
 NOT_PYTHON = ("test", "idlelib", "tkinter", "turtledemo", "ensurepip", "site-packages", "__pycache__", "lib2to3", "pydoc_data",
               "venv", "turtle.py", "msilib", "distutils", "unittest", "sqlite3", "dbm", "asyncio", "curses")

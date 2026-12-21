@@ -1,7 +1,7 @@
 From a3d3992a0d7d7248304f07727ec2e1d10052f9d5 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 18:45:56 -0500
-Subject: [PATCH 60/81] OPFG: Dragon Ball's saga and scenario rows in the
+Subject: [PATCH 60/82] OPFG: Dragon Ball's saga and scenario rows in the
  message table's words
 
 The Japanese program reads its story's seven saga names and eleven scenario

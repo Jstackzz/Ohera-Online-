@@ -1,7 +1,7 @@
 From f172a9a7342c6a605e3683f02439aa7c27fdbb94 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 03:50:08 -0500
-Subject: [PATCH 67/81] OPFG: four tabs in One Piece's select of a cross
+Subject: [PATCH 67/82] OPFG: four tabs in One Piece's select of a cross
  session, Dragon Ball's assists picked
 
 A cross session's select (OPFG_CROSS) has four tabs in place of one long list: FIGHTERS and ASSISTS as the game has them, then DB FIGHTERS and DB ASSISTS. L and R are the game's own between its two tabs; the app changes whose rows are in the game's list when the game comes back to its fighters' tab (R) or goes to its assists' (L). With nobody picked the game opens no assists' tab, so L and R are kept from it and go between the two games' fighters. A Dragon Ball assist's row is 1000 and its id (an assist to the game's code); the session carries its own id. Dragon Ball's 122 assists are two pages of the list's 102 rows, which the cost's filter goes through. An assist's face is drawn on its plate.

@@ -1,7 +1,7 @@
 From 5f90951ef987f83a72ac0ab48ead57cc0baa6ab1 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 06:37:47 -0500
-Subject: [PATCH 51/81] OPFG: Dragon Ball online: its row, its select, its
+Subject: [PATCH 51/82] OPFG: Dragon Ball online: its row, its select, its
  states
 
 The link code has a table of what is one game's (link.rs, Game): the

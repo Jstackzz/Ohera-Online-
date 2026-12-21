@@ -1,7 +1,7 @@
 From c3e2df4a532737e54d8ef16a4971d636387a732c Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 05:24:00 -0500
-Subject: [PATCH 69/81] OPFG: Dragon Ball's HUD, the second side's faces
+Subject: [PATCH 69/82] OPFG: Dragon Ball's HUD, the second side's faces
  mirrored; no panel frame w/o a list
 
 Dragon Ball's own picture of a fighter for the second side is dark in the HUD's box: there the first side's picture is drawn mirrored. Our list's panel is framed only while there is a list: between the select and the stage select the game's picture is black, and an empty frame stood beside it.

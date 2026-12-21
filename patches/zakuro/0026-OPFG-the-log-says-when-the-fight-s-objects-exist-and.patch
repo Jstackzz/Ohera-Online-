@@ -1,7 +1,7 @@
 From 2a01440282ec006a97a7a969e7b9699097a91965 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 11:18:21 -0500
-Subject: [PATCH 26/81] OPFG: the log says when the fight's objects exist and
+Subject: [PATCH 26/82] OPFG: the log says when the fight's objects exist and
  when they are gone
 
 what the wide view goes by, next to the lines of the scene and of the view itself

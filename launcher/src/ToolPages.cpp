@@ -66,7 +66,19 @@ BuildPage::BuildPage(QWidget* parent) : Page(parent) {
                                       "are only read.")));
     auto* columns = new QHBoxLayout;
     columns->setSpacing(16);
-    root->addLayout(columns);
+    // the columns scroll when the window is small, so no line is cut off (a wrapped label inside a box that is too short
+    // is squeezed below its text): the heading above and the progress and log below stay where they are
+    auto* body = new QWidget;
+    body->setObjectName(QStringLiteral("BuildBody"));
+    body->setLayout(columns);
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; } QWidget#BuildBody { background: transparent; }"));
+    scroll->viewport()->setAutoFillBackground(false);
+    scroll->setWidget(body);
+    root->addWidget(scroll, 1);
 
     QVBoxLayout* info = nullptr;
     columns->addWidget(ui::card(tr("Game"), &info), 1);
@@ -81,9 +93,14 @@ BuildPage::BuildPage(QWidget* parent) : Page(parent) {
     info->addWidget(stateInfo_);
     info->addWidget(folderInfo_);
     // the files a game builds without, under the game: the two it needs stand alone beside them
-    moreInfo_ = ui::label(tr("IF YOU HAVE THEM  (for cross battles; everything else plays the same without)"), "Section");
+    moreInfo_ = ui::label(tr("DRAGON BALL'S FILES"), "Section");
+    moreNote_ = ui::label(tr("An add-on. With them you get Cross Battle: in the game, press Right on CASUAL, RANKED or TRAINING. "
+                             "One Piece plays the same without them."),
+                          "Muted");
+    moreNote_->setWordWrap(true);
     info->addSpacing(10);
     info->addWidget(moreInfo_);
+    info->addWidget(moreNote_);
 
     QVBoxLayout* steps = nullptr;
     columns->addWidget(ui::card(tr("Your dumps"), &steps), 1);
@@ -136,7 +153,8 @@ BuildPage::BuildPage(QWidget* parent) : Page(parent) {
     progress_->setFormat(QStringLiteral("%p%"));
     root->addWidget(progress_);
     log_ = new LogView;
-    root->addWidget(log_, 1);
+    log_->setFixedHeight(110);  // the dumps and their sentences above get the room (they scroll when it is not enough)
+    root->addWidget(log_);
 
     connect(build_, &QPushButton::clicked, this, &BuildPage::startBuild);
     connect(cancel_, &QPushButton::clicked, this, [this] {
@@ -167,7 +185,9 @@ void BuildPage::setGame(const QString& gameId) {
     if (step_ != Step::Idle) return;  // keep the running build's game
     Page::setGame(gameId);
     const Game* g = GameData::instance().game(gameId);
-    moreInfo_->setVisible(g && std::any_of(g->dumps.begin(), g->dumps.end(), [](const DumpSlot& d) { return d.optional; }));
+    const bool hasMore = g && std::any_of(g->dumps.begin(), g->dumps.end(), [](const DumpSlot& d) { return d.optional; });
+    moreInfo_->setVisible(hasMore);
+    moreNote_->setVisible(hasMore);
     for (int i = 0; i < dumpEdits_.size(); ++i) {
         const bool used = g && i < g->dumps.size();
         dumpLabels_[i]->setVisible(used);
@@ -204,7 +224,12 @@ void BuildPage::refreshInfo() {
                                 : tr("Not playable yet: this game's build comes in a later release."));
     } else if (cfg::gameReady(gameId_)) {
         const QString id = cfg::buildId(gameId_);
-        stateInfo_->setText(tr("Built and ready.") + (id.isEmpty() ? QString() : tr(" Build id %1.").arg(id)));
+        QString text = tr("Built and ready.") + (id.isEmpty() ? QString() : tr(" Build id %1.").arg(id));
+        // Dragon Ball's files are an add-on of One Piece's build: say whether the cross battle has them
+        if (gameId_ == QLatin1String("op"))
+            text += cfg::crossReady() ? tr("\nCross battle: ready.")
+                                      : tr("\nCross battle: needs Dragon Ball's files. Choose them below and press CHECK AND BUILD.");
+        stateInfo_->setText(text);
     } else {
         stateInfo_->setText(tr("Not built yet: choose your game and its update and press CHECK AND BUILD."));
     }

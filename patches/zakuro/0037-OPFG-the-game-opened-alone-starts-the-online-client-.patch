@@ -1,7 +1,7 @@
 From 7627ca4b1b1296fb62f70b178ebdf70277e3458a Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Fri, 4 Dec 2026 18:08:54 -0500
-Subject: [PATCH 37/81] OPFG: the game opened alone starts the online client on
+Subject: [PATCH 37/82] OPFG: the game opened alone starts the online client on
  Grand Online
 
 Without a launcher at the other end, Grand Online reads client.txt

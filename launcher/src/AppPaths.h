@@ -40,6 +40,10 @@ QString gameExe(const QString& gameId);
 // looks for it (its code may still build on the first start). A stand-in game (a .py, launcher/tools/fake_game.py) needs no disc. With one game ready
 // the app opens the new launcher; with none, the classic one for setting up (MainWindow)
 bool gameReady(const QString& gameId);
+// One Piece's built game has Dragon Ball's cards (build.py --dbz and --dbz_update): a cross battle's select can show them
+bool crossReady();
+// the title screen of One Piece, made on this PC from its own game (tools/build/title_picture.py), kept beside the build
+QString titlePicture();
 // what tools/build/build.py made for a game: build/<build game> (its recomp folder holds the recompiled library)
 QString buildFolder(const QString& gameId);
 bool gameBuilt(const QString& gameId);

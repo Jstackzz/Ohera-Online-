@@ -72,6 +72,7 @@ void Carousel::reload() {
     const QString was = current();
     cards_.clear();
     for (const Game& g : GameData::instance().games()) {
+        if (!g.listed) continue;  // one game: Dragon Ball's files are an add-on of One Piece's build
         Card c;
         c.id = g.id;
         c.title = g.title;
@@ -147,8 +148,8 @@ qreal Carousel::offsetOf(int i) const {
 
 QRectF Carousel::cardRect(qreal offset, qreal* scaleOut, qreal* opacityOut) const {
     const qreal titleRoom = pxf(64);
-    const qreal cw = qMin(pxf(520), (height() - titleRoom - pxf(16)) * 4.0 / 3.0);
-    const qreal ch = cw * 3 / 4;
+    const qreal cw = qMin(pxf(760), (height() - titleRoom - pxf(16)) * 5.0 / 3.0);
+    const qreal ch = cw * 3 / 5;  // the title screen's own shape (400 x 240): all of it shows
     const qreal a = qMin(1.0, qAbs(offset));
     const qreal scale = 1.0 - 0.18 * a;
     if (scaleOut) *scaleOut = scale;
@@ -195,8 +196,7 @@ void Carousel::paintCard(QPainter& p, const Card& card, const QRectF& r, qreal s
         // the game's own pictures, one after the other, each drifting closer
         const int n = int(card.stills.size());
         const int at = current ? slide_ % n : 0;
-        const qreal t = current ? qMin(1.0, slideClock_.elapsed() / qreal(kSlideMs)) : 0.0;
-        drawCover(p, r, card.stills[at], 1.0 + 0.07 * t);
+        drawCover(p, r, card.stills[at], 1.0);  // the box's shape is the picture's: nothing is cut, nothing drifts
         const qint64 left = kSlideMs - slideClock_.elapsed();
         if (current && n > 1 && left < kCrossMs) {
             p.setOpacity(p.opacity() * qBound(0.0, 1.0 - left / qreal(kCrossMs), 1.0));
@@ -212,14 +212,25 @@ void Carousel::paintCard(QPainter& p, const Card& card, const QRectF& r, qreal s
         p.drawImage(QRectF(r.center().x() - side / 2, r.center().y() - side / 2 - r.height() * 0.04, side, side), card.logo);
     } else {
         // nothing of the game on this PC yet: its short name, large
-        QFont f = theme::font(84 * scale, QFont::Black, 4);
+        QFont f = theme::font(56 * scale, QFont::Black, 4);
         p.setFont(f);
         p.setPen(theme::goldDeep);
-        p.drawText(r, Qt::AlignCenter, card.id.toUpper());
+        p.drawText(r, Qt::AlignCenter, card.shortName.toUpper());
     }
     p.restore();
     p.save();
     p.setClipPath(clip);
+    if (!card.stills.isEmpty()) {  // the title screen as it is: no shade, no year over it
+        p.restore();
+        p.setPen(QPen(current ? theme::gold : theme::line, bw));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r.adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2), radius, radius);
+        p.setFont(theme::font(24, QFont::Bold, 2));
+        p.setPen(current ? theme::text : theme::dim);
+        p.drawText(QRectF(r.left() - pxf(60), r.bottom() + pxf(12), r.width() + pxf(120), pxf(36)), Qt::AlignHCenter | Qt::AlignVCenter,
+                   card.shortName.toUpper());
+        return;
+    }
     QLinearGradient shade(0, r.top() + r.height() * 0.6, 0, r.bottom());
     shade.setColorAt(0, QColor(0, 0, 0, 0));
     shade.setColorAt(1, QColor(0, 0, 0, 0xc0));

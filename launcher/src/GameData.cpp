@@ -60,6 +60,7 @@ bool GameData::load(QString* error) {
         g.year = o.value(QStringLiteral("year")).toString();
         g.blurb = o.value(QStringLiteral("blurb")).toString();
         g.available = o.value(QStringLiteral("available")).toBool();
+        g.listed = o.value(QStringLiteral("listed")).toBool();
         g.onlineMenu = o.value(QStringLiteral("online_menu")).toBool();
         g.buildGame = o.value(QStringLiteral("build_game")).toString();
         for (const auto& n : o.value(QStringLiteral("needs")).toArray()) g.needs.append(n.toString());

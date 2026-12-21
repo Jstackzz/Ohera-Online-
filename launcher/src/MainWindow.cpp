@@ -209,8 +209,9 @@ MainWindow::MainWindow(const LaunchOptions& opts, QWidget* parent)
     prompts_->setNote(QStringLiteral("v" OPFG_LAUNCHER_VERSION));
     toast_ = new Toast(root);
     setCentralWidget(root);
-    // pictures of the player's own game for the home, taken from its window while it runs (GameArt.h)
-    new GameArtGrabber([this] { return controller_->runningGames(); }, this);
+    // the home's box picture: One Piece's title screen, made on this PC from its own game when it is missing (GameArt.h)
+    titleMaker_ = new TitlePictureMaker(this);
+    connect(titleMaker_, &TitlePictureMaker::made, this, [this] { home_->refreshGames(); });
     connect(qApp, &QApplication::focusChanged, this, [this] { updatePrompts(); });
     connect(SyncTick::get(), &SyncTick::tick, this, &MainWindow::ensureChoice);
     resheet_.setSingleShot(true);
@@ -419,7 +420,7 @@ MainWindow::MainWindow(const LaunchOptions& opts, QWidget* parent)
     });
 
     QString startGame = opts_.game.isEmpty() ? cfg::get(QStringLiteral("ui/game"), QStringLiteral("op")).toString() : opts_.game;
-    if (!GameData::instance().game(startGame)) startGame = QStringLiteral("op");
+    if (const Game* sg = GameData::instance().game(startGame); !sg || !sg->listed) startGame = QStringLiteral("op");  // one game on the home
     // no game set up on this PC (a first run): the classic launcher, on BUILD GAME; else the new one, on its home
     setupMode_ = true;
     for (const Game& g : GameData::instance().games())
@@ -508,6 +509,9 @@ MainWindow::MainWindow(const LaunchOptions& opts, QWidget* parent)
         showNotice(text, false);
     });
     QTimer::singleShot(opts_.updatedFrom.isEmpty() ? 1500 : 6000, this, [this] { controller_->prepareStaleCode(); });
+    QTimer::singleShot(8000, this, [this] {
+        if (!setupMode_) titleMaker_->ensure();
+    });
 }
 
 void MainWindow::warnSmartAppControl() {
@@ -563,6 +567,7 @@ QWidget* MainWindow::buildHeader() {
     gameGroup_ = new QButtonGroup(this);
     gameGroup_->setExclusive(false);  // each game has a button in both looks: selectGame checks them
     for (const Game& g : GameData::instance().games()) {
+        if (!g.listed) continue;
         auto* b = new QPushButton(g.shortName.toUpper());
         b->setObjectName(QStringLiteral("GameButton"));
         b->setCheckable(true);
@@ -866,8 +871,9 @@ void MainWindow::updatePrompts() {
     if (GamepadNav::scopeIn(this)) {
         p = {{G::Accept, tr("Select")}, {G::Back, tr("Cancel")}};
     } else if (cur == kHome) {
-        if (qobject_cast<Carousel*>(f)) p = {{G::LeftRight, tr("Game")}, {G::Accept, tr("Choose")}, {G::Option, tr("Options")}};
-        else p = {{G::TabLeft, tr("Prev game")}, {G::TabRight, tr("Next game")}, {G::Accept, tr("Select")}, {G::Option, tr("Options")}};
+        // one game on the home: nothing to change with LB / RB or left and right
+        if (qobject_cast<Carousel*>(f)) p = {{G::Accept, tr("Choose")}, {G::Option, tr("Options")}};
+        else p = {{G::Accept, tr("Select")}, {G::Option, tr("Options")}};
     } else {
         if (auto* row = qobject_cast<Row*>(f)) {
             const Row::Kind k = row->kind();
@@ -880,7 +886,6 @@ void MainWindow::updatePrompts() {
         if (theme::pads() > 0 && (cur == kRanked || cur == kCasual))
             p << Prompt{G::Start, controller_->phase() == MatchController::Phase::Searching ? tr("Cancel search") : tr("Find match")};
         if (theme::pads() > 0 && cur == kLobby && lobby && lobby->inLobby()) p << Prompt{G::Start, tr("Ready")};
-        if (cur != kSettings && cur != kSupport && cur != kControls) p << Prompt{G::TabLeft, QString()} << Prompt{G::TabRight, tr("Game")};
         p << Prompt{G::Back, tr("Back")};
     }
     prompts_->setPrompts(p);
@@ -992,11 +997,12 @@ void MainWindow::checkSetupDone(bool goHome) {
     applog::write(QStringLiteral("launcher: %1 is set up, the new launcher from here").arg(ready->id));
     home_->refreshGames();
     updateGameLogos();
+    if (titleMaker_) titleMaker_->ensure();  // the box picture, made in the background from the game just built
     if (!cfg::gameReady(gameId_)) selectGame(ready->id);
     if (goHome) selectPage(kHome);
     else applyShell();
-    showNotice(tr("%1 is ready. This is the launcher's home from now on; OPTIONS, SET UP GAMES adds another game or "
-                  "builds one again.").arg(ready->title),
+    showNotice(tr("%1 is ready. This is the launcher's home from now on; OPTIONS, SET UP GAMES builds it again or adds "
+                  "Dragon Ball's files for cross battles.").arg(ready->title),
                false);
 }
 

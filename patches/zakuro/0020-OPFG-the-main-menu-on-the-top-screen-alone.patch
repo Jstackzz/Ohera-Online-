@@ -1,7 +1,7 @@
 From 384c4f67e5f49c331ddfeb37fefb7dbd0591a4cb Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 06:42:16 -0500
-Subject: [PATCH 20/81] OPFG: the main menu on the top screen alone
+Subject: [PATCH 20/82] OPFG: the main menu on the top screen alone
 
 The top screen shows the entry under the cursor (its art, its name, the INFO
 line); with the library's override of the menu's cursor function (OPFG

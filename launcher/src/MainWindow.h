@@ -159,6 +159,7 @@ private:
     class UpnpMapper* upnp_ = nullptr;
     BuildPage* build_ = nullptr;
     HomeScreen* home_ = nullptr;
+    class TitlePictureMaker* titleMaker_ = nullptr;
     OnlinePage* onlinePage_ = nullptr;
     Backdrop* backdrop_ = nullptr;        // behind everything: the chosen game's picture, embers (Shell.h)
     TopBar* top_ = nullptr;

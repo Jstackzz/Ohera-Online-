@@ -1,0 +1,536 @@
+From b4b848c7ed0e0685c0f622a283b9a8240505afe8 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Mon, 21 Dec 2026 12:16:17 -0500
+Subject: [PATCH 82/82] OPFG: cross battle training from the main menu
+
+On One Piece's main menu Left and Right switch TRAINING between the game's own training and cross battle
+training: the game's training w/ the cross select's four tabs on both of its selects, a cross battle's
+stages and a cross battle's rules, in the player's own game and w/o a launcher. W/o Dragon Ball's files the
+item is grey.
+---
+ crates/zakuro/src/lib.rs    |  73 ++++++++++++-
+ crates/zakuro/src/link.rs   | 207 ++++++++++++++++++++++++++++--------
+ crates/zakuro/src/select.rs |  59 +++++++++-
+ 3 files changed, 291 insertions(+), 48 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 333b2e6..9de8fc0 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -215,6 +215,11 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         alone: None,
+         shots: shots::Shots::from_env(),
+         alone_leaves: false,
++        cross_training: false,
++        cross_files: None,
++        cross_armed: false,
++        cross_held: false,
++        offline: None,
+         maximized_before_full_screen: false,
+         resize_after_full_screen: false,
+     };
+@@ -480,6 +485,15 @@ struct App {
+     shots: Option<shots::Shots>,
+     /// OPFG: B closed the online menu of such a game: the player's own game comes back
+     alone_leaves: bool,
++    /// OPFG: the main menu's TRAINING is on its second item, cross battle training (decision 137 of the OPFG
++    /// repository): Left and Right switch it there. whether Dragon Ball's files are in the game's (looked up once),
++    /// the main menu stood on that item w/ them, and the button that switched is still down
++    cross_training: bool,
++    cross_files: Option<bool>,
++    cross_armed: bool,
++    cross_held: bool,
++    /// OPFG: that training runs: the link's cross select, w/ nobody to talk to (link.rs, `offline`)
++    offline: Option<link::GameLink>,
+     game: Option<Running>,
+     library: Library,
+     menus: Menus,
+@@ -1378,12 +1392,15 @@ impl App {
+             (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
+             (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => {
+                 let stages = select::Stages::read(&mut |addr| game.system.memory.peek32(addr));
+-                let cross = self.link.as_ref().and_then(|link| link.cross_stages());
++                let cross = self.link.as_ref().or(self.offline.as_ref()).and_then(|link| link.cross_stages());
+                 stages.map(|stages| select::List::Stages(cross.map_or(stages, |cross| stages.cross(cross as usize))))
+             }
+             (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() => {
+                 let stages = self.names.as_ref().map_or(0, |names| (1..=60).take_while(|at| names.labelled(&format!("Stage_Name{at:02}")).is_some()).count());
+-                select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr)).map(select::List::Rows)
++                let rows = select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr));
++                // (TRAINING's two items, where this game has no launcher over it)
++                let two = self.link.is_none() && self.scene.class() == select::OP_MAIN;
++                rows.map(|rows| if two { rows.training_item(self.cross_training, self.cross_files != Some(false)) } else { rows }).map(select::List::Rows)
+             }
+             (Some(game), scene::Showing::Fight { paused: true }) if paused => {
+                 let dragon_ball = self.scene.dragon_ball();
+@@ -1491,11 +1508,43 @@ impl App {
+             }
+         }
+         self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
++        self.follow_training(menu);
+         if up || self.link.as_ref().is_some_and(|link| link.online_select() || link.connecting().is_some() || link.after().is_some()) {
+             self.ask_letters();
+         }
+     }
+ 
++    /// OPFG: cross battle training (decision 137 of the OPFG repository): the game went from its main menu, which
++    /// stood on that item, to training's character select, and till it is back at the main menu the cross select's
++    /// tabs, stages and rules are on (link.rs, `offline_frame`). not in the launcher's game, whose select is the
++    /// launcher's to say
++    fn follow_training(&mut self, menu: bool) {
++        let Some(game) = &mut self.game else { return };
++        if self.link.is_some() || self.scene.dragon_ball() {
++            (self.offline, self.cross_armed) = (None, false);
++            return;
++        }
++        if let Some(offline) = &mut self.offline {
++            if !offline.offline_frame(&mut game.system) {
++                self.offline = None;
++            }
++        } else if menu {
++            let files = *self.cross_files.get_or_insert_with(|| link::cross_files(&game.system));
++            self.cross_armed = self.cross_training && files && self.online.is_none() && select::on_training(&mut |addr| game.system.memory.peek32(addr));
++        } else if self.cross_armed {
++            match scene::training(&mut game.system) {
++                scene::Training::Select => {
++                    log::info!(target: "opfg::select", "cross battle training was chosen: the game is on training's character select");
++                    let mut offline = link::GameLink::offline();
++                    offline.offline_frame(&mut game.system);
++                    (self.offline, self.cross_armed) = (Some(offline), false);
++                }
++                scene::Training::Menu | scene::Training::Between => {}
++                _ => self.cross_armed = false,
++            }
++        }
++    }
++
+     /// OPFG: the letters of our screens, once: the game's own where its font is in its files
+     fn ask_letters(&mut self) {
+         if self.letters_asked || self.game.is_none() {
+@@ -2204,6 +2253,26 @@ impl App {
+                 }
+             }
+         }
++        // OPFG: cross battle training: its select's and stage select's buttons; and on the main menu's TRAINING Left
++        // and Right switch between the two items, as the rosters of a search in our online menu. the grey item
++        // (no files of Dragon Ball's) takes no A
++        if let Some(offline) = &mut self.offline {
++            offline.offline_input(&mut input);
++        } else if self.link.is_none() && self.online.is_none() && !self.online_held && self.scene.class() == select::OP_MAIN && self.scene.main_menu(self.showing) && select::on_training(&mut |addr| game.system.memory.peek32(addr)) {
++            let switch = pad.left || pad.right;
++            if switch && !std::mem::replace(&mut self.cross_held, switch) {
++                self.cross_training = !self.cross_training;
++                sound = Some(online::Sound::Cursor);
++                log::info!(target: "opfg::select", "the main menu's TRAINING is {}", if self.cross_training { "cross battle training" } else { "the game's own" });
++            }
++            self.cross_held = switch;
++            input.buttons.remove(zakuro_core::services::hid::PadState::LEFT | zakuro_core::services::hid::PadState::RIGHT);
++            input.circle_x = 0.0;
++            if self.cross_training && self.cross_files == Some(false) && input.buttons.contains(zakuro_core::services::hid::PadState::A) {
++                input.buttons.remove(zakuro_core::services::hid::PadState::A);
++                sound = Some(online::Sound::Refused);
++            }
++        }
+         // the library plays it in the frame that runs now (a library w/o that override leaves the byte alone)
+         if let Some(sound) = sound.filter(|_| self.scene.known()) {
+             game.system.memory.write_bytes(online::SOUND, &[sound as u8]);
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index bd1ea29..eeacfe2 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -72,6 +72,7 @@ const FIRST_ASSIST: u16 = 523;
+ /// the first team of the game's fight setup: the words the library's pick carries beside the ids (what the select
+ /// of versus never writes: a value per fighter at +0x1C, a value per assist at +0x38)
+ const SETUP_TEAM: u32 = 0x0068_25E4;
++const SETUP_TEAM_SIZE: u32 = 0x174;
+ /// the launcher's `ui.json` is read that often, and the launcher is silent when its `t` hasn't changed for that long
+ const UI_EVERY: Duration = Duration::from_millis(200);
+ const SILENT: Duration = Duration::from_secs(5);
+@@ -533,6 +534,11 @@ pub struct GameLink {
+     cross_flip: bool,
+     /// Dragon Ball's costs are in the game's memory for this select
+     cross_costs: bool,
++    /// the select's frames since L or R was down
++    cross_lr: u32,
++    /// cross battle training w/o a launcher: the two teams of the fight's setup as the game's selects committed
++    /// them, while Dragon Ball's members in them are written as a cross battle has them
++    raw: Option<Vec<u8>>,
+     /// the roster the launcher or the online menu named for the select (`known_roster`); none: the switch OPFG_CROSS
+     /// alone says
+     roster: Option<String>,
+@@ -682,6 +688,8 @@ impl GameLink {
+             cross_kept: false,
+             cross_flip: false,
+             cross_costs: false,
++            cross_lr: 0,
++            raw: None,
+             roster: None,
+             reboot: false,
+             side: 0,
+@@ -886,7 +894,7 @@ impl GameLink {
+             self.pairing.push_str(&format!(" app={app:016x}"));
+         }
+         // a game that can show a cross select says so: Dragon Ball's cost table and its fighters' cards are there
+-        if self.of.cross_select.is_some() && system.title.as_ref().is_some_and(|title| [COSTS_FILE, CROSS_CARD].iter().all(|file| crate::faces::bytes(title, file).is_some())) {
++        if self.of.cross_select.is_some() && cross_files(system) {
+             self.pairing.push_str(" cross=1");
+         }
+         log::info!(target: "opfg::link", "for the launcher's pairing:{}", self.pairing);
+@@ -1018,10 +1026,35 @@ impl GameLink {
+                 self.keys = None;
+             }
+         }
++        self.cross_input(input);
++        // a match is starting: the select is left w/ a team, not w/ a B on empty slots
++        if self.at == At::Picking && self.empty {
++            input.buttons.remove(PadState::B);
++        }
++        // a search's training: the game has the stage select's buttons, only a cross battle's stages are fewer
++        if self.training() == Some(Place::Stage) {
++            self.stage_input(input);
++        }
++        if let Some(training) = &mut self.training {
++            // the VERSUS screen stands for half a minute unless somebody presses A: nothing is to be read there
++            if training.place == Place::Fight && training.ran == 0 {
++                training.versus = training.versus.wrapping_add(1);
++                *input = InputState { buttons: if training.versus % 30 < 4 { PadState::A } else { PadState::empty() }, ..InputState::default() };
++            }
++            return;
++        }
++        self.pick_input(input);
++    }
++
++    /// a cross select's buttons, of the four tabs
++    fn cross_input(&mut self, input: &mut InputState) {
+         if !input.buttons.intersects(PadState::L | PadState::R) {
+             self.cross_kept = false;
+-        } else if self.cross_free && !self.cross_kept {
+-            (self.cross_kept, self.cross_flip) = (true, true);
++        } else {
++            self.cross_lr = 0;
++            if self.cross_free && !self.cross_kept {
++                (self.cross_kept, self.cross_flip) = (true, true);
++            }
+         }
+         if self.cross_kept {
+             input.buttons.remove(PadState::L | PadState::R);
+@@ -1036,25 +1069,20 @@ impl GameLink {
+         } else if input.buttons.contains(PadState::L) {
+             self.cross_right = false;
+         }
+-        // a match is starting: the select is left w/ a team, not w/ a B on empty slots
+-        if self.at == At::Picking && self.empty {
+-            input.buttons.remove(PadState::B);
+-        }
+-        // a search's training: the game has the stage select's buttons, only a cross battle's stages are fewer
+-        if let Some(training) = &mut self.training {
+-            if let (Place::Stage, Some(stages), Some(cursor)) = (training.place, self.of.cross_stages.filter(|_| self.cross), self.cursor) {
+-                let (keep, stick) = cross_cursor(input.buttons, input.circle_y, cursor, stages);
+-                let a = if cursor >= stages { PadState::A } else { PadState::empty() };
+-                input.buttons = (input.buttons - (PadState::UP | PadState::DOWN) - a) | keep;
+-                input.circle_y = stick;
+-            }
+-            // the VERSUS screen stands for half a minute unless somebody presses A: nothing is to be read there
+-            if training.place == Place::Fight && training.ran == 0 {
+-                training.versus = training.versus.wrapping_add(1);
+-                *input = InputState { buttons: if training.versus % 30 < 4 { PadState::A } else { PadState::empty() }, ..InputState::default() };
+-            }
+-            return;
++    }
++
++    /// training's stage select: the game has its buttons, only a cross battle's stages are fewer
++    fn stage_input(&self, input: &mut InputState) {
++        if let (Some(stages), Some(cursor)) = (self.of.cross_stages.filter(|_| self.cross), self.cursor) {
++            let (keep, stick) = cross_cursor(input.buttons, input.circle_y, cursor, stages);
++            let a = if cursor >= stages { PadState::A } else { PadState::empty() };
++            input.buttons = (input.buttons - (PadState::UP | PadState::DOWN) - a) | keep;
++            input.circle_y = stick;
+         }
++    }
++
++    /// the stage select of a match's pick is ours: the list goes up and down, A is the choice
++    fn pick_input(&mut self, input: &mut InputState) {
+         if self.picked && matches!(self.at, At::Ready | At::Picking) {
+             if self.staged.is_some() || self.confirm {
+                 *input = InputState::default();
+@@ -1516,25 +1544,7 @@ impl GameLink {
+             return self.training_setup_dragon_ball(system);
+         }
+         let (mine, other) = (SETUP_TEAM, SETUP_TEAM + 0x174);
+-        let mut guests = false;
+-        let counts = system.memory.peek32(mine + 0x48);
+-        for index in 0..(counts & 0xFFFF).min(3) {
+-            let id = system.memory.peek32(mine + 0x10 + 4 * index);
+-            let guest = (u32::from(GUEST)..u32::from(GUEST) + 25).contains(&id);
+-            guests |= guest;
+-            if guest {
+-                system.memory.write_bytes(mine + 0x10 + 4 * index, &(id - u32::from(GUEST)).to_le_bytes());
+-                system.memory.write_bytes(mine + 0x1C + 4 * index, &7u32.to_le_bytes());
+-            }
+-            system.memory.write_bytes(mine + 0x4C + index, &[u8::from(guest)]);
+-        }
+-        for index in 0..(counts >> 16).min(4) {
+-            let id = system.memory.peek32(mine + 0x28 + 4 * index);
+-            if (u32::from(GUEST_ASSIST)..0xFFFF).contains(&id) {
+-                guests = true;
+-                system.memory.write_bytes(mine + 0x28 + 4 * index, &(id - u32::from(GUEST_ASSIST)).to_le_bytes());
+-            }
+-        }
++        let guests = seat_guests(system, mine);
+         let lead = system.memory.peek32(mine + 0x10);
+         let dummy = if lead == u32::from(self.of.dummies[0]) { self.of.dummies[1] } else { self.of.dummies[0] };
+         // the second team as the game's own select commits one fighter alone (read out of it in the harness)
+@@ -1580,6 +1590,77 @@ impl GameLink {
+         log::info!(target: "opfg::link", "training against {dummy}");
+     }
+ 
++    /// cross battle training from the main menu, in the player's own game and w/o a launcher (decision 137 of the
++    /// OPFG repository): the link's cross select, w/ nobody to talk to
++    pub fn offline() -> GameLink {
++        let mut link = GameLink::linked(PathBuf::new(), PathBuf::new(), None, 1, false, false);
++        (link.cross, link.at) = (true, At::Ready);
++        link
++    }
++
++    /// that training's frame: the game's own training, its two selects w/ the cross select's four tabs, a cross
++    /// battle's stages on its stage select and a cross battle's rules in the fight. the teams go into the fight's
++    /// setup as a cross battle's when the stage select comes, and are the selects' own again when a select does.
++    /// false: the player is back at the main menu, and nothing of it is left in the game
++    pub fn offline_frame(&mut self, system: &mut System) -> bool {
++        let was = self.training();
++        let place = match crate::scene::training(system) {
++            crate::scene::Training::Menu => {
++                self.offline_teams(system);
++                (self.training, self.select, self.cursor) = (None, false, None);
++                self.cross_select(system);
++                log::info!(target: "opfg::link", "cross battle training: the player is back at the main menu");
++                return false;
++            }
++            crate::scene::Training::Select => Place::Select,
++            crate::scene::Training::Stage => Place::Stage,
++            crate::scene::Training::Fight { .. } => Place::Fight,
++            crate::scene::Training::Between => was.unwrap_or(Place::Select),
++        };
++        if was != Some(place) {
++            match place {
++                Place::Select => self.offline_teams(system),
++                Place::Stage if self.raw.is_none() => {
++                    let mut raw = vec![0u8; 2 * SETUP_TEAM_SIZE as usize];
++                    system.memory.read_bytes(SETUP_TEAM, &mut raw);
++                    self.raw = Some(raw);
++                    let guests = [seat_guests(system, SETUP_TEAM), seat_guests(system, SETUP_TEAM + SETUP_TEAM_SIZE)];
++                    system.memory.write_bytes(CROSS_FLAG, &1u32.to_le_bytes());
++                    log::info!(target: "opfg::link", "cross battle training: the teams are a cross battle's (Dragon Ball's members: the player's {}, the other's {})", guests[0], guests[1]);
++                }
++                _ => {}
++            }
++            log::info!(target: "opfg::link", "cross battle training: {place:?}");
++        }
++        self.select = true;
++        self.cursor = if place == Place::Stage { self.stage_cursor(system) } else { None };
++        match &mut self.training {
++            Some(training) => training.place = place,
++            None => self.training = Some(Training { kind: "training".to_owned(), roster: None, place, ran: 0, versus: 0, asked: None, tries: 0, team: None, tabs: (false, 0, true), question: false }),
++        }
++        self.cross_select(system);
++        self.cross_versus(system);
++        true
++    }
++
++    /// the setup's teams as the game's selects committed them, and no cross battle's flag
++    fn offline_teams(&mut self, system: &mut System) {
++        if let Some(raw) = self.raw.take() {
++            system.memory.write_bytes(SETUP_TEAM, &raw);
++        }
++        if system.memory.peek32(CROSS_FLAG) != 0 {
++            system.memory.write_bytes(CROSS_FLAG, &0u32.to_le_bytes());
++        }
++    }
++
++    /// that training's buttons: the four tabs' and the stage select's
++    pub fn offline_input(&mut self, input: &mut InputState) {
++        self.cross_input(input);
++        if self.training() == Some(Place::Stage) {
++            self.stage_input(input);
++        }
++    }
++
+     /// a cross battle's VERSUS screen has the other game's archives to load: its object says so from its first step
+     fn cross_versus(&mut self, system: &mut System) {
+         if self.training() != Some(Place::Fight) || self.of.committed.is_some() || system.memory.peek32(CROSS_FLAG) & 0xFF != 1 {
+@@ -1776,17 +1857,23 @@ impl GameLink {
+         // game's own, which go between its two tabs: w/ R the other game's rows come when the game is back on its
+         // fighters' tab, w/ L when it goes to its assists' tab
+         let tab = head[PLATES_TAB];
+-        let mut flip = self.cross_tab != 0 && tab != self.cross_tab && (tab == 1) == self.cross_right;
++        let mut step = [0u8; 1];
++        system.memory.read_bytes(charsel + self.of.step, &mut step);
++        // training's own second select, the other team's (cross battle training w/o a launcher), begins as the first
++        // did, on One Piece's fighters: the game goes back to its fighters' tab by itself for it, and that is no R.
++        // there a change of tab counts when L or R was down a moment ago
++        let own = self.status.as_os_str().is_empty();
++        self.cross_lr = self.cross_lr.saturating_add(1);
++        let mut flip = self.cross_tab != 0 && tab != self.cross_tab && (tab == 1) == self.cross_right && (!own || self.cross_lr < 45);
+         self.cross_tab = tab;
+         // w/ nobody picked the game opens no assists' tab: L and R were kept from it (`input`), and the other game's
+         // fighters come at once
+         let mut pick = [0u8; 10];
+         system.memory.read_bytes(charsel + CHARSEL_PICK, &mut pick);
+         let fighter = pick.chunks(2).map(|id| u16::from_le_bytes([id[0], id[1]])).any(|id| id < FIRST_ASSIST);
+-        let mut step = [0u8; 1];
+-        system.memory.read_bytes(charsel + self.of.step, &mut step);
+         self.cross_free = tab == 1 && !fighter && step[0] == 1;
+         flip |= std::mem::take(&mut self.cross_flip) && tab == 1;
++        flip |= own && step[0] == self.of.closing && self.cross_side;
+         if flip {
+             // the game makes its list anew at its next update, as after its own change of tab (the last tab's
+             // byte and its redraw flag; docs\engine\TEAMS.md section 7, round 21, in the OPFG repository), and the
+@@ -1817,7 +1904,8 @@ impl GameLink {
+ 
+     /// the first line of status.txt, when it changes
+     fn say(&mut self, line: &str) {
+-        if line == self.said {
++        // (cross battle training w/o a launcher has nobody to say it to)
++        if line == self.said || self.status.as_os_str().is_empty() {
+             return;
+         }
+         self.said = line.to_owned();
+@@ -2376,6 +2464,37 @@ fn dragon_ball_team(slots: &[i16]) -> Option<Team> {
+     (fighters != 0).then_some(team)
+ }
+ 
++/// Dragon Ball's cost table and its fighters' cards are in the game's files: it can show a cross select
++pub fn cross_files(system: &System) -> bool {
++    system.title.as_ref().is_some_and(|title| [COSTS_FILE, CROSS_CARD].iter().all(|file| crate::faces::bytes(title, file).is_some()))
++}
++
++/// a team of One Piece's fight setup as its select committed it, w/ Dragon Ball's members in it (200 and the id a
++/// fighter, 1000 and the id an assist): they get what a cross battle's have there (docs\engine\CROSS.md, "The
++/// writes", in the OPFG repository). true: there were some
++fn seat_guests(system: &mut System, team: u32) -> bool {
++    let mut guests = false;
++    let counts = system.memory.peek32(team + 0x48);
++    for index in 0..(counts & 0xFFFF).min(3) {
++        let id = system.memory.peek32(team + 0x10 + 4 * index);
++        let guest = (u32::from(GUEST)..u32::from(GUEST) + 25).contains(&id);
++        guests |= guest;
++        if guest {
++            system.memory.write_bytes(team + 0x10 + 4 * index, &(id - u32::from(GUEST)).to_le_bytes());
++            system.memory.write_bytes(team + 0x1C + 4 * index, &7u32.to_le_bytes());
++        }
++        system.memory.write_bytes(team + 0x4C + index, &[u8::from(guest)]);
++    }
++    for index in 0..(counts >> 16).min(4) {
++        let id = system.memory.peek32(team + 0x28 + 4 * index);
++        if (u32::from(GUEST_ASSIST)..0xFFFF).contains(&id) {
++            guests = true;
++            system.memory.write_bytes(team + 0x28 + 4 * index, &(id - u32::from(GUEST_ASSIST)).to_le_bytes());
++        }
++    }
++    guests
++}
++
+ /// a cross battle's stages are the list's first ones: the cursor does not leave them (the game's own list goes on
+ /// below them, and round from the first to the last), and one that stands further down is brought up. what is left of
+ /// Up and Down, and of the stick
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 051feba..d372d1f 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -348,6 +348,19 @@ const OP_MAIN_ROWS: [(&str, &str); 8] = [
+     ("RECORDS", "ModeText_Senseki"),
+ ];
+ 
++/// TRAINING is the main menu's fifth row, and two items of ours (decision 137 of the OPFG repository): Left and Right
++/// switch between the game's own training and the same w/ a cross battle's members, stages and rules
++const OP_MAIN_TRAINING: usize = 4;
++const CROSS_TRAINING: &str = "CROSS BATTLE TRAINING";
++/// (a note that starts w/ `=` is words of ours, not a label of the game's)
++const CROSS_TRAINING_NOTE: &str = "=Training with the fighters, assists and stages of both games, under cross battle rules.";
++const CROSS_TRAINING_GREY: &str = "=Needs Dragon Ball's files.";
++
++/// One Piece's main menu stands w/ the cursor on TRAINING
++pub fn on_training(read: &mut impl FnMut(u32) -> u32) -> bool {
++    read(OP_MAIN_MENU) != 0 && byte(read, OP_MAIN_CURSOR) as usize == OP_MAIN_TRAINING + 1
++}
++
+ fn byte(read: &mut impl FnMut(u32) -> u32, addr: u32) -> u32 {
+     read(addr & !3) >> ((addr & 3) * 8) & 0xFF
+ }
+@@ -390,6 +403,22 @@ pub fn gallery_characters(read: &mut impl FnMut(u32) -> u32) -> bool {
+ }
+ 
+ impl Rows {
++    /// One Piece's main menu w/ TRAINING's two items: `cross`, the cross battle's is on; `files`, Dragon Ball's
++    /// files are there, w/o them that item is grey
++    pub fn training_item(mut self, cross: bool, files: bool) -> Rows {
++        let on = self.cursor == OP_MAIN_TRAINING;
++        if on {
++            self.keys = "<  >  ROSTER    A CHOOSE    B BACK";
++        }
++        if let Some(row) = self.rows.get_mut(OP_MAIN_TRAINING).filter(|_| cross) {
++            (row.ours, row.dim) = (CROSS_TRAINING, !files);
++            if on {
++                self.note = (if files { CROSS_TRAINING_NOTE } else { CROSS_TRAINING_GREY }).to_owned();
++            }
++        }
++        self
++    }
++
+     /// the list of the scene of that class; `stages`: how many stages the game's table names
+     pub fn read(class: u32, stages: usize, read: &mut impl FnMut(u32) -> u32) -> Option<Rows> {
+         let plain = |ours: &'static str, dim: bool| Line { ours, label: String::new(), mark: String::new(), dim, ..Line::default() };
+@@ -999,7 +1028,8 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                     member_row(&canvas, face(id, 0), name, &row.mark, (left, right, y), on, row.set);
+                     continue;
+                 }
+-                canvas.framed(left, y, right - left - 8.0, high - 4.0, if on { GOLD } else { RED }, if on { 1.0 } else { 0.85 });
++                // (a grey row under the cursor is a pale gold)
++                canvas.framed(left, y, right - left - 8.0, high - 4.0, if on { GOLD } else { RED }, if on && row.dim { 0.5 } else if on { 1.0 } else { 0.85 });
+                 let words = match row.ours {
+                     "" => names.and_then(|names| names.labelled(&row.label)).unwrap_or(row.label.trim_start_matches("Chara_Name")),
+                     ours => ours,
+@@ -1012,7 +1042,11 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+                 }
+             }
+             // the game's sentence about the row under the cursor, in two lines at most
+-            if let Some(sentence) = names.and_then(|names| names.labelled(&list.note)).filter(|_| !list.note.is_empty()) {
++            let sentence = match list.note.strip_prefix('=') {
++                Some(ours) => Some(ours),
++                None => names.and_then(|names| names.labelled(&list.note)).filter(|_| !list.note.is_empty()),
++            };
++            if let Some(sentence) = sentence {
+                 let (room, size) = (right - left - 12.0, 8.5);
+                 let mut lines = vec![String::new()];
+                 for word in sentence.replace("^n", " ").split_whitespace() {
+@@ -1336,6 +1370,27 @@ mod tests {
+         assert_eq!((rows.cursor, rows.note.as_str()), (7, "ModeText_Senseki"));
+     }
+ 
++    #[test]
++    fn the_main_menu_s_training_is_two_items() {
++        use std::collections::HashMap;
++        let mut memory: HashMap<u32, u32> = HashMap::from([(OP_MAIN_MENU, 0x0810_0000), (OP_MAIN_CURSOR, 5)]);
++        let rows = |memory: &HashMap<u32, u32>, cross, files| Rows::read(OP_MAIN, 15, &mut |addr| memory.get(&addr).copied().unwrap_or(0)).unwrap().training_item(cross, files);
++        assert!(on_training(&mut |addr| memory.get(&addr).copied().unwrap_or(0)));
++        // the game's own: only the keys say that there is another
++        let plain = rows(&memory, false, true);
++        assert_eq!((plain.rows[4].ours, plain.rows[4].dim, plain.note.as_str(), plain.keys), ("TRAINING", false, "ModeText_Training", "<  >  ROSTER    A CHOOSE    B BACK"));
++        let cross = rows(&memory, true, true);
++        assert_eq!((cross.rows[4].ours, cross.rows[4].dim, cross.note.as_str()), ("CROSS BATTLE TRAINING", false, CROSS_TRAINING_NOTE));
++        // w/o Dragon Ball's files it is grey and says why
++        let grey = rows(&memory, true, false);
++        assert_eq!((grey.rows[4].ours, grey.rows[4].dim, grey.note.as_str()), ("CROSS BATTLE TRAINING", true, "=Needs Dragon Ball's files."));
++        // on another row the item keeps its name, and that row's keys and sentence are the game's
++        memory.insert(OP_MAIN_CURSOR, 3);
++        assert!(!on_training(&mut |addr| memory.get(&addr).copied().unwrap_or(0)));
++        let other = rows(&memory, true, false);
++        assert_eq!((other.rows[4].ours, other.rows[4].dim, other.note.as_str(), other.keys), ("CROSS BATTLE TRAINING", true, "ModeText_Vsbattle", "A CHOOSE    B BACK"));
++    }
++
+     #[test]
+     fn one_piece_s_gallery_and_shop_as_rows() {
+         use std::collections::HashMap;
+-- 
+2.55.0.windows.2
+

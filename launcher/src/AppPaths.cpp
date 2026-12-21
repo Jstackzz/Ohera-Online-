@@ -219,6 +219,16 @@ bool gameReady(const QString& gameId) {
     return true;
 }
 
+bool crossReady() {
+    const QString folder = buildFolder(QStringLiteral("op"));
+    if (folder.isEmpty()) return false;
+    // build.py's step english lays Dragon Ball's bottom-screen cards under One Piece's title id when it was given the files
+    const QDir cards(QDir(folder).filePath(QStringLiteral("english/000400000018EA00/romfs/data_n3ds/Bottom/char")));
+    return !cards.entryList(QDir::Files).isEmpty();
+}
+
+QString titlePicture() { return QDir(gameFolder(QStringLiteral("op"))).filePath(QStringLiteral("dist/title-op.png")); }
+
 QString region() { return get(QStringLiteral("online/region"), QStringLiteral("eu")).toString(); }
 int maxPing() { return get(QStringLiteral("online/max_ping"), 150).toInt(); }
 bool strict() { return get(QStringLiteral("online/strict"), false).toBool(); }

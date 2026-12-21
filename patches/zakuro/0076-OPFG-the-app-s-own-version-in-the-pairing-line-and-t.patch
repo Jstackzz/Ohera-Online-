@@ -1,7 +1,7 @@
 From f9d327380d7d4c7ee157a2a83617c3f57b1dfffd Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 15 Dec 2026 08:04:47 -0500
-Subject: [PATCH 76/81] OPFG: the app's own version in the pairing line, and
+Subject: [PATCH 76/82] OPFG: the app's own version in the pairing line, and
  the status after B on the select
 
 The hold lines end with app=<the app's hash> beside state= and mods=: the launcher puts it into the key the server pairs on,

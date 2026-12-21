@@ -1,7 +1,7 @@
 From 7a14a9cc6db4b64766daa36a030b07c808825489 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 01:19:33 -0500
-Subject: [PATCH 62/81] OPFG: One Piece's main menu as a list of ours beside
+Subject: [PATCH 62/82] OPFG: One Piece's main menu as a list of ours beside
  the top screen
 
 The main menu's scene is a listed one now: its eight entries are rows of

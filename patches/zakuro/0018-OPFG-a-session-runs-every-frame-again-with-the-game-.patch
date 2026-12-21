@@ -1,7 +1,7 @@
 From c3718fc9a9621e8257c111ef24d36635002f7da0 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 06:22:34 -0500
-Subject: [PATCH 18/81] OPFG: a session runs every frame again with the game's
+Subject: [PATCH 18/82] OPFG: a session runs every frame again with the game's
  drawing on: no old picture after a deep correction
 
 With the drawing skipped in all but the last frame of a correction the black pictures were gone, but on a

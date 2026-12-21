@@ -1,7 +1,7 @@
 From 360b5347408efa8235d5b97ca214d4659e130191 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 20:22:02 -0500
-Subject: [PATCH 08/81] OPFG: the test fault for a desync flips its bit every
+Subject: [PATCH 08/82] OPFG: the test fault for a desync flips its bit every
  time the frame runs
 
 Going back took a single flip out again, so the session never saw it.

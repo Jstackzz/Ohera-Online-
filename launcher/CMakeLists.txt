@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(opfg_launcher VERSION 0.1.3 LANGUAGES CXX)
+project(opfg_launcher VERSION 0.1.4 LANGUAGES CXX)
 
 # The product's name, in one place: the window titles, messages and the exe's details (the owner chooses the real one;
 # the server's is PRODUCT_NAME in server/protocol.py)

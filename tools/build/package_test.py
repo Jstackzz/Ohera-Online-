@@ -210,7 +210,9 @@ class Test:
         code = process.wait(600)
         took, after = time.monotonic() - begin, of()
         self.take(shots, "again")
-        changed = [os.path.relpath(f, self.package) for f in set(before) | set(after) if before.get(f) != after.get(f)]
+        # a running game writes its .hints (the launcher's title picture is a run of the game), the build never reads it
+        changed = [os.path.relpath(f, self.package) for f in set(before) | set(after)
+                   if before.get(f) != after.get(f) and not f.endswith(".hints")]
         print(f"  exit {code} after {took:.0f} s; files made again: {changed or 'none'}")
         if code != 0 or changed:
             self.fail("a second run with nothing changed did something")

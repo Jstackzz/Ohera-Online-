@@ -47,6 +47,7 @@ struct Game {
     QString year;
     QString blurb;       // one line about it on the home
     QString titleId;
+    bool listed = false;     // the home shows it as a game (only One Piece: Dragon Ball's files are an add-on of its build)
     bool available = false;  // playable in this release (a cross battle is played from One Piece's own menu)
     bool onlineMenu = false; // its game has its own online menu (LAUNCHER.md 4.5): the launcher's online pages are hidden
     QString buildGame;   // toolsuilduild.py --game (op-jp); empty: nothing of its own to build

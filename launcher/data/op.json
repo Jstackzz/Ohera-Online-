@@ -7,6 +7,7 @@
   "blurb": "Pirates of the Grand Line in three-fighter teams, with supports on call.",
   "title_id": "000400000018EA00",
   "available": true,
+  "listed": true,
   "online_menu": true,
   "build_game": "op-jp",
   "needs": [
