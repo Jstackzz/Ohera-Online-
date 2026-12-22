@@ -1,7 +1,7 @@
 From db7ee72ad108cbc76adc5b03a4203b30a0a8fb50 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 23:29:50 -0500
-Subject: [PATCH 28/82] OPFG: the online menu behind Grand Online: the
+Subject: [PATCH 28/86] OPFG: the online menu behind Grand Online: the
  launcher's ui.json and ask.txt, a search on the game's own select
 
 The screen of the last commit becomes the menu of docs\LAUNCHER.md 4.5 in the OPFG repository, in the look the

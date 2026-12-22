@@ -1,0 +1,804 @@
+From 147f8418d4938cffe19a1b09b5aec6d5580a2985 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 22 Dec 2026 04:01:00 -0500
+Subject: [PATCH 86/86] OPFG: a cross battle is played on every stage of the
+ two games
+
+The game's list of a cross battle's stages has six, and its table of
+their files ends there: a seventh never loads. The stage select of a
+cross battle is a list of ours now, with our own cursor: the game's
+six, One Piece's other twelve, and Dragon Ball's other thirteen when
+the player's own files of them are in the mods folder. The stage under
+the cursor goes to the library by a byte of ours; the library loads
+that stage's file and gives the game one of its six to go by.
+
+The thirteen files are named in One Piece's file tables for everybody,
+as the cards are, so the two memories are the same with and without
+them. A side says a hash of them apart from its mods folder's, and a
+match on one of them is played there only when both say the same one:
+else both play one of Dragon Ball's three that everybody has. Somebody
+watching without them is refused in words.
+---
+ crates/zakuro-core/src/rollback.rs     |   2 +-
+ crates/zakuro-core/src/rollback/net.rs | 122 ++++++++++++++--
+ crates/zakuro-fs/src/cross.rs          |  36 +++++
+ crates/zakuro-fs/src/layered.rs        |  11 +-
+ crates/zakuro/src/lib.rs               |  11 +-
+ crates/zakuro/src/link.rs              | 184 +++++++++++++++++++------
+ crates/zakuro/src/names.rs             |  32 ++++-
+ crates/zakuro/src/select.rs            |  26 +++-
+ 8 files changed, 359 insertions(+), 65 deletions(-)
+
+diff --git a/crates/zakuro-core/src/rollback.rs b/crates/zakuro-core/src/rollback.rs
+index c6b4acf..b962e52 100644
+--- a/crates/zakuro-core/src/rollback.rs
++++ b/crates/zakuro-core/src/rollback.rs
+@@ -10,7 +10,7 @@ pub mod regions;
+ 
+ pub use checkpoint::{Rollback, Stats, Times};
+ pub use link::{GameLink, GameTeam, Link};
+-pub use net::{encode, mods_hash, Choice, End, Record, SessionSetup, SessionState, Team, WatchSetup, Watching};
++pub use net::{encode, mods_hash, stage_files_there, Choice, End, Record, SessionSetup, SessionState, Team, WatchSetup, Watching};
+ pub use regions::Regions;
+ 
+ /// ns the frames run again spent on the GPU's command lists and on the DSP's sound so far, to see what such a frame costs
+diff --git a/crates/zakuro-core/src/rollback/net.rs b/crates/zakuro-core/src/rollback/net.rs
+index ba9fb59..df9f765 100644
+--- a/crates/zakuro-core/src/rollback/net.rs
++++ b/crates/zakuro-core/src/rollback/net.rs
+@@ -119,11 +119,15 @@ pub struct Ids {
+     /// fight w/ an id of the other game on a higher stage never loads, on either side (`cross_stages=6`; a
+     /// library that names fighters of its own and no number has no rule)
+     pub cross_stages: u16,
++    /// OPFG: how many of them, the last ones, are in the other game's files alone (`guest_stages=13`): a player
++    /// who owns that game has them in the mods folder (zakuro-fs, cross.rs), and a match is played there only
++    /// when both sides have them (`stage_played`)
++    pub guest_stages: u16,
+ }
+ 
+ impl Default for Ids {
+     fn default() -> Ids {
+-        Ids { fighters: Ranges::one(500, 523), assists: Ranges::one(523, 625), guests: Ranges::one(200, 300), cross_stages: 6 }
++        Ids { fighters: Ranges::one(500, 523), assists: Ranges::one(523, 625), guests: Ranges::one(200, 300), cross_stages: 6, guest_stages: 0 }
+     }
+ }
+ 
+@@ -139,6 +143,10 @@ impl Ids {
+                 stages = Some(ranges.trim().parse().ok()?);
+                 continue;
+             }
++            if name.trim() == "guest_stages" {
++                ids.guest_stages = ranges.trim().parse().ok()?;
++                continue;
++            }
+             let ranges = Ranges::parse(ranges)?;
+             match name.trim() {
+                 "fighters" => ids.fighters = ranges,
+@@ -149,7 +157,7 @@ impl Ids {
+         }
+         // the six stages are One Piece's: another program has the number it names, or no rule
+         ids.cross_stages = stages.unwrap_or(if ids.fighters == Ids::default().fighters { ids.cross_stages } else { 0 });
+-        Some(ids)
++        (ids.guest_stages <= ids.cross_stages.saturating_sub(CROSS_OWN.min(ids.cross_stages))).then_some(ids)
+     }
+ 
+     /// OPFG: the team holds a fighter or an assist of the other game, which makes the fight a cross battle. One
+@@ -167,8 +175,26 @@ impl Ids {
+         }
+         Ok(())
+     }
++
++    /// OPFG: the stage is one of those in the other game's files alone, and the fight of these teams a cross battle
++    pub fn guest_stage(&self, teams: &[Team; 2], stage: u16) -> bool {
++        stage < self.cross_stages && stage >= self.cross_stages - self.guest_stages && teams.iter().any(|team| self.cross(team))
++    }
++
++    /// OPFG: the stage the fight is played on when the host chose that one. a stage of the other game's files needs
++    /// them on both sides (`files`): w/o them it is one of that game's three among the six every player has, the
++    /// same one on both sides
++    pub fn stage_played(&self, teams: &[Team; 2], stage: u16, files: bool) -> u16 {
++        if files || !self.guest_stage(teams, stage) {
++            return stage;
++        }
++        CROSS_OWN - 3 + (stage - (self.cross_stages - self.guest_stages)) % 3
++    }
+ }
+ 
++/// OPFG: the stages a cross battle has in One Piece's own files: three of its own, then three of Dragon Ball's
++const CROSS_OWN: u16 = 6;
++
+ /// a team as the game's own network header carries it: ids of 500 and up are this game's fighters and assists,
+ /// 200 + n is fighter n of the other game, 0xFFFF is an empty place
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -521,8 +547,13 @@ impl About {
+ /// what a start state is made of besides the build, by name: the title's mods (every file laid over the game, by
+ /// path and bytes; the texture pack is not in a state), the 3D slider, and what the app named w/ session_name
+ fn names_of(system: &System) -> Vec<(String, u64)> {
+-    let (mods, cross) = system.config.data_dir.as_deref().map_or((0, 0), |data_dir| mods_hashes(&crate::mods::dir(data_dir, system.kernel.program_id)));
+-    let mut named = vec![("mods".to_owned(), mods), ("3d".to_owned(), system.config.slider_3d.to_bits() as u64), (CROSS_FILES.to_owned(), cross)];
++    let (mods, cross, stages) = system.config.data_dir.as_deref().map_or((0, 0, 0), |data_dir| mods_hashes(&crate::mods::dir(data_dir, system.kernel.program_id)));
++    let mut named = vec![
++        ("mods".to_owned(), mods),
++        ("3d".to_owned(), system.config.slider_3d.to_bits() as u64),
++        (CROSS_FILES.to_owned(), cross),
++        (STAGE_FILES.to_owned(), stages),
++    ];
+     named.extend(system.named.iter().cloned());
+     if let Some(more) = var("OPFG_TEST_NAMES") {
+         for (name, hash) in more.split(',').filter_map(|pair| pair.split_once(':')).filter_map(|(name, hash)| Some((name.trim(), number(hash)?))) {
+@@ -536,20 +567,35 @@ fn names_of(system: &System) -> Vec<(String, u64)> {
+ /// the name of the files only a cross battle reads, in what a side says of itself
+ const CROSS_FILES: &str = "cross";
+ 
++/// the name of Dragon Ball's other stages, which a cross battle is played on when both sides have them
++const STAGE_FILES: &str = "stages";
++
+ /// a file that One Piece reads in a cross battle alone: Dragon Ball's cards and its cost table, which a player has who
+ /// owns that game too (zakuro-fs, cross.rs)
+ fn cross_file(name: &str) -> bool {
+     name.strip_prefix("romfs/").is_some_and(zakuro_fs::cross::is)
+ }
+ 
++/// one of Dragon Ball's other stages there
++fn stage_file(name: &str) -> bool {
++    name.strip_prefix("romfs/").is_some_and(zakuro_fs::cross::is_stage)
++}
++
++/// both sides have Dragon Ball's other stages, the same files
++fn stage_files(mine: &[(String, u64)], theirs: &[(String, u64)]) -> bool {
++    let hash = |named: &[(String, u64)]| named.iter().find(|(named, _)| named == STAGE_FILES).map_or(0, |(_, hash)| *hash);
++    hash(mine) != 0 && hash(mine) == hash(theirs)
++}
++
+ /// every file of a mods folder that changes the game or its files, by path and bytes: 0 w/o any. w/o the files that only
+ /// a cross battle reads, so players w/ and w/o them meet
+ pub fn mods_hash(dir: &std::path::Path) -> u64 {
+     mods_hashes(dir).0
+ }
+ 
+-/// that hash, and the one of the files only a cross battle reads
+-pub fn mods_hashes(dir: &std::path::Path) -> (u64, u64) {
++/// that hash, the one of the files only a cross battle reads, and the one of Dragon Ball's other stages: 0 unless
++/// every one of them is there
++pub fn mods_hashes(dir: &std::path::Path) -> (u64, u64, u64) {
+     fn walk(dir: &std::path::Path, under: &str, files: &mut Vec<(String, PathBuf)>) {
+         let Ok(entries) = std::fs::read_dir(dir) else { return };
+         for entry in entries.flatten() {
+@@ -572,6 +618,7 @@ pub fn mods_hashes(dir: &std::path::Path) -> (u64, u64) {
+     }
+     files.sort();
+     let one_piece = zakuro_fs::cross::one_piece(dir);
++    let (stages, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| one_piece && stage_file(name));
+     let (cross, needed): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| one_piece && cross_file(name));
+     let hash = |files: Vec<(String, PathBuf)>| {
+         files.iter().fold(0, |hash, (name, path)| {
+@@ -579,7 +626,18 @@ pub fn mods_hashes(dir: &std::path::Path) -> (u64, u64) {
+             super::combine(super::combine(super::combine(hash, super::hash64(name.as_bytes())), bytes.len() as u64), super::hash64(&bytes))
+         })
+     };
+-    (hash(needed), hash(cross))
++    let whole = stages.len() == zakuro_fs::cross::stages().len()
++        && stages.iter().all(|(name, path)| {
++            let size = zakuro_fs::cross::stages().iter().find(|(file, _)| name.strip_prefix("romfs/").is_some_and(|name| name.eq_ignore_ascii_case(file))).map(|(_, size)| *size);
++            std::fs::metadata(path).ok().map(|meta| meta.len()) == size
++        });
++    (hash(needed), hash(cross), if whole { hash(stages) } else { 0 })
++}
++
++/// OPFG: Dragon Ball's other stages are in that mods folder, every one of them w/ its size (a list offers them then;
++/// what a match is played on goes by the hash above, on both sides)
++pub fn stage_files_there(dir: &std::path::Path) -> bool {
++    zakuro_fs::cross::one_piece(dir) && zakuro_fs::cross::stages().iter().all(|(file, size)| std::fs::metadata(dir.join("romfs").join(file)).is_ok_and(|meta| meta.len() == *size))
+ }
+ 
+ /// both sides named that and the two differ (a side from before the names names none: not compared)
+@@ -616,7 +674,7 @@ fn what_differs(mine: &[(String, u64)], theirs: &[(String, u64)]) -> Option<Stri
+         name => format!("another {name}"),
+     };
+     // (the cross battle's files are in no start state)
+-    let both: Vec<&(String, u64)> = mine.iter().filter(|(name, _)| name != CROSS_FILES && theirs.iter().any(|(their, _)| their == name)).collect();
++    let both: Vec<&(String, u64)> = mine.iter().filter(|(name, _)| name != CROSS_FILES && name != STAGE_FILES && theirs.iter().any(|(their, _)| their == name)).collect();
+     let differ: Vec<String> = both.iter().filter(|(name, hash)| !theirs.contains(&(name.clone(), *hash))).map(|(name, _)| other(name)).collect();
+     if !differ.is_empty() {
+         return Some(differ.join(" and "));
+@@ -1583,10 +1641,16 @@ impl Net {
+         }
+         // OPFG: a stage the fight does not have would hang both sides at the load
+         self.ids.stage_fits(&teams, host.stage)?;
+-        self.fight = Fight { teams: Some(teams), stage: host.stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
++        // one of Dragon Ball's other stages is played when both sides have its file, else one every player has
++        let stage = self.ids.stage_played(&teams, host.stage, stage_files(&mine.named, &theirs.named));
++        if stage != host.stage {
++            self.write(format!("# the host chose stage {}, one of Dragon Ball's that both sides do not have: stage {} is played", host.stage + 1, stage + 1));
++            log::info!(target: "opfg::net", "the host chose stage {}, one of Dragon Ball's that both sides do not have: stage {} is played", host.stage + 1, stage + 1);
++        }
++        self.fight = Fight { teams: Some(teams), stage, seeds: seeds_of(host.seed), rounds: host.rounds, time: host.time };
+         self.write(format!("# agreed: {:?}", self.fight));
+         if let Some((build, start)) = self.greeted.clone() {
+-            let record = Record { build, start, stage: host.stage, rounds: host.rounds, time: host.time, teams, named: host.named };
++            let record = Record { build, start, stage, rounds: host.rounds, time: host.time, teams, named: host.named };
+             self.write(record.line());
+         }
+         Ok(())
+@@ -1910,6 +1974,12 @@ impl Net {
+                             .enumerate()
+                             .try_for_each(|(side, team)| team.check_ids(&link.ids).map_err(|reason| format!("player {}'s team is not one the game allows: {reason}", side + 1)))
+                             .and_then(|()| link.ids.stage_fits(&record.teams, record.stage))
++                            .and_then(|()| {
++                                if link.ids.guest_stage(&record.teams, record.stage) && !stage_files(&named, &named) {
++                                    return Err("the fight was played on one of Dragon Ball's stages, and this player's files do not have them".to_owned());
++                                }
++                                Ok(())
++                            })
+                     };
+                     self.fight = Fight { teams: Some(record.teams), stage: record.stage, seeds: [[0; 2]; 2], rounds: record.rounds, time: record.time };
+                     fits.err().map(End::Refused)
+@@ -2469,7 +2539,7 @@ mod tests {
+             lay(title, "gr/gr_johchu_jpn.pac", b"words");
+         }
+         let (without, theirs) = (of(op), of(db));
+-        assert_eq!((without.1, without.0 != 0, without.0), (0, true, theirs.0));
++        assert_eq!((without.1, without.2, without.0 != 0, without.0), (0, 0, true, theirs.0));
+         for title in [op, db] {
+             lay(title, "Bottom/char/ch_P_GKN_EX.hip", b"a card");
+             lay(title, "DBZ_AllCharRatioList_JP.dat", b"costs");
+@@ -2477,6 +2547,24 @@ mod tests {
+         // One Piece: the same mods as before, and files for a cross battle. Dragon Ball reads those itself
+         assert!(of(op).0 == without.0 && of(op).1 != 0);
+         assert!(of(db).0 != theirs.0 && of(db).1 == 0);
++        // Dragon Ball's other stages: apart from both, and only when every one is there w/ its size
++        let with_cards = of(op);
++        let stages = zakuro_fs::cross::stages();
++        for (at, (file, size)) in stages.iter().enumerate() {
++            assert_eq!(of(op), with_cards, "{at} of them are not all");
++            assert!(!stage_files_there(&root.join(op)));
++            lay(op, file.strip_prefix("data_n3ds/").unwrap(), &vec![at as u8; *size as usize]);
++            lay(db, file.strip_prefix("data_n3ds/").unwrap(), b"a stage");
++        }
++        let all = of(op);
++        assert!(all.0 == without.0 && all.1 == with_cards.1 && all.2 != 0 && stage_files_there(&root.join(op)));
++        assert!(of(db).2 == 0);
++        let named = |stages: u64| vec![("mods".to_owned(), 1), (STAGE_FILES.to_owned(), stages)];
++        assert!(stage_files(&named(all.2), &named(all.2)));
++        assert!(!stage_files(&named(all.2), &named(0)) && !stage_files(&named(0), &named(0)) && !stage_files(&named(all.2), &named(7)) && !stage_files(&named(all.2), &[]));
++        assert_eq!(what_differs(&named(all.2), &named(0)), what_differs(&named(0), &named(0)));
++        lay(op, stages[0].0.strip_prefix("data_n3ds/").unwrap(), b"cut short");
++        assert_eq!(of(op).2, 0);
+         // any other file counts as before
+         lay(op, "Bottom/op_char/char_B_lufy.hip", b"a card");
+         assert!(of(op).0 != without.0);
+@@ -2508,6 +2596,18 @@ mod tests {
+         assert_eq!(Ids::parse("fighters=0..25;guests=500..523;cross_stages=4").unwrap().stage_fits(&guests, 4).is_err(), true);
+         assert_eq!(Ids::parse("cross_stages=0").unwrap().stage_fits(&[team("200"), team("501")], 9), Ok(()));
+         assert_eq!(Ids::parse("cross_stages=six"), None);
++        // the library of round 30: every stage of the two games, the last thirteen in Dragon Ball's files alone
++        let all = Ids::parse("fighters=500..523;guests=200..225;cross_stages=31;guest_stages=13").unwrap();
++        let cross = [team("200"), team("501")];
++        assert_eq!((all.stage_fits(&cross, 30), all.stage_fits(&cross, 31).is_err(), all.stage_fits(&plain, 14)), (Ok(()), true, Ok(())));
++        assert_eq!([5, 6, 17, 18, 30].map(|stage| all.guest_stage(&cross, stage)), [false, false, false, true, true]);
++        assert!(!all.guest_stage(&plain, 18));
++        // w/ the files on both sides the stage is the host's; w/o, one of Dragon Ball's three that every player has
++        assert_eq!([0, 5, 17, 18, 19, 20, 21, 30].map(|stage| all.stage_played(&cross, stage, true)), [0, 5, 17, 18, 19, 20, 21, 30]);
++        assert_eq!([0, 5, 17, 18, 19, 20, 21, 30].map(|stage| all.stage_played(&cross, stage, false)), [0, 5, 17, 3, 4, 5, 3, 3]);
++        assert_eq!(one_piece.stage_played(&cross, 5, false), 5);
++        assert_eq!(Ids::parse("cross_stages=10;guest_stages=5"), None);
++        assert_eq!(Ids::parse("guest_stages=1"), None);
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro-fs/src/cross.rs b/crates/zakuro-fs/src/cross.rs
+index a02e51b..06ff255 100644
+--- a/crates/zakuro-fs/src/cross.rs
++++ b/crates/zakuro-fs/src/cross.rs
+@@ -30,6 +30,42 @@ const COSTS: (&str, u64) = ("data_n3ds/DBZ_AllCharRatioList_JP.dat", 223);
+ const ASSIST_CARD: u64 = 17424;
+ const FIGHTER_CARD: u64 = 33808;
+ 
++/// Dragon Ball's stages that One Piece's files do not have (they have three of its sixteen for a cross battle), in
++/// the order of that game's own list, w/ the size of each file. a cross battle can be played on them too (round 30:
++/// the library loads them by these names from One Piece's own BG folder), and a player who owns Dragon Ball has them
++/// in the mods folder. they are named in the tables for everybody as the cards are, so the two memories are the same
++const STAGES: [(&str, u64); 13] = [
++    ("iwaba", 103400),
++    ("kotou", 123564),
++    ("shigaichi", 102204),
++    ("tenkaich05", 163688),
++    ("shinden", 98892),
++    ("seishintoki", 104760),
++    ("nameck2", 180616),
++    ("nameckend", 68432),
++    ("kaiousei", 88504),
++    ("kaioushinkai", 67496),
++    ("hebi", 98528),
++    ("babidySpaceShip", 56344),
++    ("ucyuichi", 105504),
++];
++const STAGE_FOLDER: &str = "data_n3ds/BG";
++
++/// those stages' files in One Piece's RomFS, w/ their sizes
++pub fn stages() -> Vec<(String, u64)> {
++    STAGES.iter().map(|(name, size)| (format!("{STAGE_FOLDER}/{name}.bch"), *size)).collect()
++}
++
++/// their files' names w/o the ending, in that order
++pub fn stage_names() -> impl Iterator<Item = &'static str> {
++    STAGES.iter().map(|(name, _)| *name)
++}
++
++/// a path in its RomFS is one of those stages
++pub fn is_stage(path: &str) -> bool {
++    stages().iter().any(|(file, _)| file.eq_ignore_ascii_case(path))
++}
++
+ /// that mods folder is One Piece's
+ pub fn one_piece(dir: &std::path::Path) -> bool {
+     dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(ONE_PIECE))
+diff --git a/crates/zakuro-fs/src/layered.rs b/crates/zakuro-fs/src/layered.rs
+index be526ce..fc42fc2 100644
+--- a/crates/zakuro-fs/src/layered.rs
++++ b/crates/zakuro-fs/src/layered.rs
+@@ -70,7 +70,7 @@ impl Layered {
+         if files.is_dir() {
+             // (b4 the mod's own, so the tables come out the same w/ and w/o them)
+             if crate::cross::one_piece(dir) {
+-                for (path, size) in crate::cross::files() {
++                for (path, size) in crate::cross::files().into_iter().chain(crate::cross::stages()) {
+                     tree.expect(content, &path, size);
+                 }
+             }
+@@ -476,6 +476,9 @@ mod tests {
+             put(&mods, "romfs/data_n3ds/words.pac", b"English");
+             if cards {
+                 put(&mods, &format!("romfs/{card}"), &vec![7; size]);
++                // (and one of Dragon Ball's other stages, round 30)
++                let (stage, size) = crate::cross::stages().swap_remove(3);
++                put(&mods, &format!("romfs/{stage}"), &vec![9; size as usize]);
+             }
+             Layered::new(&romfs, &image, &mods).unwrap().unwrap()
+         };
+@@ -485,7 +488,11 @@ mod tests {
+         assert_eq!(with.modded_files(|path| path == card), [(card.to_owned(), vec![7; size])]);
+         assert!(without.modded_files(|path| path == card).is_empty());
+         assert_eq!(file(&whole(&without, &image), card).unwrap(), vec![0; size]);
+-        assert_eq!((with.changes.added, without.changes.added, without.changes.replaced), (1, 0, 1));
++        assert_eq!((with.changes.added, without.changes.added, without.changes.replaced), (2, 0, 1));
++        let stage = crate::cross::stages().swap_remove(3);
++        assert!(crate::cross::is_stage(&stage.0) && !crate::cross::is(&stage.0) && !crate::cross::is_stage(card));
++        assert_eq!(file(&whole(&with, &image), &stage.0).unwrap(), vec![9; stage.1 as usize]);
++        assert_eq!(file(&whole(&without, &image), &stage.0).unwrap(), vec![0; stage.1 as usize]);
+         // another game's folder names only what is in it
+         let mods = folder("cross/0004000000163C00");
+         put(&mods, "romfs/data_n3ds/words.pac", b"English");
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index fa620b0..d1b659a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1450,8 +1450,8 @@ impl App {
+             (Some(game), scene::Showing::Select) if self.layout == Screens::Follow => select::List::select(&mut |addr| game.system.memory.peek32(addr)),
+             (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => {
+                 let stages = select::Stages::read(&mut |addr| game.system.memory.peek32(addr));
+-                let cross = self.link.as_ref().or(self.offline.as_ref()).and_then(|link| link.cross_stages());
+-                stages.map(|stages| select::List::Stages(cross.map_or(stages, |cross| stages.cross(cross as usize))))
++                let cross = self.link.as_ref().or(self.offline.as_ref()).and_then(|link| link.cross_stage());
++                stages.map(|stages| select::List::Stages(cross.map_or(stages, |(count, cursor)| stages.cross(count as usize, cursor as usize))))
+             }
+             (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() => {
+                 let stages = self.names.as_ref().map_or(0, |names| (1..=60).take_while(|at| names.labelled(&format!("Stage_Name{at:02}")).is_some()).count());
+@@ -1619,6 +1619,13 @@ impl App {
+         }
+         // the names of our lists (select.rs), from the game's message table
+         self.names = self.game.as_ref().and_then(|game| names::Names::load(game.system.title.as_ref()?));
++        // (and of Dragon Ball's other stages, for a cross battle's list: a file the build wrote beside their files)
++        if let (Some(names), Some(game)) = (&mut self.names, &self.game) {
++            let mods = game.system.config.data_dir.as_deref().zip(game.system.title.as_ref()).map(|(dir, title)| zakuro_core::mods::dir(dir, title.program_id()));
++            if let Some(text) = mods.and_then(|mods| std::fs::read_to_string(mods.join(names::GUEST_STAGES)).ok()) {
++                names.guest_stages(&text);
++            }
++        }
+         self.story_rows = false;
+         match &self.names {
+             Some(names) => log::info!(target: "opfg::select", "the names of our lists are the game's own: {} strings in {}", names.strings(), names::FILE),
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index eeacfe2..4c7e105 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -144,7 +144,8 @@ pub struct Game {
+     stage_scroll: Option<u32>,
+     /// the first fighter alone
+     lone: &'static str,
+-    /// how many stages a cross battle has (the core refuses a higher one: `Ids::cross_stages`), None for no rule
++    /// how many stages a cross battle has in the game's own list of them, None for no rule. w/ them our list has the
++    /// game's others and the other game's (`CROSS_MORE`; the core refuses a higher one: `Ids::cross_stages`)
+     cross_stages: Option<u16>,
+     /// a byte of ours the library reads (opfg_menu.c): 1 while the select of a cross session is up. it lies in the
+     /// unused end of the page the program's BSS ends in
+@@ -499,6 +500,12 @@ pub struct GameLink {
+     /// the stage under the cursor when the player confirmed it there w/ A: the pick is whole. the host's goes into the
+     /// greeting and is the match's
+     staged: Option<u16>,
++    /// a cross battle's stage select: the row of our list the cursor is on, for how many frames a direction is held
++    /// there, and whether Dragon Ball's other stages are in the mods folder (looked up once)
++    cross_row: u16,
++    cross_held: u32,
++    cross_beat: u32,
++    stage_files: Option<bool>,
+     /// A went down on the stage select, after it was seen up there
+     confirm: bool,
+     armed: bool,
+@@ -686,6 +693,10 @@ impl GameLink {
+             cross_right: true,
+             cross_free: false,
+             cross_kept: false,
++            cross_row: 0,
++            cross_held: 0,
++            cross_beat: 0,
++            stage_files: None,
+             cross_flip: false,
+             cross_costs: false,
+             cross_lr: 0,
+@@ -1071,13 +1082,55 @@ impl GameLink {
+         }
+     }
+ 
+-    /// training's stage select: the game has its buttons, only a cross battle's stages are fewer
+-    fn stage_input(&self, input: &mut InputState) {
+-        if let (Some(stages), Some(cursor)) = (self.of.cross_stages.filter(|_| self.cross), self.cursor) {
+-            let (keep, stick) = cross_cursor(input.buttons, input.circle_y, cursor, stages);
+-            let a = if cursor >= stages { PadState::A } else { PadState::empty() };
+-            input.buttons = (input.buttons - (PadState::UP | PadState::DOWN) - a) | keep;
+-            input.circle_y = stick;
++    /// training's stage select: the game has its buttons, only a cross battle's list of stages is ours
++    fn stage_input(&mut self, input: &mut InputState) {
++        self.cross_list(input);
++    }
++
++    /// a cross battle's stage select: the list is ours, w/ more stages than the game's own list of them has (the game's
++    /// other stages, and the other game's when the player has their files). Up and Down, and the stick, move our cursor
++    /// and not the game's. the game's own follows ours among its six, so its picture of the stage is the right one there
++    /// (one that stands further down, where another mode's list left it, comes up), and stays where it is on the other
++    /// rows, whose picture the game has not (select.rs covers it). what the stage is goes to the library by our byte
++    /// (`cross_said`)
++    fn cross_list(&mut self, input: &mut InputState) {
++        let (Some(own), Some(stages)) = (self.of.cross_stages.filter(|_| self.cross), self.cross_stages()) else { return };
++        let up = input.buttons.contains(PadState::UP) || input.circle_y > 0.5;
++        let down = input.buttons.contains(PadState::DOWN) || input.circle_y < -0.5;
++        self.cross_held = if up != down { self.cross_held + 1 } else { 0 };
++        let row = cross_step(self.cross_row, stages, if up { -1 } else { 1 }, self.cross_held);
++        if row != self.cross_row {
++            self.cross_row = row;
++            log::info!(target: "opfg::link", "the cross battle's stage under the cursor: {row}");
++        }
++        // (a press of four frames in eight: the game moves once for each)
++        self.cross_beat = self.cross_beat.wrapping_add(1);
++        let keep = match self.cursor {
++            Some(cursor) if cursor >= own => PadState::UP,
++            Some(cursor) if self.cross_row < own && cursor != self.cross_row && self.cross_beat % 8 < 4 => if cursor > self.cross_row { PadState::UP } else { PadState::DOWN },
++            _ => PadState::empty(),
++        };
++        input.buttons = (input.buttons - (PadState::UP | PadState::DOWN)) | keep;
++        input.circle_y = 0.0;
++    }
++
++    /// what the library reads of a cross battle's stage select: the stage under our cursor, 1 and its number (the
++    /// stage select's exit puts the game's own number in its place, and the fight loads that stage's file:
++    /// opfg_stages.h in the OPFG repository). a match's stage is the host's, which the core tells the library
++    fn cross_said(&mut self, system: &mut System) {
++        if self.of.cross_stages.is_none() || !self.cross {
++            return;
++        }
++        if self.stage_files.is_none() {
++            let files = stage_files(system);
++            self.stage_files = Some(files);
++            log::info!(target: "opfg::link", "a cross battle's stages: {}", if files { "every stage of the two games" } else { "the game's own, and Dragon Ball's three of them (its others are not in the mods folder)" });
++        }
++        let Some((_, row)) = self.cross_stage().filter(|_| self.training() == Some(Place::Stage) || self.picked && self.select && matches!(self.at, At::Ready | At::Picking)) else { return };
++        let mut said = [0u8; 1];
++        system.memory.read_bytes(CROSS_STAGE, &mut said);
++        if u16::from(said[0]) != row + 1 {
++            system.memory.write_bytes(CROSS_STAGE, &[row as u8 + 1]);
+         }
+     }
+ 
+@@ -1093,19 +1146,20 @@ impl GameLink {
+             self.confirm = self.armed && a;
+             self.armed |= !a;
+             // the list goes up and down
+-            let mut moves = input.buttons & (PadState::UP | PadState::DOWN);
+-            let mut stick = input.circle_y;
+-            if let (Some(stages), Some(cursor)) = (self.cross_stages(), self.cursor) {
+-                (moves, stick) = cross_cursor(moves, stick, cursor, stages);
+-                self.confirm &= cursor < stages;
+-            }
+-            *input = InputState { buttons: moves, circle_x: input.circle_x, circle_y: stick, ..InputState::default() };
++            *input = InputState { buttons: input.buttons & (PadState::UP | PadState::DOWN), circle_x: input.circle_x, circle_y: input.circle_y, ..InputState::default() };
++            self.cross_list(input);
+         }
+     }
+ 
+-    /// how many stages the stage select offers, when it is not all of the game's: a cross battle's
++    /// how many stages a cross battle's stage select offers: the game's six of them, the game's others, and the other
++    /// game's others when their files are there
+     pub fn cross_stages(&self) -> Option<u16> {
+-        self.of.cross_stages.filter(|_| self.cross)
++        self.of.cross_stages.filter(|_| self.cross).map(|own| own + CROSS_MORE.0 + if self.stage_files == Some(true) { CROSS_MORE.1 } else { 0 })
++    }
++
++    /// that, and the row our cursor is on
++    pub fn cross_stage(&self) -> Option<(u16, u16)> {
++        self.cross_stages().map(|stages| (stages, self.cross_row.min(stages - 1)))
+     }
+ 
+     /// the stage under the cursor of the game's stage select, when that screen is up
+@@ -1639,6 +1693,7 @@ impl GameLink {
+             None => self.training = Some(Training { kind: "training".to_owned(), roster: None, place, ran: 0, versus: 0, asked: None, tries: 0, team: None, tabs: (false, 0, true), question: false }),
+         }
+         self.cross_select(system);
++        self.cross_said(system);
+         self.cross_versus(system);
+         true
+     }
+@@ -2080,6 +2135,7 @@ impl GameLink {
+             self.to_menu(system);
+         }
+         self.cross_select(system);
++        self.cross_said(system);
+         if self.at == At::Ready && self.training.is_some() {
+             self.watch_training(system);
+             self.cross_versus(system);
+@@ -2107,13 +2163,11 @@ impl GameLink {
+                         self.cursor = cursor;
+                         log::info!(target: "opfg::link", "the stage under the cursor: {cursor:?}");
+                     }
+-                    // a cross battle's cursor below its stages is on its way up (`input`): no stage is chosen there
+-                    if self.confirm && self.cross_stages().zip(cursor).is_some_and(|(stages, cursor)| cursor >= stages) {
+-                        self.confirm = false;
+-                    }
+                     if self.confirm && self.training.is_none() {
+-                        self.staged = Some(cursor.unwrap_or(0));
+-                        log::info!(target: "opfg::link", "the player chose stage {}", cursor.unwrap_or(0));
++                        // (a cross battle's is the row of our list)
++                        let stage = self.cross_stage().map_or(cursor.unwrap_or(0), |(_, row)| row);
++                        self.staged = Some(stage);
++                        log::info!(target: "opfg::link", "the player chose stage {stage}");
+                     }
+                 }
+                 let late = self.pick_until.is_some_and(|until| Instant::now() >= until);
+@@ -2124,9 +2178,9 @@ impl GameLink {
+                     At::Picking if self.staged.is_some() || late => {
+                         if self.picked && self.staged.is_none() {
+                             // the team is picked and the time is up: the stage the cursor stands on
+-                            self.staged = match (self.cross_stages(), self.cursor) {
+-                                (Some(stages), Some(cursor)) => Some(cursor.min(stages - 1)),
+-                                (_, cursor) => cursor,
++                            self.staged = match self.cross_stage() {
++                                Some((_, row)) => Some(row),
++                                None => self.cursor,
+                             };
+                             log::info!(target: "opfg::link", "the pick's time is up on the stage select: the stage under the cursor, {:?}", self.staged);
+                         } else if !self.picked {
+@@ -2495,17 +2549,25 @@ fn seat_guests(system: &mut System, team: u32) -> bool {
+     guests
+ }
+ 
+-/// a cross battle's stages are the list's first ones: the cursor does not leave them (the game's own list goes on
+-/// below them, and round from the first to the last), and one that stands further down is brought up. what is left of
+-/// Up and Down, and of the stick
+-fn cross_cursor(buttons: PadState, stick: f32, cursor: u16, stages: u16) -> (PadState, f32) {
+-    let moves = buttons & (PadState::UP | PadState::DOWN);
+-    match cursor {
+-        _ if cursor >= stages => (PadState::UP, 0.0),
+-        _ if cursor + 1 == stages => (moves - PadState::DOWN, 0.0),
+-        0 => (moves - PadState::UP, 0.0),
+-        _ => (moves, stick),
+-    }
++/// our cursor on a cross battle's list of stages after a frame in which a direction is held for the `held`th frame
++/// (0: none is): it moves w/ the press, again after a while, and then every few frames; and round the list's ends
++fn cross_step(row: u16, stages: u16, step: i32, held: u32) -> u16 {
++    let row = row.min(stages - 1);
++    let moves = held == 1 || held > REPEAT.0 && (held - REPEAT.0) % REPEAT.1 == 0;
++    if moves { (i32::from(row) + step).rem_euclid(i32::from(stages)) as u16 } else { row }
++}
++
++/// a cross battle's stages beyond the game's six: One Piece's other twelve, then Dragon Ball's other thirteen (the
++/// library's opfg_stages.h in the OPFG repository), and our byte there that names the stage, 1 and its number
++const CROSS_MORE: (u16, u16) = (12, 13);
++const CROSS_STAGE: u32 = 0x0070_AFE8;
++/// a direction held on that list moves the cursor again after so many frames, and then every so many
++const REPEAT: (u32, u32) = (24, 6);
++
++/// Dragon Ball's other stages are in the game's mods folder, every one: a cross battle's list has them
++pub fn stage_files(system: &System) -> bool {
++    let id = system.title.as_ref().map_or(0, |title| title.program_id());
++    system.config.data_dir.as_deref().is_some_and(|dir| zakuro_core::rollback::stage_files_there(&zakuro_core::mods::dir(dir, id)))
+ }
+ 
+ /// the size of a team in Dragon Ball's setup of a fight
+@@ -2714,12 +2776,48 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_cross_stages_end_at_the_sixth() {
+-        let all = PadState::UP | PadState::DOWN;
+-        assert_eq!(cross_cursor(all, 0.5, 0, 6), (PadState::DOWN, 0.0));
+-        assert_eq!(cross_cursor(all, 0.5, 3, 6), (all, 0.5));
+-        assert_eq!(cross_cursor(all, 0.5, 5, 6), (PadState::UP, 0.0));
+-        assert_eq!(cross_cursor(PadState::empty(), 0.0, 9, 6), (PadState::UP, 0.0));
++    fn the_cross_stages_list_is_ours() {
++        // a press moves once, a held direction again after a while and then every few frames
++        assert_eq!([0, 1, 2, 24, 30, 31, 36].map(|held| cross_step(4, 31, 1, held)), [4, 5, 4, 4, 5, 4, 5]);
++        assert_eq!((cross_step(4, 31, -1, 1), cross_step(0, 31, -1, 1), cross_step(30, 31, 1, 1), cross_step(17, 18, 1, 1)), (3, 30, 0, 0));
++        // a row past the list's end (the files went away) is its last
++        assert_eq!((cross_step(30, 18, 1, 0), cross_step(30, 18, -1, 1)), (17, 16));
++        // the list: the six, One Piece's others, and Dragon Ball's others w/ their files
++        let mut link = GameLink::offline();
++        assert_eq!((link.cross_stages(), link.cross_stage()), (Some(18), Some((18, 0))));
++        link.stage_files = Some(true);
++        link.cross_row = 30;
++        assert_eq!(link.cross_stage(), Some((31, 30)));
++        link.stage_files = Some(false);
++        assert_eq!(link.cross_stage(), Some((18, 17)));
++        // Up and Down are our cursor's, and the game's own cursor comes up among its six
++        let mut input = InputState { buttons: PadState::DOWN | PadState::A, circle_y: -1.0, ..InputState::default() };
++        link.cursor = Some(9);
++        link.cross_row = 2;
++        link.cross_list(&mut input);
++        assert_eq!((link.cross_row, input.buttons, input.circle_y), (3, PadState::UP | PadState::A, 0.0));
++        // among the six the game's cursor goes where ours is, a press at a time
++        link.cursor = Some(1);
++        let mut input = InputState { circle_y: 1.0, ..InputState::default() };
++        (link.cross_held, link.cross_beat) = (0, 7);
++        link.cross_list(&mut input);
++        assert_eq!((link.cross_row, input.buttons, input.circle_y), (2, PadState::DOWN, 0.0));
++        link.cross_beat = 3;
++        link.cross_list(&mut input);
++        assert_eq!((link.cross_row, input.buttons), (2, PadState::empty()));
++        link.cursor = Some(2);
++        link.cross_beat = 7;
++        link.cross_list(&mut InputState::default());
++        let mut input = InputState::default();
++        link.cross_beat = 7;
++        link.cross_list(&mut input);
++        assert_eq!(input.buttons, PadState::empty());
++        // and stays where it is on the rows past them
++        link.cross_row = 9;
++        link.cross_list(&mut input);
++        assert_eq!(input.buttons, PadState::empty());
++        link.cross = false;
++        assert_eq!((link.cross_stages(), link.cross_stage()), (None, None));
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/names.rs b/crates/zakuro/src/names.rs
+index 495c36b..3f117ea 100644
+--- a/crates/zakuro/src/names.rs
++++ b/crates/zakuro/src/names.rs
+@@ -25,6 +25,15 @@ const STAGE: &str = "Stage_Name_OP";
+ const CROSS_STAGE: &str = "Stage_NameExVs";
+ const CROSS_STAGES: [&str; 6] =
+     ["Stage_Name_OP05", "Stage_Name_OP08", "Stage_Name_OP12", "Stage_Name_CROSS_BATTLE_01", "Stage_Name_CROSS_BATTLE_02", "Stage_Name_CROSS_BATTLE_03"];
++/// a cross battle's list goes on w/ the game's other stages (round 30), by their places in the game's own list of
++/// fifteen, and then w/ Dragon Ball's other thirteen
++const CROSS_MORE: [u32; 12] = [0, 1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 14];
++/// how many stages the game's own list of a cross battle has: it has pictures of those
++pub const CROSS_OWN: u32 = CROSS_STAGES.len() as u32;
++/// Dragon Ball's other stages are named in no table of One Piece's. tools\formats\cross_cards.py in the OPFG
++/// repository writes their names out of the player's own Dragon Ball beside the stages' files it copies: this file
++/// in the mods folder of One Piece, a line `<the file's name>=<the stage's name>` each
++pub const GUEST_STAGES: &str = "cross-stages.txt";
+ 
+ /// a label's id
+ fn hashed(label: &str) -> u32 {
+@@ -84,13 +93,15 @@ pub const DB_STORY_ROOM: (u32, u32) = (0x006C_8800, 0x800);
+ 
+ pub struct Names {
+     strings: HashMap<u32, String>,
++    /// Dragon Ball's other stages, in the order of zakuro-fs's `cross::stage_names` (empty: no name)
++    guest_stages: Vec<String>,
+ }
+ 
+ impl Names {
+     /// out of the message table's archive
+     pub fn parse(archive: &[u8]) -> Option<Names> {
+         let grtx = INSIDE.iter().try_fold(archive, |archive, name| inside(archive, name))?;
+-        Some(Names { strings: table(grtx)? })
++        Some(Names { strings: table(grtx)?, guest_stages: Vec::new() })
+     }
+ 
+     /// out of the player's game as it runs: None where the game has no such table
+@@ -151,9 +162,22 @@ impl Names {
+     /// a cross battle's stage: it has a list of its own (six, three of them Dragon Ball's). One Piece's table has
+     /// them by these labels (docs\engine\MENUS.md section 4 in the OPFG repository), Dragon Ball's by its own
+     pub fn cross_stage(&self, index: u32) -> Option<&str> {
++        let more = index as usize - CROSS_STAGES.len().min(index as usize);
++        if index as usize >= CROSS_STAGES.len() + CROSS_MORE.len() {
++            return self.guest_stages.get(more - CROSS_MORE.len()).map(String::as_str).filter(|name| !name.is_empty());
++        }
++        if index as usize >= CROSS_STAGES.len() {
++            return self.stage(CROSS_MORE[more]);
++        }
+         let ours = CROSS_STAGES.get(index as usize).and_then(|label| self.labelled(label));
+         ours.or_else(|| self.labelled(&format!("{CROSS_STAGE}{:02}", index + 1)))
+     }
++
++    /// the names of Dragon Ball's other stages, out of the text of `GUEST_STAGES`
++    pub fn guest_stages(&mut self, text: &str) {
++        let named: HashMap<&str, &str> = text.lines().filter_map(|line| line.split_once('=')).map(|(file, name)| (file.trim(), name.trim())).collect();
++        self.guest_stages = zakuro_fs::cross::stage_names().map(|file| named.get(file).copied().unwrap_or("").to_owned()).collect();
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -216,6 +240,12 @@ mod tests {
+         assert_eq!(names.stage(0), Some("Stage One"));
+         assert_eq!(names.stage(9), Some("Stage Ten"));
+         assert_eq!(names.stage(1), None);
++        // a cross battle's list: its six, the game's others by their places in the game's own list (the seventh is the
++        // game's first, the fourteenth its tenth), and Dragon Ball's others by the file the build wrote
++        let mut names = names;
++        assert_eq!((names.cross_stage(6), names.cross_stage(13), names.cross_stage(7), names.cross_stage(18)), (Some("Stage One"), Some("Stage Ten"), None, None));
++        names.guest_stages("kotou = An Island\nnobody=Nowhere\nucyuichi=The Last\n");
++        assert_eq!((names.cross_stage(18), names.cross_stage(19), names.cross_stage(30), names.cross_stage(31)), (None, Some("An Island"), Some("The Last"), None));
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 83a9257..76351cc 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -114,6 +114,10 @@ const STAGE_SCROLL: u32 = 0x241;
+ pub const SHOWN: usize = 5;
+ /// where the stage select's picture has the stage's name, on the top screen: left, top, width, height
+ const STAGE_NAME: (f32, f32, f32, f32) = (158.0, 174.0, 214.0, 24.0);
++/// and the picture of the stage inside its frame, as what covers it
++/// (a box 23 to 378.5 by 36 to 211, whose corners are a step in from each side and a quarter of a circle of 24
++/// between the steps: three boxes, the last w/ round corners)
++const STAGE_PICTURE: [(f32, f32, f32, f32, f32); 3] = [(23.0, 66.0, 355.5, 115.0, 0.0), (54.0, 35.7, 293.5, 175.6, 0.0), (30.5, 41.5, 340.5, 164.0, 24.5)];
+ /// more rows than a list ever has (102 assists)
+ const MOST: usize = 128;
+ 
+@@ -768,10 +772,12 @@ impl Stages {
+         (count > 0 && count <= MOST && row < SHOWN && first + row < count).then_some(Stages { count, first, cursor: row, cross: false, up: read(select + STAGE_LAYOUT) != 0 })
+     }
+ 
+-    /// the list of a cross battle: its stages are the first ones of the game's list (link.rs keeps the cursor there),
+-    /// w/ names of their own
+-    pub fn cross(self, stages: usize) -> Stages {
+-        Stages { count: self.count.min(stages), cross: true, ..self }
++    /// the list of a cross battle: it is ours, w/ more stages than the game's own list has and a cursor of its own
++    /// (link.rs), which stands in the middle of the rows shown where the list is longer than they are
++    pub fn cross(self, stages: usize, cursor: usize) -> Stages {
++        let cursor = cursor.min(stages.saturating_sub(1));
++        let first = cursor.saturating_sub(SHOWN / 2).min(stages.saturating_sub(SHOWN));
++        Stages { count: stages, first, cursor: cursor - first, cross: true, ..self }
+     }
+ }
+ 
+@@ -1016,6 +1022,13 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             // the name of the stage under the cursor on the game's picture of it, where the game has it: the picture
+             // is away for a second after every move while the game loads the next one, and the name with it
+             let here = (stages.first + stages.cursor) as u32;
++            // a cross battle's other stages (round 30): the game has no picture of them on this screen, and its own
++            // shows another stage: a plain plate lies over it, inside the picture's frame
++            if stages.cross && stages.up && here >= crate::names::CROSS_OWN {
++                for (x, y, wide, high, round) in STAGE_PICTURE {
++                    canvas.fill(x, y, wide, high, round, RED_DARK, 1.0);
++                }
++            }
+             if let Some(name) = names.filter(|_| stages.up).and_then(|names| if stages.cross { names.cross_stage(here) } else { names.stage(here) }) {
+                 let (x, y, wide, high) = STAGE_NAME;
+                 canvas.framed(x, y, wide, high, RED_DARK, 0.95);
+@@ -1580,7 +1593,10 @@ mod tests {
+         let stages = Stages::read(&mut memory.read()).expect("a list");
+         assert_eq!(stages, Stages { count: 15, first: 2, cursor: 4, cross: false, up: false });
+         // a cross battle has the first six, and the cursor on its way up from below them is not drawn past the list
+-        assert_eq!(List::Stages(stages.cross(6)).to_string(), "stages of a cross battle, 6 rows from 2, the cursor on stage 6");
++        // a cross battle's list is ours, w/ a cursor of its own in the middle of the rows shown
++        assert_eq!(List::Stages(stages.cross(31, 20)).to_string(), "stages of a cross battle, 31 rows from 18, the cursor on stage 20");
++        assert_eq!(List::Stages(stages.cross(18, 17)).to_string(), "stages of a cross battle, 18 rows from 13, the cursor on stage 17");
++        assert_eq!(List::Stages(stages.cross(18, 1)).to_string(), "stages of a cross battle, 18 rows from 0, the cursor on stage 1");
+         assert_eq!(List::Stages(stages).to_string(), "stages, 15 rows from 2, the cursor on stage 6");
+         // a row past the list's end is no list
+         memory.put(OBJECT + STAGES, &[15, 4, 12]);
+-- 
+2.55.0.windows.2
+

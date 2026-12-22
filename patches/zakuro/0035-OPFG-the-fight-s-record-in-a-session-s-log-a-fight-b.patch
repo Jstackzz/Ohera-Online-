@@ -1,7 +1,7 @@
 From 81badb07278a50b56914d5316b1882650cabf8d5 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Fri, 4 Dec 2026 17:36:48 -0500
-Subject: [PATCH 35/82] OPFG: the fight's record in a session's log; a fight
+Subject: [PATCH 35/86] OPFG: the fight's record in a session's log; a fight
  being taken down is not compared; a desync names the ranges
 
 - the log of a session gets one `f 1 key=value ...` line when the greetings are in: build id, the start state's

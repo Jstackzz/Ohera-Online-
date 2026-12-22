@@ -255,6 +255,10 @@ class Test:
                 files = os.path.join(own, "romfs", "data_n3ds")
                 shutil.rmtree(os.path.join(files, "Bottom", "char"))
                 os.remove(os.path.join(files, "DBZ_AllCharRatioList_JP.dat"))
+                # (nor Dragon Ball's other stages and their names, round 30)
+                shutil.rmtree(os.path.join(files, "BG"), ignore_errors=True)
+                if os.path.isfile(os.path.join(own, "cross-stages.txt")):
+                    os.remove(os.path.join(own, "cross-stages.txt"))
                 if a.b_english:     # and its English is of another build: what build_english.py made without those dumps
                     shutil.rmtree(own)
                     shutil.copytree(os.path.join(a.b_english, "000400000018EA00"), own)

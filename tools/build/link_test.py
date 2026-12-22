@@ -776,18 +776,19 @@ class Test:
             self.kill()
 
     def cross(self):
-        print("cross: a cross battle (a Dragon Ball fighter in player 1's team) on the seventh stage: both games refuse it in words")
+        print("cross: a cross battle (a Dragon Ball fighter in player 1's team) on a thirty-second stage: both games refuse it in words")
         both = self.pair()
         if not both:
             return
-        for session, line in zip(both, self.starts("x1", "p1=200 p2=501 stage=6")):
+        for session, line in zip(both, self.starts("x1", "p1=200 p2=501 stage=31")):
             write_cmd(session, line)
-        lines = self.wait(both, "error a cross battle is played on the first 6 stages only, and the host chose stage 7", 40, "the refusal",
+        lines = self.wait(both, "error a cross battle is played on the first 31 stages only, and the host chose stage 32", 40, "the refusal",
                           bad=("desync", "disconnected", "result", "in_match"))
         if lines and lines[0] != lines[1]:
             self.failed.append(f"cross: the two games say different things: {lines}")
         self.kill()
-        print("cross: with the switch on (OPFG_CROSS=1) the stage select offers a cross battle's six stages: nine times Down stops on the sixth")
+        print("cross: with the switch on (OPFG_CROSS=1) the stage select offers every stage of the two games (round 30): nine times Down is the "
+              "tenth, one of One Piece's that a cross battle did not have, and the match is played there")
         # (--calm: no random presses in the fight, so its pictures show where the two sides start; the clock ends it)
         cross = {"OPFG_CROSS": "1", **({"OPFG_TEST_LOCAL": "hid"} if self.a.calm else {})}
         both = self.pair(cross, dict(cross))
@@ -825,7 +826,7 @@ class Test:
             return
         # game 2: a whole team of Dragon Ball's, its first three fighters, which the select of a cross session lists
         # after One Piece's 23 (rows 23 to 25; the first is Goku, whose own id 0 the game's plates take for empty);
-        # then three times Up from the first stage, which the game's own list would take round to its last
+        # then three times Up from the first stage, which goes round to the list's twenty-ninth, one of Dragon Ball's others
         # (through the tabs: R w/ nobody picked goes to Dragon Ball's fighters, since the game opens no assists' tab
         # then; its first two; R to Dragon Ball's assists and the first two of them. w/ the three columns full the
         # game asks at once whether to go w/ these members: A is yes)
@@ -845,9 +846,9 @@ class Test:
         self.shot("cross-fight-start")
         time.sleep(1.5)
         self.shot("cross-fight")
-        for session, stage in ((s1, 5), (s2, 0)):
+        for session, stage in ((s1, 9), (s2, 28)):
             log = game_log(session)
-            for needed in ("our list: stages of a cross battle, 6 rows", f"the player chose stage {stage}"):
+            for needed in ("our list: stages of a cross battle, 31 rows", f"the player chose stage {stage}"):
                 if needed not in log:
                     self.failed.append(f"cross: {os.path.basename(session)}'s log lacks {needed!r}")
                     print("  FAILED:", self.failed[-1])
@@ -857,8 +858,8 @@ class Test:
         except OSError:
             agreed = None
         print("  the core:", agreed.group(0)[:160] if agreed else "no session log")
-        if not agreed or "stage: 5" not in agreed.group(0):
-            self.failed.append("cross: the session's stage is not the host's sixth (stage 5)")
+        if not agreed or "stage: 9" not in agreed.group(0):
+            self.failed.append("cross: the session's stage is not the host's tenth (stage 9)")
             print("  FAILED:", self.failed[-1])
         teams = re.findall(r"fighters: \[([^\]]*)\]", agreed.group(0)) if agreed else []
         print("  the teams agreed on:", teams)
@@ -1587,12 +1588,12 @@ class Test:
     MENUS_KEYS = (FIRST_BOOT_KEYS + ",2040:DOWN,2060:DOWN,2100:A,2300:B,2480:DOWN,2500:DOWN,2520:DOWN,2540:DOWN,2600:A,2760:DOWN,2800:DOWN,"
                   "2860:A,3060:B,3200:B,3400:UP,3420:UP,3440:UP,3460:UP,3520:A,3700:A,3920:A,3980:START,4100:A,4340:DOWN,4380:A,"
                   "4440:START,4530:A,4930:A,7500:START,7620:DOWN,7660:DOWN,7700:DOWN,7760:A,7880:UP,7940:A")
-    MENUS_SAYS = ["the game shows Menu", "the game draws 1 of its bottom layouts on the top screen", "our list: MAIN MENU, 8 rows", "the game shows Menu",
-                  "the game draws 5 of its bottom layouts on the top screen", "our list: MAIN MENU, 8 rows", "the game shows Menu", "the game shows Select",
+    MENUS_SAYS = ["the game shows Menu", "the game draws 1 of its bottom layouts on the top screen", "our list: MAIN MENU, 9 rows", "the game shows Menu",
+                  "the game draws 5 of its bottom layouts on the top screen", "our list: MAIN MENU, 9 rows", "the game shows Menu", "the game shows Select",
                   "the game shows Fight { paused: false }", "our list: the pause menu of mode 0x3, 4 rows, the cursor on row 3",
                   "the game shows Fight { paused: true }", "the top screen w/ our list beside it", "the cursor on row 0", "the cursor on row 1",
                   "the cursor on row 2", "BTPM_ReturnToMainMenuYesNoEx w/ Cancel", "BTPM_ReturnToMainMenuYesNoEx w/ OK of OK and Cancel",
-                  "our list: MAIN MENU, 8 rows"]
+                  "our list: MAIN MENU, 9 rows"]
     MENUS_END = 8600
     # VS Battle against the CPU w/ nothing pressed in the fight: the CPU wins, the result (the top screen alone, its
     # "next" button is A), and the character select again
@@ -1608,13 +1609,13 @@ class Test:
                     "5060:DOWN,5120:A,5420:A,5720:B,5920:B,6120:B,"
                     "6360:UP,6390:UP,6420:UP,6450:UP,6480:UP,6510:UP,6580:A,6960:B")
     # (on the test's new save the shop's A meets "not enough points", a box of the game's that the app draws)
-    SCREENS_SAYS = ["our list: MAIN MENU, 8 rows, the cursor on row 5 (ITEM SHOP)", "our list is off", "our list: ITEM SHOP    0 P, 50 rows, the cursor on row 0 (EV_ITEM_001)",
-                    "the game's box on the top screen: ITEMSHOP_NOMONEY w/ Yes", "the game's box is gone", "our list: MAIN MENU, 8 rows",
+    SCREENS_SAYS = ["our list: MAIN MENU, 9 rows, the cursor on row 5 (ITEM SHOP)", "our list is off", "our list: ITEM SHOP    0 P, 50 rows, the cursor on row 0 (EV_ITEM_001)",
+                    "the game's box on the top screen: ITEMSHOP_NOMONEY w/ Yes", "the game's box is gone", "our list: MAIN MENU, 9 rows",
                     "the menu's scene is of class 0x00501C00", "the game draws 3 of its bottom layouts on the top screen",
                     "the game shows Listed", "our list: GALLERY, 4 rows, the cursor on row 0 (Chara_NameLUFY)",
                     "our list: GALLERY, 4 rows, the cursor on row 1 (Chara_NameZORO)", "the game shows Menu",
-                    "the game draws 5 of its bottom layouts on the top screen", "our list: MAIN MENU, 8 rows",
-                    "the menu's scene is of class 0x00500E34", "the game draws 4 of its bottom layouts on the top screen", "our list: MAIN MENU, 8 rows"]
+                    "the game draws 5 of its bottom layouts on the top screen", "our list: MAIN MENU, 9 rows",
+                    "the menu's scene is of class 0x00500E34", "the game draws 4 of its bottom layouts on the top screen", "our list: MAIN MENU, 9 rows"]
     SCREENS_END = 7400
 
     def screens(self):
@@ -1654,7 +1655,7 @@ class Test:
         said = text()
         if process.poll() is not None:
             self.failed.append(f"{name}: the game ended with {process.poll()}")
-        part = said[max(said.find("our list: MAIN MENU, 8 rows"), 0):]
+        part = said[max(said.find("our list: MAIN MENU, 9 rows"), 0):]
         where = 0
         for needed in says:
             found = part.find(needed, where)

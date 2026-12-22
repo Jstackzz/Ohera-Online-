@@ -605,6 +605,11 @@ class Try(Test):
                 f.write(settings if mine else settings.replace("mute = false", "mute = true"))
             if os.path.isdir(os.path.join(PLAY, "mods")):
                 shutil.copytree(os.path.join(PLAY, "mods"), os.path.join(data, "mods"), dirs_exist_ok=True)
+            if a.without_stages == ("a" if who == "a" else "stand-in"):
+                # that player built the game before round 30, or lost a file: none of Dragon Ball's other
+                # stages (tools\formats\cross_cards.py) in its mods folder
+                stages = os.path.join(data, "mods", "000400000018EA00", "romfs", "data_n3ds", "BG")
+                shutil.rmtree(stages, ignore_errors=True)
             env = {name: value for name, value in os.environ.items() if not name.startswith(("OPFG_", "OP_NET"))}
             env.update(OPFG_DEV_PASSWORD=password, OPFG_NO_ART_GRAB="1", APPDATA=os.path.join(folder, "appdata"),
                        LOCALAPPDATA=os.path.join(folder, "appdata", "local"))
@@ -1167,7 +1172,7 @@ def one_match(t, kind, number, team=(1,)):
     a.answer("accept")
     yield f"{kind}: A's accept taken", lambda: queue(a) not in ("found", "searching"), 15
     yield f"{kind}: the one select", lambda: "picking=1" in a.status(), 30
-    a.pick(None, 2)
+    a.pick(None, t.a.a_stage)
     yield f"{kind}: the match", lambda: a.status().startswith("in_match") and b.status().startswith("in_match"), 150
     yield f"{kind}: the result", lambda: a.status().startswith("result") and b.status().startswith("result"), 400
     winners = [re.search(r"winner=(\d)", p.status()) for p in t.players]
@@ -1582,6 +1587,11 @@ def main():
     p.add_argument("--build", help="another build folder in place of build\\op-jp")
     p.add_argument("--pick", type=int, default=3, help="how far down the fighter list the stand-in picks")
     p.add_argument("--stage", type=int, default=1, help="how often the stand-in moves the cursor on the stage select")
+    p.add_argument("--a-stage", type=int, default=2, help="--test: how far down the stage list player A goes for its first match "
+                   "(a cross battle's list: 0 to 5 the game's six, 6 to 17 One Piece's others, 18 to 30 Dragon Ball's others)")
+    p.add_argument("--without-stages", choices=("a", "stand-in"), help="that player's game has none of Dragon Ball's other "
+                   "stages in its mods folder: its list is shorter, and a cross battle the other one hosts on one of them is "
+                   "played on a stage both have")
     p.add_argument("--time", type=int, default=40, help="--test: the clock of each match, a count of 120 frames")
     p.add_argument("--silent", action="store_true", help="the player's game without sound too")
     p.add_argument("--stand-in-leaves", type=int, default=0, metavar="N",

@@ -90,9 +90,11 @@ b = "East"
 # What an older play build's settings hold as the default of that day, and what it is now:
 # (table, {key: old value}, {key: new value}). Only an exact match of all the old values is changed, so a
 # player's own choice in Zakuro's menu stays.
+# No button or key is in this list: the pad's confirm and back were (East and South before decision 31, of
+# 2026-12-03), but every package a player has was made after that day, so those two values in a player's file
+# are the player's own choice (the game's CONTROLS screen, round 30) and Check and build leaves them alone.
 OURS_BEFORE = [
     ("", {"layout": "top_inset"}, {"layout": "follow"}),
-    ("pad", {"a": "East", "b": "South"}, {"a": "South", "b": "East"}),
 ]
 
 # dist\Watch Netplay Test.cmd: tools\build\link_test.py --watch, a netplay match to look at

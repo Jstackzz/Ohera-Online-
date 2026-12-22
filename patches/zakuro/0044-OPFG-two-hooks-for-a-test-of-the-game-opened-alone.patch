@@ -1,7 +1,7 @@
 From ef7e173fa2486a583b7d0c44375a6de813e029a6 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 01:17:59 -0500
-Subject: [PATCH 44/82] OPFG: two hooks for a test of the game opened alone
+Subject: [PATCH 44/86] OPFG: two hooks for a test of the game opened alone
 
 OPFG_CLIENT_ARGS: more arguments for the online client the game starts (a test's client has no saved
 sign-in: --user <name> --register). OPFG_TEST_INPUT_ONCE: the presses by the game's frame are not played

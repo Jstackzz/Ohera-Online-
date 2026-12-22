@@ -12,7 +12,8 @@ games in one team) work too, as a best effort. The English text is ours; the gam
 
 **One Piece is the game; Dragon Ball is an add-on to it.** The launcher's home shows one game. With Dragon Ball's files
 added, press Right on CASUAL, RANKED or TRAINING in the game's main menu to get the cross battle kind: **Cross Battle
-Training** is training with the fighters, assists and stages of both games.
+Training** is training with the fighters, assists and stages of both games. A cross battle is played on every stage
+of the two games, 31 in all; thirteen of Dragon Ball's are taken by Build game from your own Dragon Ball files.
 
 **This project does not contain, offer or link to any game.** You need your own copy of each game, dumped from a
 3DS you own. The launcher turns your files into a game on your own PC; nothing leaves your PC while it does.
@@ -33,7 +34,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.4.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.5.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -43,7 +44,7 @@ The zip `Ohera-Online-0.1.4.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.4.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.5.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -61,12 +62,17 @@ so again. Check the zip against `Ohera-Online-0.1.4.zip.sha256` (`certutil -hash
 new version over the old folder and press CHECK AND BUILD once more: it takes a few seconds, builds nothing again, and
 opens everything in the save you have. Nothing else in your save changes.
 
+**Coming from 0.1.4 or older:** 0.1.5 changed the game's code, so press **CHECK AND BUILD** once more after the update
+(about four minutes; the launcher tells you). Your save and your settings stay.
+
 If the build stops, the launcher says why (a wrong file, a file cut short, a full disk). Fix that and press the button
 again; it carries on from what it already made.
 
 ## Controls
 
-The game takes a keyboard or a controller; the launcher's Controls page changes them.
+The game takes a keyboard or a controller. **CONTROLS**, the last row of the game's main menu, changes them: choose a
+row, press A, then press the button or key you want there. A change is saved at once and stays through restarts and
+updates.
 
 | 3DS button | Keyboard | Xbox controller | In a fight |
 |---|---|---|---|
@@ -76,12 +82,13 @@ The game takes a keyboard or a controller; the launcher's Controls page changes 
 | Start / Select | Enter / Backspace | Start / Back | START pauses |
 | Second and third assist | `4` and `6` | LT and RT | quarter circle forward + the button calls the upper assist, quarter circle back the lower one; the button alone switches to that fighter |
 
-Menus: the bottom button of the controller (A) confirms and the right one (B) goes back. **F11** is full screen. **Esc** (or the
-controller's Home button) opens the runtime's own menu with its settings.
+Menus: the bottom button of the controller (A) confirms and the right one (B) goes back. The game opens in **full screen**; **F11** switches to a
+window and back, and Settings, then display mode "windowed" in the launcher makes it open in a window every time.
+**Esc** (or the controller's Home button) opens the runtime's own menu with its settings.
 
 **With an arcade stick** that reports itself as an Xbox controller the buttons are the same eight, and the lever is the
 D-pad or the left stick. Usual places: the lower row is A, B, RT, LT and the upper row X, Y, RB, LB. If your stick
-differs, set its buttons in the launcher's Controls page.
+differs, set its buttons in the game's CONTROLS; the lever and two buttons are enough to use it.
 
 ## Playing online
 
@@ -94,7 +101,7 @@ differs, set its buttons in the launcher's Controls page.
   then relayed through the server.
 - Both players must have **the same version** of Ohera Online and the same built game. The launcher compares them before a
   match and says in words which part differs (another version, another mods folder, another save or game file). A player
-  on 0.1.4 and one on 0.1.3 or older do not meet until the older one has updated.
+  on 0.1.5 and one on 0.1.4 or older do not meet until the older one has updated and built the game again.
 - Matches have only been played between two games on **one PC** so far. A match between two PCs, at home or across the
   Internet, is not tested yet.
 
@@ -106,7 +113,9 @@ differs, set its buttons in the launcher's Controls page.
 - Dragon Ball's Adventure, World Tournament and Quest modes have not been looked at in English yet, and its opening film is
   Japanese. A thin vertical line can show in the middle of some menu pictures.
 - Dragon Ball has no game of its own here: its fighters, assists and stages come into One Piece's cross battle.
-- Cross Battle Training is new in 0.1.4. It has been tried with scripted input only, not yet with a controller in hand.
+- Cross Battle Training, the CONTROLS screen and the added cross battle stages have been tried with scripted input only,
+  not yet with a controller in hand. On an added stage the music is one of a cross battle's six pieces, and the stage
+  select shows a plain plate with the name in place of a picture.
 - Windows only, 64-bit. No Linux or macOS build.
 - The launcher updates itself: when a newer version is out, it offers it once it is connected. Unzipping the next zip over
   the folder does the same by hand.

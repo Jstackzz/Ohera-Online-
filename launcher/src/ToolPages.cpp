@@ -230,6 +230,8 @@ void BuildPage::refreshInfo() {
             text += cfg::crossReady() ? tr("\nCross battle: ready.")
                                       : tr("\nCross battle: needs Dragon Ball's files. Choose them below and press CHECK AND BUILD.");
         stateInfo_->setText(text);
+    } else if (cfg::libraryStale(gameId_)) {
+        stateInfo_->setText(tr("This update changed the game. Press CHECK AND BUILD once (about 4 minutes)."));
     } else {
         stateInfo_->setText(tr("Not built yet: choose your game and its update and press CHECK AND BUILD."));
     }

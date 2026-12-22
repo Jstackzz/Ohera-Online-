@@ -1,7 +1,7 @@
 From 9516efbb7e79c6e556ce2d16cdf21765107e8b96 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 00:59:47 -0500
-Subject: [PATCH 43/82] OPFG: the game says what the launcher pairs on: state=
+Subject: [PATCH 43/86] OPFG: the game says what the launcher pairs on: state=
  and mods= on its hold lines
 
 every ready and away line of the status ends w/ state=<16 hex>, the start state's hash as a session's

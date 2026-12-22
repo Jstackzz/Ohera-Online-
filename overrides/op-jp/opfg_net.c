@@ -7,15 +7,19 @@
    takes over in the middle of such a call, the rest of the override would be lost. */
 #include "overrides.h"
 #include "opfg_link.h"
+#include "opfg_stages.h"
 
 RECOMP_EXPORT struct opfg_link opfg_link = { .version = OPFG_LINK_VERSION };
 
 /* The ids of the team rule: this program's fighters and assists, Dragon Ball's assists (0x19..0x9A, numbered
    alike in both programs, without the 8 empty places of the code table, docs\engine\DBZ-NET.md section 7) and
    Dragon Ball's 25 fighters as guests (200 + n). Several ranges to a name need Zakuro opfg-rollback 4d3dc15 or
-   later; an older core cannot read this and keeps its default (this program's own ids and guests 200..300). */
+   later; an older core cannot read this and keeps its default (this program's own ids and guests 200..300).
+   A cross battle has every stage of the two games, the last thirteen in Dragon Ball's files alone
+   (opfg_stages.h, round 30): a core that cannot read those two numbers refuses the library's ids as a whole. */
 RECOMP_EXPORT const char opfg_ids[] =
-    "fighters=500..523;assists=523..625,25..49,51..104,105..110,111..122,124..126,127..134,135..155;guests=200..225";
+    "fighters=500..523;assists=523..625,25..49,51..104,105..110,111..122,124..126,127..134,135..155;guests=200..225;"
+    "cross_stages=31;guest_stages=13";
 
 /* What two consoles have to agree on, each with its own role (docs\ROLLBACK.md, "The role"): the object manager
    without three parts that depend on which team is the local one (its first 0x6000 bytes, a work area that holds
@@ -114,20 +118,28 @@ static void start_net_fight(Context *ctx, uint32_t screen) {
        number them alike) makes it a cross battle, as the game's own lobby would: the VERSUS screen loads the
        other game's portraits, the fight its stages, HUD and rules for it. Nothing is written for a fight of this
        game's fighters and assists only, which stays as it was */
+    int cross = 0;
     for (uint32_t t = 0; t < 2; t++) {
         for (uint32_t i = 0; i < 3; i++) {
             uint32_t id = mem_read16(ctx, header + t * 0xA6 + 0x1C + 2 * i);
             if (id >= 200 && id < 225)
-                mem_write8(ctx, SESSION + SESSION_TYPE, 5);
+                cross = 1;
         }
         for (uint32_t i = 0; i < 4; i++)
             if (mem_read16(ctx, header + t * 0xA6 + 0x26 + 2 * i) < 500)
-                mem_write8(ctx, SESSION + SESSION_TYPE, 5);
+                cross = 1;
     }
-    if (opfg_link.teams) {
-        mem_write16(ctx, header + 2, (uint16_t)opfg_link.stage);
-        mem_write16(ctx, header + 4, (uint16_t)opfg_link.stage);
-    }
+    if (cross)
+        mem_write8(ctx, SESSION + SESSION_TYPE, 5);
+    if (opfg_link.teams)
+        stage = opfg_link.stage;
+    /* a cross battle's stage is ours (opfg_stages.h): the game gets the one of its six that stands in, as the
+       stage and as the music's number; any other fight has the game's own number and no stage of ours */
+    mem_write8(ctx, CROSS_STAGE, cross && stage < CROSS_OWN + CROSS_OP + CROSS_DB ? (uint8_t)(stage + 1) : 0);
+    if (cross)
+        stage = opfg_stage_in_game(stage);
+    mem_write16(ctx, header + 2, (uint16_t)stage);
+    mem_write16(ctx, header + 4, (uint16_t)stage);
 
     /* the role: a station record that says "player, side n", and the pointer to it */
     uint32_t side = opfg_link.side & 1, station = SESSION + 0x298 + side * 0x60;
@@ -148,6 +160,18 @@ static void start_net_fight(Context *ctx, uint32_t screen) {
    network mode it goes through net_sync_done. When the host asked for a network fight, the mode is
    switched here, so the original takes the second way with what start_net_fight filled in. */
 RECOMP_OVERRIDE(0x0023EB3C) {
+    uint32_t chose = mem_read32(ctx, STAGE_SCREEN);
+    if (chose && !opfg_link.net && !net_mode(ctx)) {
+        /* a fight of the game's own menus. The stage select of a cross battle (the app's training: the screen's
+           cross mode, which opfg_menu.c sets at its load) has the app's list, and the app's byte names the
+           stage: the game's own number, which the original reads from the screen next, is the one that stands
+           in. After any other stage select there is no stage of ours */
+        uint32_t said = mem_read8(ctx, CROSS_STAGE);
+        if (mem_read8(ctx, chose + 0x263) != 1)
+            mem_write8(ctx, CROSS_STAGE, 0);
+        else if (said && said <= CROSS_OWN + CROSS_OP + CROSS_DB)
+            mem_write8(ctx, chose + 0x251, (uint8_t)opfg_stage_in_game(said - 1));
+    }
     if (opfg_link.net && !net_mode(ctx)) {
         uint32_t screen = mem_read32(ctx, STAGE_SCREEN);
         if (!screen)

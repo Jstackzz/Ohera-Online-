@@ -373,3 +373,70 @@ was made to show the other game's characters in a cross battle; only the bottom 
 rollback's two overrides step over them. Not read: the select and pause pictures (`char_A_%s.bflim` in
 One Piece `0x00284A48` / `0x00301DB0`, `ch_A_%s.bflim` in Dragon Ball `0x002DC0C8` / `0x002F3E5C`). A
 session skips the select; whether the pause menu shows the assists is (R).
+
+## The stages of a cross battle (round 30)
+
+Marks as in the rest of this file: (C) read in the code, (F) seen in the files, (R) seen in a run, (I) inferred.
+
+### Why only six loaded
+
+- `battle_load_fighter_files` (`0x001F9838`) takes the stage's file from one of two tables by the stage number
+  `g_battle_setup + 0x50C` (`0x006828C4`) (C):
+  - no cross battle: `0x00522B7C`, 18 names: `colosseum`, `gyoncold`, `marineford`, `rocketman`, `shabondy`,
+    `punkhazard`, `sandy`, `skypia`, `impeldown`, `thrillerbark`, `casino`, `zou`, `checkpoint_isle`, `climax1`,
+    `climax2`, then `shabondy_floor`, `skypia_floor`, `impeldown_floor` (read out of a run's memory, (R)). The
+    stage select lists the first 15;
+  - cross battle (`+0x2A0C` set): `0x00522BC4`, **six** names: `shabondy`, `skypia`, `zou`, `heichi`,
+    `cellgame`, `kouya`. The table ends there: the next words are the HUD's file names (`Cockpit.pac`, ...). A
+    stage number of 6 or more asks the loader for `BG/Cockpit.pac`, which is no file, and the loader asks again
+    for ever. That is the hang patch 0054 refused.
+- The same number is read in four more places (all the direct reads of `0x006828C4`, (C)):
+  - `0x0040407C`, `0x004042E4`, `0x00404558`, the stage's own objects: number 0 in a cross battle (4 without)
+    gets the bubbles of `shabon.bch`;
+  - `0x00435268`, the VERSUS screen's two pictures of the stage: six names on its stack for a cross battle
+    (`VS_shabondy%s`, `VS_skypia%s`, `VS_zou%s`, `DBZVS_heiti%s`, `DBZVS_cellgame%s`, `DBZVS_kouya%s`), 15 without.
+    A higher number reads past them;
+  - `0x001DDBAC` hands it to the stage's task (not read further, (I): nothing else of the task goes by it).
+- The music goes by a second number, `+0x510` (`0x006828C8`): `Sound/BGM_ExVs/` and the table `0x00522CB4` in a
+  cross battle (C). The stage select's exit (`0x0023EB3C`) and `setup_from_session` set both numbers.
+- A stage is one file, `BG/<name>.bch`, plus `SharedData.bch`, which both games have with the same size (F). The
+  thirteen stages of Dragon Ball that One Piece's files lack are in Dragon Ball's `BG/` in the same format (F):
+  `cellgame.bch` has the same size in One Piece's update and in Dragon Ball's base.
+
+### What we do
+
+The game never sees a stage number above 5. Our number of a cross battle's stage is a byte of ours
+(`0x0070AFE8`, in the unused end of the page the BSS ends in: the stage + 1, 0 for none), and the game's own
+number is one of its six that stands in (`overrides\op-jp\opfg_stages.h`):
+
+| Our number | The stage | The game's own number (music, VERSUS picture) |
+|---|---|---|
+| 0 to 5 | the game's six | the same |
+| 6 to 17 | One Piece's other twelve, in the order of its own list | 1 or 2 (One Piece's, no objects of their own) |
+| 18 to 30 | Dragon Ball's other thirteen, in the order of that game's list (`0x00514BEC` in its 1.6.0) | 3, 4 or 5 |
+
+- `loader_set_path` (`0x002D2C74`) is overridden: for the stage's slot (slot 0, memory tag `0x116`) of a cross
+  battle with a stage of ours, the name is the chosen stage's and the file comes from `rom:` (One Piece's own
+  table for 6 to 17; the thirteen names of Dragon Ball's files for 18 to 30). Seen in a run: (R), every stage of
+  the list in cross battle training (docs\RUNTIME.md round 30).
+- The VERSUS screen's function is overridden: for 6 to 17 the object's cross byte (`+0x272`, read by this
+  function alone, (C)) is cleared and the number is the stage's place in One Piece's list, so the picture is the
+  stage's own; for 18 to 30 the stand-in's picture is shown (One Piece has none of those stages').
+- The stage select's exit writes the stand-in's number into the screen (`+0x251`) when the screen is a cross
+  battle's (`+0x263`) and our byte names a stage; a match's stage comes from the host by the core, and
+  `start_net_fight` writes the stand-in's number into the session's header and our byte.
+- Dragon Ball's thirteen files are not shipped. `tools\formats\cross_cards.py` copies them out of the player's
+  own Dragon Ball into One Piece's mods folder (`romfs\data_n3ds\BG\`), with their names for our list in
+  `cross-stages.txt` beside `romfs`. Zakuro names the thirteen files in One Piece's file tables for everybody
+  (as the cards), so the two memories are the same with and without them; they are hashed apart (`stages` in
+  what a side says of itself), and a match is played on one of them only when both sides have the same files:
+  else both play the stand-in's stage (`Ids::stage_played`).
+
+### Not done
+
+- The VERSUS screen and the music of a stage of ours are the stand-in's for Dragon Ball's thirteen, and the
+  music is the stand-in's for One Piece's twelve too (a cross battle has six pieces of music).
+- The stage select shows no picture for the stages past the six: the game's cross stage select has six
+  pictures (a third layout), and its picture of the cursor's row would be another stage's. A plain plate lies
+  over it.
+- The three `_floor` files of One Piece's table are not offered: the stage select does not list them either.

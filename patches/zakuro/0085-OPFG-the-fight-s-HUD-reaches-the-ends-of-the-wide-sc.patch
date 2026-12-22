@@ -1,0 +1,131 @@
+From 3c024746fab7f511d8066e8cc5e5f27464373544 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 22 Dec 2026 02:19:14 -0500
+Subject: [PATCH 85/86] OPFG: the fight's HUD reaches the ends of the wide
+ screen
+
+---
+ crates/zakuro-gpu/src/raster.rs | 46 ++++++++++++++++++++++++++++++++-
+ crates/zakuro/src/hud.rs        | 11 ++++++++
+ crates/zakuro/src/lib.rs        |  4 +--
+ 3 files changed, 58 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 7c760e9..7fb8493 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -643,7 +643,7 @@ fn process_vertices<'a>(
+     // OPFG: a wider view of the top screen's scene, see set_top_view
+     let squeeze = top_squeeze().filter(|_| viewport(registers).is_some_and(|(_, _, width, height)| (width, height) == (240.0, 400.0)));
+     let widen = |mut vertices: Vec<Vertex>| {
+-        if let Some(squeeze) = squeeze.filter(|_| !covers(&vertices)) {
++        if let Some(squeeze) = squeeze.filter(|_| !covers(&vertices) && !hud_strip(&vertices)) {
+             // the screen lies on its side in the buffer: its width is the buffer's 400 lines, clip space y
+             vertices.iter_mut().for_each(|vertex| vertex.clip[1] *= squeeze);
+         }
+@@ -690,6 +690,25 @@ fn covers(vertices: &[Vertex]) -> bool {
+     flat && vertices.iter().any(|vertex| vertex.clip[1] < 0.0) && vertices.iter().any(|vertex| vertex.clip[1] > 0.0)
+ }
+ 
++/// OPFG: a draw of the fight's own HUD in One Piece: Great Pirate Colosseum (and in a cross battle, which is that
++/// program's fight): the strip at the top (the faces, the life bars, the gauges under them, the timer) and the one
++/// at the bottom (the two team gauges). they are not squeezed, so in the wider view they go from end to end of the
++/// screen as they do on the console (the owner, 2026-12-22: "make the HUD go all the way to the ends of the
++/// screen"), 6.7 % wider than the game draws them; the scene keeps its shape.
++/// how a draw is known for one (measured in a training fight, every flat draw of 250 frames): the HUD's sprites lie
++/// at one depth each, facing the viewer, the top strip at w 400 w/ every vertex in the upper 27 % of the screen,
++/// the bottom strip at w 200 w/ every vertex in the lowest 15 %. the fighters' sprites are at the top strip's
++/// depth and their shadows at the bottom strip's, but a fighter's sprite is taller than a strip and a shadow lies
++/// above the bottom one
++fn hud_strip(vertices: &[Vertex]) -> bool {
++    /// (w, z, the lowest and the highest clip x / w of a strip's draw: +1 is the screen's top)
++    const STRIPS: [(f32, f32, f32, f32); 2] = [(400.0, -399.54, 0.45, f32::MAX), (200.0, -199.52, f32::MIN, -0.70)];
++    let Some(first) = vertices.first() else { return false };
++    let (z, w) = (first.clip[2], first.clip[3]);
++    let Some(&(.., low, high)) = STRIPS.iter().find(|(strip_w, strip_z, ..)| (w - strip_w).abs() < 0.02 && (z - strip_z).abs() < 0.02) else { return false };
++    vertices.iter().all(|vertex| (vertex.clip[2] - z).abs() < 1e-3 && (vertex.clip[3] - w).abs() < 1e-3 && (low..=high).contains(&(vertex.clip[0] / w)))
++}
++
+ /// what clip space is multiplied w/ along the top screen's width, none for the console's own view
+ pub(crate) fn top_squeeze() -> Option<f32> {
+     static ASKED: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+@@ -727,6 +746,31 @@ mod top_view_tests {
+         assert!(!covers(&[at(-30.0, 12.0), at(-30.0, 12.0), at(60.0, 20.0), at(60.0, 20.0)]));
+         assert!(!covers(&[]));
+     }
++
++    fn sprite(across: [f32; 2], along: [f32; 2], w: f32, z: f32) -> Vec<Vertex> {
++        [(0, 0), (0, 1), (1, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| Vertex { clip: [across[a] * w, along[b] * w, z, w], ..at(0.0, w) }).to_vec()
++    }
++
++    #[test]
++    fn the_fights_hud_strips_are_known_from_the_scene() {
++        // the top strip: a side's frame, a face, a digit of the timer
++        assert!(hud_strip(&sprite([0.47, 1.0], [-0.30, 1.04], 400.0, -399.54)));
++        assert!(hud_strip(&sprite([0.74, 1.0], [0.68, 1.02], 400.0, -399.54)));
++        assert!(hud_strip(&sprite([0.77, 1.03], [0.0, 0.10], 400.0, -399.54)));
++        // a fighter's sprite at that depth, and a spark in the middle of the screen
++        assert!(!hud_strip(&sprite([-1.15, 0.34], [-0.2, 0.5], 400.0, -399.54)));
++        assert!(!hud_strip(&sprite([-0.43, -0.06], [0.3, 0.35], 400.0, -399.54)));
++        // the bottom strip: a team gauge, a digit of its percent; a shadow at that depth is above the strip
++        assert!(hud_strip(&sprite([-0.98, -0.72], [-1.0, 0.34], 200.0, -199.52)));
++        assert!(hud_strip(&sprite([-0.91, -0.78], [0.19, 0.28], 200.0, -199.52)));
++        assert!(!hud_strip(&sprite([-0.85, -0.59], [0.2, 0.37], 200.0, -199.52)));
++        // another depth, and a sprite w/ depth of its own
++        assert!(!hud_strip(&sprite([0.5, 0.9], [0.0, 0.3], 399.99, -399.03)));
++        let mut tilted = sprite([0.5, 0.9], [0.0, 0.3], 400.0, -399.54);
++        tilted[0].clip[2] += 1.0;
++        assert!(!hud_strip(&tilted));
++        assert!(!hud_strip(&[]));
++    }
+ }
+ 
+ /// a draw's vertices, as shader inputs or already through the shaders
+diff --git a/crates/zakuro/src/hud.rs b/crates/zakuro/src/hud.rs
+index a16fad5..ca8b5c2 100644
+--- a/crates/zakuro/src/hud.rs
++++ b/crates/zakuro/src/hud.rs
+@@ -77,6 +77,14 @@ pub fn place(left: f32, width: f32, height: f32) -> (f32, f32) {
+     (left + (width - SCREEN.0 * unit) / 2.0, unit)
+ }
+ 
++/// the same for a box of ours whose middle is at `middle` of the 400: on a screen shown wider each side's boxes
++/// stand at that side's end of the screen, where the game's own HUD is since it reaches from end to end
++/// (zakuro-gpu's `hud_strip`); they keep their shape
++pub fn place_side(left: f32, width: f32, height: f32, middle: f32) -> (f32, f32) {
++    let unit = height / SCREEN.1;
++    (if middle < SCREEN.0 / 2.0 { left } else { left + width - SCREEN.0 * unit }, unit)
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum Slot {
+     Fighter {
+@@ -393,6 +401,9 @@ mod tests {
+         assert_eq!(place(40.0, 1200.0, 720.0), (40.0, 3.0));
+         // 16:9 over the whole window: the same size, and the same place as the game's bars
+         assert_eq!(place(0.0, 1280.0, 720.0), (40.0, 3.0));
++        // a side's boxes at that side's end of the wider screen, and where they were on the console's
++        assert_eq!((place_side(0.0, 1280.0, 720.0, 30.0), place_side(0.0, 1280.0, 720.0, 370.0)), ((0.0, 3.0), (80.0, 3.0)));
++        assert_eq!((place_side(40.0, 1200.0, 720.0, 30.0), place_side(40.0, 1200.0, 720.0, 370.0)), ((40.0, 3.0), (40.0, 3.0)));
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b63badd..fa620b0 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2782,9 +2782,9 @@ impl App {
+                     if let Some((shapes, top)) = &hud {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+-                        // the middle 400 of a top screen shown wide, where the game's own bars are
+-                        let (left, unit) = hud::place(top.x, top.width, top.height);
+                         for shape in shapes {
++                            // each side's boxes at that side's end of a top screen shown wide, as the game's own HUD
++                            let (left, unit) = hud::place_side(top.x, top.width, top.height, shape.x + shape.w / 2.0);
+                             let min = egui::pos2((left + shape.x * unit).round() / points, (top.y + shape.y * unit).round() / points);
+                             let max = egui::pos2((left + (shape.x + shape.w) * unit).round() / points, (top.y + (shape.y + shape.h) * unit).round() / points);
+                             let rect = egui::Rect::from_min_max(min, max);
+-- 
+2.55.0.windows.2
+

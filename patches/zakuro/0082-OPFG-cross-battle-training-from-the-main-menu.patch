@@ -1,7 +1,7 @@
 From b4b848c7ed0e0685c0f622a283b9a8240505afe8 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Mon, 21 Dec 2026 12:16:17 -0500
-Subject: [PATCH 82/82] OPFG: cross battle training from the main menu
+Subject: [PATCH 82/86] OPFG: cross battle training from the main menu
 
 On One Piece's main menu Left and Right switch TRAINING between the game's own training and cross battle
 training: the game's training w/ the cross select's four tabs on both of its selects, a cross battle's

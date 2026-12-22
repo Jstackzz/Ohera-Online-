@@ -1,7 +1,7 @@
 From 23efdabd4653d0784a8e0d004723e3aa9edd5b7b Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 22:09:07 -0500
-Subject: [PATCH 15/82] OPFG: the sound ends and starts w/o a step when a
+Subject: [PATCH 15/86] OPFG: the sound ends and starts w/o a step when a
  session's wait empties the queue
 
 A tick of a rollback session that waits runs no frame and gives no samples.

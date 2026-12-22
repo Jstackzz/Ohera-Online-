@@ -1,7 +1,7 @@
 From 6644ccaaec2071e778921c0524a5b81c29952074 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 20:35:48 -0500
-Subject: [PATCH 09/82] OPFG: the game side of the launcher's link
+Subject: [PATCH 09/86] OPFG: the game side of the launcher's link
 
 With OPFG_NET=1 the app is the launcher's game (docs\LAUNCHER.md section 4 of the OPFG repository): it
 says where it is in OPFG_STATUS, claims the commands in OPFG_CMD, logs to OPFG_LOG and leaves a crash:

@@ -1,7 +1,7 @@
 From f1be27f099bc8195245c440d9392e5fdbb5d4e6e Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Fri, 4 Dec 2026 12:47:26 -0500
-Subject: [PATCH 32/82] OPFG: the after-match menu in the game, the game's own
+Subject: [PATCH 32/86] OPFG: the after-match menu in the game, the game's own
  menu sounds
 
 After a match's result the game keeps its own result screen for six

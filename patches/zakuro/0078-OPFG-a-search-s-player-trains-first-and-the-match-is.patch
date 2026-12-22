@@ -1,7 +1,7 @@
 From a6efea02983bb69801e1ca4cd02a3072eef036ca Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 15 Dec 2026 12:06:28 -0500
-Subject: [PATCH 78/82] OPFG: a search's player trains first, and the match is
+Subject: [PATCH 78/86] OPFG: a search's player trains first, and the match is
  offered in training
 
 CASUAL and RANKED lead to the game's own training: its character select, its

@@ -47,6 +47,8 @@ QString titlePicture();
 // what tools/build/build.py made for a game: build/<build game> (its recomp folder holds the recompiled library)
 QString buildFolder(const QString& gameId);
 bool gameBuilt(const QString& gameId);
+// built, but not from this package's hand-written functions or recompiler: an update changed the game; press CHECK AND BUILD
+bool libraryStale(const QString& gameId);
 // the game build's id (decision 5 in docs/STATUS.md): OPFG_BUILD_ID (tests), else the "id" of build/<build game>/recomp/<title id>.buildid, else
 // "" (no stamp: meets only other unstamped builds, the stand-in game among them)
 QString buildId(const QString& gameId);

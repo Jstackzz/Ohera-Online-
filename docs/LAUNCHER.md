@@ -955,6 +955,19 @@ running game's window are no longer kept for the home. `OPFG_NO_TITLE_PICTURE=1`
 carries `title_picture.py` (`make_package.py` SCRIPTS), so a package made from this version on has it; the posted 0.1.3
 package does not.
 
+### A library from an older package (round 31, 2026-12-22)
+
+A player who takes an update keeps the library they built on the old one, and an update can change the game's
+hand-written functions (`overrides\op-jp`) or the recompiler. `cfg::libraryStale(game)` (AppPaths.cpp) compares the
+`override <name> <sha256>` lines of `build\op-jp\recomp\<title id>.buildid` (`made_of`) with the package's own
+`overrides\op-jp\*.c|*.h` (hashed with line ends made `\n`, as build.py's `lf()`) and its `3dsrecomp` line from
+`package.json`. Any difference makes the game **not ready**: the launcher goes to SET UP GAMES, which says "This update
+changed the game. Press CHECK AND BUILD once (about 4 minutes)." Nothing is built without the press. Not checked: a
+checkout (no `package.json`), and a library with no stamp. The compiler, linker and runtime lines are not compared
+(they come with the package's toolchain; an exact check would need build.py to print the id it would make). The
+launcher logs `games: op built B, library from an older package S, ready R` at start; `launcher\tools\stale_test.py`
+runs six cases on a fake package.
+
 ### Offering a later release (round 16, 2026-12-18)
 
 **Tried on this PC with the real 0.1.1 and 0.1.2 packages** (`launcher\tools\update_test.py`, a server and a download

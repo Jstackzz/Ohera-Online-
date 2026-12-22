@@ -582,7 +582,9 @@ def step_english(a):
     if a.game == "dbz-jp" and a.usa:
         run([*PYTHON, os.path.join(formats, "dbz_english.py"), *words, "--out", part])
     if other:
-        run([*PYTHON, os.path.join(formats, "cross_cards.py"), "--dbz-jp", os.path.join(work, "dbz-jp"), "--out", part])
+        # (and Dragon Ball's other stages for a cross battle, with their names: the USA dump's English when it is here)
+        usa = ["--dbz-usa", os.path.join(work, "dbz-usa")] if a.usa else []
+        run([*PYTHON, os.path.join(formats, "cross_cards.py"), "--dbz-jp", os.path.join(work, "dbz-jp"), *usa, "--out", part])
         # the cross select prices Dragon Ball's assists by that game's own table (make_play.py)
         for place in ("update", "base"):
             costs = os.path.join(work, "dbz-jp", place, "c0", "romfs", "data_n3ds", "DBZ_AllCharRatioList_JP.dat")

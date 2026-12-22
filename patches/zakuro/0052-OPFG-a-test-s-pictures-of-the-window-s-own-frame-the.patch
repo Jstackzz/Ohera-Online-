@@ -1,7 +1,7 @@
 From 103378d7f4f0c20f1db7cbee709c20403610b636 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 17:06:36 -0500
-Subject: [PATCH 52/82] OPFG: a test's pictures of the window's own frame; the
+Subject: [PATCH 52/86] OPFG: a test's pictures of the window's own frame; the
  top screen alone from the first frame
 
 OPFG_SHOT_DIR (off unless a test sets it): the Vulkan presenter reads the frame

@@ -1,7 +1,7 @@
 From 1c15d1d280bc07e44ce93e9c12ea7e089dbef6b4 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 20:22:02 -0500
-Subject: [PATCH 07/82] OPFG: a session the app starts, watches and ends with
+Subject: [PATCH 07/86] OPFG: a session the app starts, watches and ends with
  calls; the greeting carries the fight
 
 System::session_start, session_state, session_choose, session_end, session_pick: side, port, the other

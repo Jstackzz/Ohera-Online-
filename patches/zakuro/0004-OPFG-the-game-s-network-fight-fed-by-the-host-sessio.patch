@@ -1,7 +1,7 @@
 From 127a697c1a63babd0a6f718182a4eed022a0e737 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 18:45:56 -0500
-Subject: [PATCH 04/82] OPFG: the game's network fight fed by the host,
+Subject: [PATCH 04/86] OPFG: the game's network fight fed by the host,
  sessions with rollback
 
 rollback/link.rs: the struct the recompiled library's hand-written functions

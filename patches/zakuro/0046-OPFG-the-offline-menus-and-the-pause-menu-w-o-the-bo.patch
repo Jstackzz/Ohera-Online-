@@ -1,7 +1,7 @@
 From 8c2eeb4180475f01990789a8f5fcf4ac1a5641bb Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 04:23:07 -0500
-Subject: [PATCH 46/82] OPFG: the offline menus and the pause menu w/o the
+Subject: [PATCH 46/86] OPFG: the offline menus and the pause menu w/o the
  bottom screen
 
 w/ layout = follow a menu of the game is no longer shown on both screens. the game draws the layouts of its

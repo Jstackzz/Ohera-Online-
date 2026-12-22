@@ -1,0 +1,794 @@
+From 7b93b50627eed7a7797a6c76ed8d39cb85dbfb7d Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 22 Dec 2026 02:02:02 -0500
+Subject: [PATCH 84/86] OPFG: CONTROLS in the main menu, a screen for the
+ buttons that a stick can use
+
+---
+ crates/zakuro/src/controls.rs | 492 ++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs      | 133 ++++++++-
+ crates/zakuro/src/select.rs   |  34 ++-
+ 3 files changed, 656 insertions(+), 3 deletions(-)
+ create mode 100644 crates/zakuro/src/controls.rs
+
+diff --git a/crates/zakuro/src/controls.rs b/crates/zakuro/src/controls.rs
+new file mode 100644
+index 0000000..9d382df
+--- /dev/null
++++ b/crates/zakuro/src/controls.rs
+@@ -0,0 +1,492 @@
++//! OPFG: CONTROLS, a screen of ours over One Piece's main menu (the owner, 2026-12-22: "is there a controls menu if
++//! not make it so you could change your controls"). the settings window has the bindings too, but it is a window
++//! for a mouse, opened by Esc or Home: a player w/ an arcade stick alone neither finds it nor can use it. this one
++//! is a ninth row of the main menu's list, and the lever and two buttons are enough for it: up and down over the
++//! fight's buttons, A on one, then the button (or the key) it is to be on.
++//!
++//! what it changes are the app's own settings (`settings.toml`: `[pad]`, `[keys]` and the two cards' entries of
++//! `touch_buttons`), saved at once as a change in the settings window is: one file whatever the mode, so the same
++//! buttons in training, a fight against the CPU, a match of Grand Online and a lobby. a button given to a row that
++//! another row had goes there in a swap, so no row is left w/o one and confirm stays on a button
++
++use egui::{Align2, Painter, Rect};
++use gilrs::Button;
++use winit::keyboard::KeyCode;
++
++use crate::font::Font;
++use crate::online::{Canvas, GOLD, GOLD_DARK, GREY, INK, Pad, RED, RED_DARK, Sound, WHITE};
++use crate::settings::{Keys, PadButtons, Settings, TouchButton};
++
++/// the main menu's row, and what stands under the list while the cursor is on it
++pub const ROW: &str = "CONTROLS";
++pub const NOTE: &str = "=Choose which button or key does what.";
++
++/// what a row binds: a button of the console (its place in `PadButtons::all_mut`, the same in `Keys::all_mut`), a
++/// card's button of a fight, or both columns back to what they were
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum What {
++    Console(usize),
++    Card(u8),
++    Default,
++}
++
++/// the rows: the fight's buttons by what they do there as a new save has them (the game's own button sheet), the
++/// menus' in brackets
++const ROWS: [(&str, What); 15] = [
++    ("LIGHT ATTACK", What::Console(3)),
++    ("STRONG ATTACK", What::Console(2)),
++    ("AKUMA DRIVE (CONFIRM)", What::Console(0)),
++    ("EVADE (BACK)", What::Console(1)),
++    ("SKILL TRIGGER", What::Console(4)),
++    ("FORCE TRIGGER", What::Console(5)),
++    ("SECOND CARD", What::Card(2)),
++    ("THIRD CARD", What::Card(3)),
++    ("START (PAUSE)", What::Console(6)),
++    ("SELECT", What::Console(7)),
++    ("UP", What::Console(8)),
++    ("DOWN", What::Console(9)),
++    ("LEFT", What::Console(10)),
++    ("RIGHT", What::Console(11)),
++    ("BACK TO THE DEFAULT", What::Default),
++];
++/// the rows on the screen at a time
++const SHOWN: usize = 10;
++/// how long a row waits for its button, in frames
++const WAITS: u32 = 360;
++/// where a card's button touches when the settings have no entry for it (tools\build\make_play.py, `ZONES`)
++const CARD_SPOT: [(u8, u16, u16); 2] = [(2, 162, 70), (3, 266, 70)];
++
++/// the controller's buttons as a play build has them: confirm at the bottom, back at the right (decision 31 of the
++/// OPFG repository), the two cards on the triggers
++fn default_pad(settings: &mut Settings) {
++    settings.pad = PadButtons { a: Button::South, b: Button::East, ..PadButtons::default() };
++    for (card, button) in [(2, Button::LeftTrigger2), (3, Button::RightTrigger2)] {
++        card_entry(settings, card).button = Some(button);
++    }
++}
++
++fn default_keys(settings: &mut Settings) {
++    settings.keys = Keys::default();
++    for (card, key) in [(2, KeyCode::Digit4), (3, KeyCode::Digit6)] {
++        card_entry(settings, card).key = Some(key);
++    }
++}
++
++fn card_entry(settings: &mut Settings, card: u8) -> &mut TouchButton {
++    let at = match settings.touch_buttons.iter().position(|touch| touch.card == Some(card)) {
++        Some(at) => at,
++        None => {
++            let (_, x, y) = CARD_SPOT[usize::from(card == 3)];
++            settings.touch_buttons.push(TouchButton { key: None, button: None, stick: None, x, y, card: Some(card) });
++            settings.touch_buttons.len() - 1
++        }
++    };
++    &mut settings.touch_buttons[at]
++}
++
++fn button_of(settings: &Settings, what: What) -> Option<Button> {
++    match what {
++        What::Console(place) => settings.pad.clone().all_mut().get(place).map(|(_, button)| **button),
++        What::Card(card) => settings.touch_buttons.iter().find(|touch| touch.card == Some(card)).and_then(|touch| touch.button),
++        What::Default => None,
++    }
++}
++
++fn key_of(settings: &Settings, what: What) -> Option<KeyCode> {
++    match what {
++        What::Console(place) => settings.keys.clone().all_mut().get(place).map(|(_, key)| **key),
++        What::Card(card) => settings.touch_buttons.iter().find(|touch| touch.card == Some(card)).and_then(|touch| touch.key),
++        What::Default => None,
++    }
++}
++
++fn set_button(settings: &mut Settings, what: What, button: Option<Button>) {
++    match (what, button) {
++        (What::Console(place), Some(button)) => {
++            if let Some((_, bound)) = settings.pad.all_mut().into_iter().nth(place) {
++                *bound = button;
++            }
++        }
++        (What::Card(card), button) => card_entry(settings, card).button = button,
++        _ => {}
++    }
++}
++
++fn set_key(settings: &mut Settings, what: What, key: Option<KeyCode>) {
++    match (what, key) {
++        (What::Console(place), Some(key)) => {
++            if let Some((_, bound)) = settings.keys.all_mut().into_iter().nth(place) {
++                *bound = key;
++            }
++        }
++        (What::Card(card), key) => card_entry(settings, card).key = key,
++        _ => {}
++    }
++}
++
++/// a controller's button as a player knows it (an Xbox pad's names, which a stick's buttons go by too)
++fn button_name(button: Button) -> &'static str {
++    match button {
++        Button::South => "A",
++        Button::East => "B",
++        Button::West => "X",
++        Button::North => "Y",
++        Button::LeftTrigger => "LB",
++        Button::RightTrigger => "RB",
++        Button::LeftTrigger2 => "LT",
++        Button::RightTrigger2 => "RT",
++        Button::Select => "BACK",
++        Button::Start => "START",
++        Button::Mode => "HOME",
++        Button::LeftThumb => "L3",
++        Button::RightThumb => "R3",
++        Button::DPadUp => "UP",
++        Button::DPadDown => "DOWN",
++        Button::DPadLeft => "LEFT",
++        Button::DPadRight => "RIGHT",
++        Button::C => "C",
++        Button::Z => "Z",
++        Button::Unknown => "?",
++    }
++}
++
++fn key_name(key: KeyCode) -> String {
++    crate::menus::key_name(key).to_uppercase()
++}
++
++/// a controller's button by the name a test's script gives it (`OPFG_TEST_PAD`): gilrs's own
++pub fn button_named(name: &str) -> Option<Button> {
++    use Button::*;
++    [South, East, West, North, LeftTrigger, RightTrigger, LeftTrigger2, RightTrigger2, Select, Start, LeftThumb, RightThumb, DPadUp, DPadDown, DPadLeft, DPadRight, C, Z]
++        .into_iter()
++        .find(|button| format!("{button:?}").eq_ignore_ascii_case(name.trim()))
++}
++
++/// the screen's own state. the pad it reads is the game's, as the settings map it
++#[derive(Debug, Default)]
++pub struct Screen {
++    cursor: usize,
++    /// the keyboard's column, not the controller's
++    keys: bool,
++    /// the row under the cursor waits for its button or key, this many frames more
++    waiting: Option<u32>,
++    /// the pad as it was a frame ago, and how long a direction is held
++    was: Pad,
++    held: u32,
++    /// nothing is read till the pad is let go: the press that opened the screen, and the button just bound
++    hold: bool,
++    sound: Option<Sound>,
++    note: String,
++}
++
++/// what a frame's presses came to
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Did {
++    /// the settings changed: to save and apply
++    pub changed: bool,
++    pub closed: bool,
++}
++
++impl Screen {
++    pub fn open() -> Screen {
++        Screen { hold: true, ..Screen::default() }
++    }
++
++    pub fn take_sound(&mut self) -> Option<Sound> {
++        self.sound.take()
++    }
++
++    /// the row under the cursor waits for a controller's button
++    pub fn wants_button(&self) -> bool {
++        self.waiting.is_some() && !self.keys
++    }
++
++    pub fn wants_key(&self) -> bool {
++        self.waiting.is_some() && self.keys
++    }
++
++    fn what(&self) -> What {
++        ROWS[self.cursor.min(ROWS.len() - 1)].1
++    }
++
++    fn waited(&mut self, note: String, sound: Sound) {
++        (self.waiting, self.hold, self.note, self.sound) = (None, true, note, Some(sound));
++    }
++
++    /// the button a controller pressed while the row waited: it is the row's now, and the row that had it gets the
++    /// one this row had. Home is the app's own and leaves the row as it was. true: the settings changed
++    pub fn take_button(&mut self, settings: &mut Settings, button: Button) -> bool {
++        if !self.wants_button() {
++            return false;
++        }
++        if matches!(button, Button::Mode | Button::Unknown) {
++            self.waited("Left as it was.".to_owned(), Sound::Back);
++            return false;
++        }
++        let (what, before) = (self.what(), button_of(settings, self.what()));
++        let other = ROWS.iter().find(|(_, other)| *other != what && button_of(settings, *other) == Some(button));
++        let mut note = format!("{} is on {}.", ROWS[self.cursor].0, button_name(button));
++        if let (Some((name, other)), Some(before)) = (other, before) {
++            set_button(settings, *other, Some(before));
++            note = format!("{note} {name} is on {} now.", button_name(before));
++        }
++        set_button(settings, what, Some(button));
++        self.waited(note, Sound::Choose);
++        true
++    }
++
++    /// the same w/ a key of the keyboard: Escape leaves the row as it was
++    pub fn take_key(&mut self, settings: &mut Settings, key: KeyCode) -> bool {
++        if !self.wants_key() {
++            return false;
++        }
++        if key == KeyCode::Escape {
++            self.waited("Left as it was.".to_owned(), Sound::Back);
++            return false;
++        }
++        let (what, before) = (self.what(), key_of(settings, self.what()));
++        let other = ROWS.iter().find(|(_, other)| *other != what && key_of(settings, *other) == Some(key));
++        let mut note = format!("{} is on {}.", ROWS[self.cursor].0, key_name(key));
++        if let (Some((name, other)), Some(before)) = (other, before) {
++            set_key(settings, *other, Some(before));
++            note = format!("{note} {name} is on {} now.", key_name(before));
++        }
++        set_key(settings, what, Some(key));
++        self.waited(note, Sound::Choose);
++        true
++    }
++
++    /// a frame: the pad moves the cursor, A takes the row, B leaves
++    pub fn press(&mut self, pad: Pad, settings: &mut Settings) -> Did {
++        let mut did = Did::default();
++        let was = std::mem::replace(&mut self.was, pad);
++        if let Some(left) = self.waiting {
++            match left {
++                0 => self.waited("Nothing was pressed: left as it was.".to_owned(), Sound::Back),
++                _ => self.waiting = Some(left - 1),
++            }
++            return did;
++        }
++        if self.hold {
++            self.hold = pad.any();
++            return did;
++        }
++        // a direction held goes on after a moment, as the game's lists do
++        let way = (pad.up, pad.down);
++        self.held = if way == (was.up, was.down) && (pad.up || pad.down) { self.held + 1 } else { 0 };
++        let step = (pad.up || pad.down) && (self.held == 0 || (self.held >= 24 && self.held % 6 == 0));
++        if step && pad.up != pad.down {
++            let rows = ROWS.len();
++            self.cursor = if pad.up { (self.cursor + rows - 1) % rows } else { (self.cursor + 1) % rows };
++            self.sound = Some(Sound::Cursor);
++        } else if (pad.left && !was.left) || (pad.right && !was.right) {
++            self.keys = !self.keys;
++            self.sound = Some(Sound::Cursor);
++        } else if pad.a && !was.a {
++            self.sound = Some(Sound::Choose);
++            if self.what() == What::Default {
++                match self.keys {
++                    true => default_keys(settings),
++                    false => default_pad(settings),
++                }
++                self.note = format!("The {} is back to the default.", if self.keys { "keyboard" } else { "controller" });
++                did.changed = true;
++            } else {
++                self.waiting = Some(WAITS);
++                self.note.clear();
++            }
++        } else if pad.b && !was.b {
++            self.sound = Some(Sound::Back);
++            did.closed = true;
++        }
++        did
++    }
++
++    pub fn view(&self, settings: &Settings) -> View {
++        let first = self.cursor.saturating_sub(SHOWN - 2).min(ROWS.len() - SHOWN);
++        let rows = ROWS
++            .iter()
++            .skip(first)
++            .take(SHOWN)
++            .map(|&(name, what)| match what {
++                What::Default => (name, "RESET".to_owned(), "RESET".to_owned()),
++                _ => (name, button_of(settings, what).map_or("-", button_name).to_owned(), key_of(settings, what).map_or_else(|| "-".to_owned(), key_name)),
++            })
++            .collect();
++        let note = match self.waiting {
++            Some(left) if self.keys => format!("Press the key for it ({} s). Esc leaves it.", left / 60 + 1),
++            Some(left) => format!("Press the button for it ({} s).", left / 60 + 1),
++            None => self.note.clone(),
++        };
++        View { rows, first, cursor: self.cursor, keys: self.keys, waiting: self.waiting.is_some(), note }
++    }
++}
++
++/// one picture of the screen
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct View {
++    /// the rows on the screen: the name, the controller's button, the key
++    pub rows: Vec<(&'static str, String, String)>,
++    pub first: usize,
++    pub cursor: usize,
++    pub keys: bool,
++    pub waiting: bool,
++    pub note: String,
++}
++
++impl std::fmt::Display for View {
++    /// for the log: the row under the cursor and what it is on
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let (name, button, key) = &self.rows[self.cursor - self.first];
++        write!(f, "{name}: controller {button}, key {key}; the cursor in the {} column{}", if self.keys { "keyboard's" } else { "controller's" }, if self.waiting { ", waiting" } else { "" })
++    }
++}
++
++/// draws the screen over the top screen, `top` being where that is (in egui's points)
++pub fn paint(painter: &Painter, top: Rect, view: &View, letters: Option<&Font>) {
++    let canvas = Canvas::new(painter, top, 1.0, letters);
++    canvas.shade(0.55);
++    let (x0, y0, width, height) = (40.0, 7.0, 320.0, 226.0);
++    canvas.framed(x0, y0, width, height, RED_DARK, 0.96);
++    canvas.framed(x0, y0, 110.0, 20.0, GOLD, 1.0);
++    canvas.text(x0 + 55.0, y0 + 10.5, Align2::CENTER_CENTER, ROW, 12.0, INK);
++    // the two columns' heads over their cells
++    let (name_x, cell_wide, gap) = (x0 + 10.0, 76.0, 6.0);
++    let cells = [x0 + width - 10.0 - 2.0 * cell_wide - gap, x0 + width - 10.0 - cell_wide];
++    for (column, head) in ["CONTROLLER", "KEYBOARD"].into_iter().enumerate() {
++        let on = (column == 1) == view.keys;
++        canvas.text(cells[column] + cell_wide / 2.0, y0 + 11.0, Align2::CENTER_CENTER, head, 9.0, if on { GOLD } else { GREY });
++    }
++    let (rows_at, pitch, high) = (y0 + 25.0, 17.0, 15.0);
++    for (place, (name, button, key)) in view.rows.iter().enumerate() {
++        let y = rows_at + place as f32 * pitch;
++        let on = view.first + place == view.cursor;
++        canvas.fill(x0 + 5.0, y, width - 10.0, high, 1.5, if on { GOLD_DARK } else { RED }, if on { 1.0 } else { 0.9 });
++        canvas.text_in(name_x, y + high / 2.0 + 0.5, Align2::LEFT_CENTER, name, 10.0, WHITE, cells[0] - name_x - 4.0);
++        for (column, value) in [button, key].into_iter().enumerate() {
++            let here = on && (column == 1) == view.keys;
++            if here {
++                canvas.fill(cells[column], y + 1.0, cell_wide, high - 2.0, 1.5, GOLD, 1.0);
++            }
++            let words = if here && view.waiting { "..." } else { value.as_str() };
++            canvas.text_in(cells[column] + cell_wide / 2.0, y + high / 2.0 + 0.5, Align2::CENTER_CENTER, words, 10.0, if here { INK } else { GOLD }, cell_wide - 6.0);
++        }
++    }
++    // how far down the list the rows on the screen are
++    let (bar, all) = (SHOWN as f32 * pitch - 2.0, ROWS.len());
++    canvas.fill(x0 + width - 4.5, rows_at, 2.5, bar, 1.0, INK, 0.8);
++    canvas.fill(x0 + width - 4.5, rows_at + bar * view.first as f32 / all as f32, 2.5, bar * SHOWN as f32 / all as f32, 1.0, GOLD, 1.0);
++    // the foot: what happened or what is waited for, and the buttons
++    let foot = y0 + height - 9.0;
++    canvas.text_in(x0 + 8.0, foot - 12.0, Align2::LEFT_CENTER, &view.note, 8.5, WHITE, width - 16.0);
++    canvas.text(x0 + 8.0, foot, Align2::LEFT_CENTER, "The lever is the left stick too.", 8.0, GREY);
++    canvas.text(x0 + width - 8.0, foot, Align2::RIGHT_CENTER, "<  >  COLUMN    A CHANGE    B BACK", 8.0, GOLD);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn pad(set: impl Fn(&mut Pad)) -> Pad {
++        let mut pad = Pad::default();
++        set(&mut pad);
++        pad
++    }
++
++    /// a press and its letting go
++    fn tap(screen: &mut Screen, settings: &mut Settings, set: impl Fn(&mut Pad)) -> Did {
++        let did = screen.press(pad(set), settings);
++        screen.press(Pad::default(), settings);
++        did
++    }
++
++    fn opened() -> (Screen, Settings) {
++        let (mut screen, mut settings) = (Screen::open(), Settings::default());
++        default_pad(&mut settings);
++        default_keys(&mut settings);
++        // (the A that opened it is still down, then let go)
++        assert_eq!(screen.press(pad(|pad| pad.a = true), &mut settings), Did::default());
++        screen.press(Pad::default(), &mut settings);
++        (screen, settings)
++    }
++
++    #[test]
++    fn a_button_given_to_a_row_swaps_with_the_row_that_had_it() {
++        let (mut screen, mut settings) = opened();
++        assert_eq!(screen.view(&settings).to_string(), "LIGHT ATTACK: controller X, key A; the cursor in the controller's column");
++        tap(&mut screen, &mut settings, |pad| pad.a = true);
++        assert!(screen.wants_button() && !screen.wants_key());
++        // the button strong attack is on: the two swap
++        assert!(screen.take_button(&mut settings, Button::North));
++        assert_eq!((settings.pad.y, settings.pad.x), (Button::North, Button::West));
++        assert_eq!(screen.view(&settings).note, "LIGHT ATTACK is on Y. STRONG ATTACK is on X now.");
++        // that button is still down: nothing is read till it is let go
++        assert_eq!(screen.press(pad(|pad| pad.a = true), &mut settings), Did::default());
++        assert!(!screen.wants_button());
++        // a card's button swaps as the others: LT to the evade, its old button to the second card
++        screen.press(Pad::default(), &mut settings);
++        for _ in 0..3 {
++            tap(&mut screen, &mut settings, |pad| pad.down = true);
++        }
++        tap(&mut screen, &mut settings, |pad| pad.a = true);
++        assert!(screen.take_button(&mut settings, Button::LeftTrigger2));
++        assert_eq!(settings.pad.b, Button::LeftTrigger2);
++        assert_eq!(button_of(&settings, What::Card(2)), Some(Button::East));
++        assert_eq!(settings.pad.a, Button::South, "confirm stays where it was");
++    }
++
++    #[test]
++    fn a_row_that_gets_no_button_stays_as_it_was() {
++        let (mut screen, mut settings) = opened();
++        let before = settings.clone();
++        tap(&mut screen, &mut settings, |pad| pad.a = true);
++        assert!(!screen.take_button(&mut settings, Button::Mode), "Home is the app's");
++        assert!(!screen.wants_button());
++        screen.press(Pad::default(), &mut settings);
++        tap(&mut screen, &mut settings, |pad| pad.a = true);
++        for _ in 0..WAITS {
++            assert!(screen.wants_button());
++            screen.press(Pad::default(), &mut settings);
++        }
++        assert!(!screen.wants_button(), "the wait ends by itself");
++        assert_eq!(settings, before);
++        // B leaves
++        screen.press(Pad::default(), &mut settings);
++        assert!(tap(&mut screen, &mut settings, |pad| pad.b = true).closed);
++    }
++
++    #[test]
++    fn the_keyboards_column_and_the_default() {
++        let (mut screen, mut settings) = opened();
++        tap(&mut screen, &mut settings, |pad| pad.right = true);
++        tap(&mut screen, &mut settings, |pad| pad.a = true);
++        assert!(screen.wants_key() && !screen.wants_button());
++        assert!(!screen.take_button(&mut settings, Button::North), "a controller's button is not a key");
++        assert!(screen.take_key(&mut settings, KeyCode::KeyP));
++        assert_eq!(settings.keys.y, KeyCode::KeyP);
++        screen.press(Pad::default(), &mut settings);
++        // up from the first row is the last one: the default, of the column the cursor is in
++        tap(&mut screen, &mut settings, |pad| pad.up = true);
++        assert_eq!(screen.what(), What::Default);
++        settings.pad.y = Button::C;
++        assert!(tap(&mut screen, &mut settings, |pad| pad.a = true).changed);
++        assert_eq!((settings.keys.y, settings.pad.y), (Keys::default().y, Button::C), "the keyboard's alone");
++        tap(&mut screen, &mut settings, |pad| pad.left = true);
++        assert!(tap(&mut screen, &mut settings, |pad| pad.a = true).changed);
++        assert_eq!((settings.pad.y, settings.pad.a, settings.pad.b), (Button::West, Button::South, Button::East));
++        // the last rows are on the screen w/ the cursor there
++        let view = screen.view(&settings);
++        assert_eq!((view.first, view.rows.len(), view.rows.last().unwrap().0), (ROWS.len() - SHOWN, SHOWN, "BACK TO THE DEFAULT"));
++    }
++
++    #[test]
++    fn settings_w_o_the_cards_entries_get_them() {
++        let mut settings = Settings::default();
++        assert_eq!(button_of(&settings, What::Card(3)), None);
++        set_button(&mut settings, What::Card(3), Some(Button::RightThumb));
++        assert_eq!(settings.touch_buttons.len(), 1);
++        assert_eq!((settings.touch_buttons[0].x, settings.touch_buttons[0].y, settings.touch_buttons[0].card), (266, 70, Some(3)));
++        assert_eq!(button_named("lefttrigger2"), Some(Button::LeftTrigger2));
++        assert_eq!(button_named("Mode"), None);
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index f005c0a..b63badd 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -8,6 +8,7 @@ mod cards;
+ mod cli;
+ #[cfg(test)]
+ mod contract;
++mod controls;
+ mod gamepad;
+ mod gui;
+ pub mod faces;
+@@ -215,6 +216,14 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         alone: None,
+         shots: shots::Shots::from_env(),
+         alone_leaves: false,
++        controls_row: false,
++        controls_strip: false,
++        controls_was: (false, false),
++        controls: None,
++        controls_said: String::new(),
++        test_pad: std::env::var("OPFG_TEST_PAD").map_or_else(|_| Vec::new(), |script| {
++            script.split(',').filter_map(|press| press.split_once(':')).filter_map(|(frame, name)| Some((frame.trim().parse().ok()?, controls::button_named(name)?))).collect()
++        }),
+         cross_training: false,
+         cross_files: None,
+         cross_armed: false,
+@@ -485,6 +494,16 @@ struct App {
+     shots: Option<shots::Shots>,
+     /// OPFG: B closed the online menu of such a game: the player's own game comes back
+     alone_leaves: bool,
++    /// OPFG: CONTROLS, a ninth row of ours in One Piece's main menu, between its last row and its first (controls.rs):
++    /// the cursor is on it; a direction and A were down a frame ago; the screen it opens; what the log last said of
++    /// that; and a test's script of controller buttons by the game's frame (`OPFG_TEST_PAD=1800:North`), which go
++    /// where a controller's presses go
++    controls_row: bool,
++    controls_strip: bool,
++    controls_was: (bool, bool),
++    controls: Option<controls::Screen>,
++    controls_said: String,
++    test_pad: Vec<(u64, gilrs::Button)>,
+     /// OPFG: the main menu's TRAINING is on its second item, cross battle training (decision 137 of the OPFG
+     /// repository): Left and Right switch it there. whether Dragon Ball's files are in the game's (looked up once),
+     /// the main menu stood on that item w/ them, and the button that switched is still down
+@@ -1035,6 +1054,14 @@ impl App {
+         if pressed && code == KeyCode::Escape && self.menus.rebinding_pad.take().is_some() {
+             return;
+         }
++        // OPFG: a row of our CONTROLS screen that waits for a key takes it
++        if let (true, Some(screen)) = (pressed, self.controls.as_mut().filter(|screen| screen.wants_key())) {
++            if !event.repeat && screen.take_key(&mut self.settings, code) {
++                log::info!(target: "opfg::controls", "a key was given: {}", screen.view(&self.settings).note);
++                self.apply_settings();
++            }
++            return;
++        }
+         // a binding waiting for a key takes it, Escape leaves it as it was
+         if let (true, Some(index)) = (pressed, self.menus.rebinding) {
+             self.menus.rebinding = None;
+@@ -1086,7 +1113,20 @@ impl App {
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+     fn poll_gamepads(&mut self) {
+         for button in self.gamepads.poll() {
+-            if let Some(index) = self.menus.rebinding_pad.take() {
++            self.pad_pressed(button);
++        }
++    }
++
++    /// a controller's button went down. OPFG: a row of our CONTROLS screen that waits for one takes it
++    fn pad_pressed(&mut self, button: gilrs::Button) {
++        {
++            if let Some(screen) = self.controls.as_mut().filter(|screen| screen.wants_button()) {
++                let changed = screen.take_button(&mut self.settings, button);
++                log::info!(target: "opfg::controls", "a button was pressed: {}", screen.view(&self.settings).note);
++                if changed {
++                    self.apply_settings();
++                }
++            } else if let Some(index) = self.menus.rebinding_pad.take() {
+                 if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                     *bound = button;
+                 }
+@@ -1418,7 +1458,10 @@ impl App {
+                 let rows = select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr));
+                 // (TRAINING's two items, where this game has no launcher over it)
+                 let two = self.link.is_none() && self.scene.class() == select::OP_MAIN;
+-                rows.map(|rows| if two { rows.training_item(self.cross_training, self.cross_files != Some(false)) } else { rows }).map(select::List::Rows)
++                let ninth = self.scene.class() == select::OP_MAIN;
++                rows.map(|rows| if two { rows.training_item(self.cross_training, self.cross_files != Some(false)) } else { rows })
++                    .map(|rows| if ninth { rows.controls_item(self.controls_row) } else { rows })
++                    .map(select::List::Rows)
+             }
+             (Some(game), scene::Showing::Fight { paused: true }) if paused => {
+                 let dragon_ball = self.scene.dragon_ball();
+@@ -2165,6 +2208,13 @@ impl App {
+         if self.alone_serve() {
+             return;
+         }
++        if let (false, Some(frame)) = (self.test_pad.is_empty(), self.game.as_ref().map(|game| game.frame)) {
++            let now: Vec<gilrs::Button> = self.test_pad.iter().filter(|(at, _)| *at == frame).map(|(_, button)| *button).collect();
++            self.test_pad.retain(|(at, _)| *at != frame);
++            for button in now {
++                self.pad_pressed(button);
++            }
++        }
+         let Some(game) = &mut self.game else { return };
+         let mut input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+@@ -2215,6 +2265,30 @@ impl App {
+         } else if self.link.as_ref().is_some_and(|link| link.result_shows()) {
+             // the result screen is to be seen: no button ends it
+             input = zakuro_core::services::hid::InputState::default();
++        } else if let Some(screen) = &mut self.controls {
++            // OPFG: our CONTROLS screen has the pad and the game a still one
++            input = zakuro_core::services::hid::InputState::default();
++            let did = screen.press(pad, &mut self.settings);
++            sound = screen.take_sound();
++            let said = screen.view(&self.settings).to_string();
++            if said != self.controls_said {
++                log::info!(target: "opfg::controls", "{said}");
++                self.controls_said = said;
++            }
++            if did.changed {
++                // (as `apply_settings` does it for the buttons, w/ the game in hand here)
++                self.settings.save();
++                self.keyboard.set_keys(self.settings.keys.clone());
++                self.gamepads.set_buttons(self.settings.pad.clone());
++                self.keyboard.set_touch_buttons(self.settings.touch_buttons.clone());
++                self.gamepads.set_touch_buttons(self.settings.touch_buttons.clone());
++                log::info!(target: "opfg::controls", "{}", screen.view(&self.settings).note);
++            }
++            if did.closed {
++                (self.controls, self.online_held) = (None, true);
++                self.controls_said.clear();
++                log::info!(target: "opfg::controls", "our controls screen is closed: B");
++            }
+         } else if let Some(frames) = self.online {
+             input = zakuro_core::services::hid::InputState::default();
+             // the menu takes the pad once it is drawn
+@@ -2271,6 +2345,46 @@ impl App {
+                 }
+             }
+         }
++        // OPFG: CONTROLS, our row of One Piece's main menu under its last one (the game's cursor stops at both ends,
++        // seen): Down from the last row comes to it and the game does not get that Down, Up leaves it for the last
++        // row again, A opens the screen, B is the game's as on any row
++        let menu = self.scene.class() == select::OP_MAIN && self.scene.main_menu(self.showing);
++        let main = menu && self.controls.is_none() && self.offline.is_none() && self.online.is_none() && !self.online_held;
++        match select::main_row(&mut |addr| game.system.memory.peek32(addr)).filter(|_| main) {
++            Some((row, last)) => {
++                use zakuro_core::services::hid::PadState;
++                let (up, down) = (pad.up && !pad.down, pad.down && !pad.up);
++                let (moved, pressed) = std::mem::replace(&mut self.controls_was, (up || down, pad.a));
++                // the direction that came to our row or left it is the game's again once it was let go
++                self.controls_strip &= up || down;
++                if self.controls_strip {
++                    input.buttons.remove(PadState::UP | PadState::DOWN);
++                    input.circle_y = 0.0;
++                }
++                if self.controls_row {
++                    let mut still = zakuro_core::services::hid::InputState::default();
++                    still.buttons = input.buttons & PadState::B;
++                    if up && !moved {
++                        (self.controls_row, self.controls_strip) = (false, true);
++                        sound = Some(online::Sound::Cursor);
++                    } else if pad.a && !pressed {
++                        self.controls = Some(controls::Screen::open());
++                        sound = Some(online::Sound::Choose);
++                        log::info!(target: "opfg::controls", "our controls screen is open");
++                    }
++                    input = still;
++                } else if down && row == last {
++                    input.buttons.remove(PadState::UP | PadState::DOWN);
++                    input.circle_y = 0.0;
++                    if !moved {
++                        (self.controls_row, self.controls_strip) = (true, true);
++                        sound = Some(online::Sound::Cursor);
++                    }
++                }
++            }
++            // (the row is still ours when its screen closes; away from the main menu it is not)
++            None => (self.controls_row, self.controls_was) = (self.controls_row && menu, (pad.up || pad.down, pad.a)),
++        }
+         // OPFG: cross battle training: its select's and stage select's buttons; and on the main menu's TRAINING Left
+         // and Right switch between the two items, as the rosters of a search in our online menu. the grey item
+         // (no files of Dragon Ball's) takes no A
+@@ -2605,6 +2719,12 @@ impl App {
+             let shown = (self.after_menu.frames() as f32 / online::COMES_IN as f32).min(1.0);
+             top.filter(|_| self.orientation == Orientation::North && self.after_menu.id() == asked.id).map(|top| (self.after_menu.view(&asked, chosen.as_deref(), left), top, shown))
+         });
++        // OPFG: our CONTROLS screen, over the top screen
++        let controls = self.controls.as_ref().filter(|_| self.game.is_some()).zip(self.window.as_ref()).and_then(|(screen, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (screen.view(&self.settings), top))
++        });
+         // OPFG: the cover over a game that a script of the link prepares: one line, in the middle of the top screen
+         let cover = self.link.as_ref().filter(|_| self.game.is_some()).and_then(|link| link.covered()).zip(self.window.as_ref()).map(|(line, window)| {
+             let size = window.inner_size();
+@@ -2746,6 +2866,15 @@ impl App {
+                         }
+                         online::paint_after(&painter, top, view, *shown, letters.as_ref());
+                     }
++                    if let Some((view, top)) = &controls {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        controls::paint(&painter, top, view, letters.as_ref());
++                    }
+                     if let Some((line, top, dots)) = &cover {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index d372d1f..83a9257 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -356,6 +356,12 @@ const CROSS_TRAINING: &str = "CROSS BATTLE TRAINING";
+ const CROSS_TRAINING_NOTE: &str = "=Training with the fighters, assists and stages of both games, under cross battle rules.";
+ const CROSS_TRAINING_GREY: &str = "=Needs Dragon Ball's files.";
+ 
++/// One Piece's main menu is up: the row its cursor is on, and its last row
++pub fn main_row(read: &mut impl FnMut(u32) -> u32) -> Option<(usize, usize)> {
++    let last = OP_MAIN_ROWS.len() - 1;
++    (read(OP_MAIN_MENU) != 0).then(|| ((byte(read, OP_MAIN_CURSOR) as usize).clamp(1, last + 1) - 1, last))
++}
++
+ /// One Piece's main menu stands w/ the cursor on TRAINING
+ pub fn on_training(read: &mut impl FnMut(u32) -> u32) -> bool {
+     read(OP_MAIN_MENU) != 0 && byte(read, OP_MAIN_CURSOR) as usize == OP_MAIN_TRAINING + 1
+@@ -419,6 +425,16 @@ impl Rows {
+         self
+     }
+ 
++    /// One Piece's main menu w/ a ninth row, ours: CONTROLS (controls.rs). `on`: the cursor is on it
++    pub fn controls_item(mut self, on: bool) -> Rows {
++        self.rows.push(Line { ours: crate::controls::ROW, ..Line::default() });
++        self.count += 1;
++        if on {
++            (self.cursor, self.keys, self.note) = (self.count - 1, "A CHOOSE    B BACK", crate::controls::NOTE.to_owned());
++        }
++        self
++    }
++
+     /// the list of the scene of that class; `stages`: how many stages the game's table names
+     pub fn read(class: u32, stages: usize, read: &mut impl FnMut(u32) -> u32) -> Option<Rows> {
+         let plain = |ours: &'static str, dim: bool| Line { ours, label: String::new(), mark: String::new(), dim, ..Line::default() };
+@@ -1019,7 +1035,8 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             canvas.framed(left, head, right - left, 22.0, GOLD, 1.0);
+             fitted(&canvas, LEFT + WIDTH / 2.0, head + 11.5, Align2::CENTER_CENTER, &list.head, 11.0, INK, right - left - 12.0);
+             let members = list.rows.iter().any(|row| row.member.is_some());
+-            let high = if members { ROW } else { (SHOWN as f32 * ROW - 6.0) / DB_SHOWN as f32 };
++            // (a list w/ more rows than the eight of a menu, all of them on the screen: One Piece's main menu w/ ours)
++            let high = if members { ROW } else { (SHOWN as f32 * ROW - 6.0) / list.rows.len().max(DB_SHOWN) as f32 };
+             for (place, row) in list.rows.iter().enumerate() {
+                 let y = ROWS_TOP + place as f32 * high;
+                 let on = list.first + place == list.cursor;
+@@ -1391,6 +1408,21 @@ mod tests {
+         assert_eq!((other.rows[4].ours, other.rows[4].dim, other.note.as_str(), other.keys), ("CROSS BATTLE TRAINING", true, "ModeText_Vsbattle", "A CHOOSE    B BACK"));
+     }
+ 
++    #[test]
++    fn the_main_menu_s_ninth_row_is_ours() {
++        use std::collections::HashMap;
++        let memory: HashMap<u32, u32> = HashMap::from([(OP_MAIN_MENU, 0x0810_0000), (OP_MAIN_CURSOR, 8)]);
++        let mut read = |addr: u32| memory.get(&addr).copied().unwrap_or(0);
++        assert_eq!(main_row(&mut read), Some((7, 7)), "the game's cursor on its last row");
++        assert_eq!(main_row(&mut |_| 0), None, "no menu");
++        // the game's cursor stays on its last row while ours is on CONTROLS
++        let off = Rows::read(OP_MAIN, 15, &mut read).unwrap().controls_item(false);
++        assert_eq!((off.count, off.rows.len(), off.cursor, off.rows[8].ours, off.note.as_str()), (9, 9, 7, "CONTROLS", "ModeText_Senseki"));
++        let on = Rows::read(OP_MAIN, 15, &mut read).unwrap().controls_item(true);
++        assert_eq!((on.cursor, on.note.as_str(), on.keys), (8, crate::controls::NOTE, "A CHOOSE    B BACK"));
++        assert_eq!(List::Rows(on).to_string(), "MAIN MENU, 9 rows, the cursor on row 8 (CONTROLS)");
++    }
++
+     #[test]
+     fn one_piece_s_gallery_and_shop_as_rows() {
+         use std::collections::HashMap;
+-- 
+2.55.0.windows.2
+

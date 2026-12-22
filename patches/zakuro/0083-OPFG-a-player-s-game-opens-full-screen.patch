@@ -1,0 +1,110 @@
+From 3510f75bde483a5e8819c9a52a001cff42151c25 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 22 Dec 2026 01:44:32 -0500
+Subject: [PATCH 83/86] OPFG: a player's game opens full screen
+
+---
+ crates/zakuro/src/cli.rs |  5 +++++
+ crates/zakuro/src/lib.rs | 35 ++++++++++++++++++++++++++++++++++-
+ 2 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index c1278b1..ee0b080 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -28,6 +28,8 @@ pub struct Options {
+     pub mute: bool,
+     /// start in full screen, like F11
+     pub fullscreen: bool,
++    /// OPFG: start in a window, whatever else says full screen
++    pub windowed: bool,
+     /// where the window opens, so full screen lands on that screen
+     pub at: Option<(i32, i32)>,
+     /// pads only play while the window's in front, so a front end can show its own window on top
+@@ -71,6 +73,7 @@ options:
+                                    code around
+   --mute                           play no sound
+   --fullscreen                     start in full screen
++  --windowed                       start in a window (a player's game opens full screen)
+   --at <x,y>                       open the window there, so full screen is on that screen
+   --focus-pad                      controllers only play while the window is in front
+   --fast-forward <n>               fast forward at most n times the console's speed
+@@ -102,6 +105,7 @@ pub fn parse() -> Result<Options, String> {
+         interpreter: false,
+         mute: false,
+         fullscreen: false,
++        windowed: false,
+         at: None,
+         focus_pad: false,
+         fast_forward: None,
+@@ -152,6 +156,7 @@ pub fn parse() -> Result<Options, String> {
+             "--interpreter" => options.interpreter = true,
+             "--mute" => options.mute = true,
+             "--fullscreen" => options.fullscreen = true,
++            "--windowed" => options.windowed = true,
+             "--focus-pad" => options.focus_pad = true,
+             "--state-save" => options.state_save = Some(args.next().ok_or("--state-save needs a file")?),
+             "--state-load" => options.state_load = Some(args.next().ok_or("--state-load needs a file")?),
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 9de8fc0..f005c0a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -656,6 +656,22 @@ const CATCH_UP_LIMIT: Duration = Duration::from_millis(200);
+ /// frames that may go unshown in a row while catching up
+ const MAX_SKIPPED: u32 = 4;
+ 
++/// OPFG: does the window open full screen. A player's game does (the owner, 2026-12-22: "make the game auto open in
++/// fullscreen every time"): the launcher's choice of a window (`OPFG_DISPLAY=windowed`, its Settings) and `--windowed`
++/// are the ways out, F11 switches during a run, and the next start is full screen again. A run a script drives stays
++/// in its window as before: one with a test's variable (`OPFG_TEST_...`, `OPFG_SHOT_DIR`, `OPFG_KIT_TEST`) or the
++/// tests' account (`OPFG_DEV_PASSWORD`) in its environment. `--fullscreen` wins over all of it.
++fn opens_full_screen(fullscreen: bool, windowed: bool, display: Option<&str>, names: impl Iterator<Item = String>) -> bool {
++    if fullscreen || windowed {
++        return fullscreen;
++    }
++    let mut names = names;
++    let scripted = names.any(|name| {
++        name.starts_with("OPFG_TEST_") || matches!(name.as_str(), "OPFG_SHOT_DIR" | "OPFG_KIT_TEST" | "OPFG_DEV_PASSWORD")
++    });
++    !scripted && display.map(str::trim) != Some("windowed")
++}
++
+ /// does a frame go unshown, the game running behind the schedule w/ a presenter that waits for the display,
+ /// and fewer than MAX_SKIPPED unshown b4 it
+ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool {
+@@ -713,7 +729,9 @@ impl ApplicationHandler for App {
+                 self.gui = Some(Gui::new(&window));
+                 self.window = Some(window);
+                 self.backend = Some(backend);
+-                if self.options.fullscreen {
++                let display = std::env::var("OPFG_DISPLAY").ok();
++                let names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
++                if opens_full_screen(self.options.fullscreen, self.options.windowed, display.as_deref(), names) {
+                     self.toggle_fullscreen();
+                 }
+                 // the game the command line names starts on the device the presenter may lend the renderer, once there's one
+@@ -2890,6 +2908,21 @@ mod tests {
+         assert!(!skips_showing(true, false, true, 0), "on time");
+         assert!(!skips_showing(false, true, true, 0), "paused");
+     }
++
++    /// OPFG: a player's game opens full screen, a scripted run and the launcher's choice of a window do not
++    #[test]
++    fn a_players_game_opens_full_screen() {
++        let env = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>().into_iter();
++        assert!(opens_full_screen(false, false, None, env(&["PATH", "OPFG_GAME"])), "the .cmd files");
++        assert!(opens_full_screen(false, false, Some("borderless"), env(&["OPFG_NET", "OPFG_MENUS"])), "PLAY");
++        assert!(opens_full_screen(false, false, Some("fullscreen"), env(&[])));
++        assert!(!opens_full_screen(false, false, Some("windowed"), env(&[])), "the launcher's Settings");
++        assert!(!opens_full_screen(false, true, Some("borderless"), env(&[])), "--windowed");
++        for test in ["OPFG_TEST_KEYS", "OPFG_TEST_INPUT", "OPFG_TEST_BUILD_QUIT", "OPFG_SHOT_DIR", "OPFG_KIT_TEST", "OPFG_DEV_PASSWORD"] {
++            assert!(!opens_full_screen(false, false, Some("borderless"), env(&["PATH", test])), "{test}");
++        }
++        assert!(opens_full_screen(true, false, Some("windowed"), env(&["OPFG_TEST_KEYS"])), "--fullscreen");
++    }
+ }
+ 
+ /// OPFG: the top screen's width at its height of 240 while a fight shows wide: 16:9
+-- 
+2.55.0.windows.2
+

@@ -6,7 +6,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QCryptographicHash>
 #include <QHash>
 #include <QMutex>
 #include <QRegularExpression>
@@ -153,6 +155,42 @@ bool gameBuilt(const QString& gameId) {
     return !QDir(QDir(folder).filePath(QStringLiteral("recomp"))).entryList({QStringLiteral("*.dll")}, QDir::Files).isEmpty();
 }
 
+bool libraryStale(const QString& gameId) {
+    // a package only: a checkout builds from its own tree and its developer knows
+    if (!paths::isPackage() || !gameBuilt(gameId)) return false;
+    const Game* g = GameData::instance().game(gameId);
+    if (!g || g->buildGame.isEmpty()) return false;
+    const QDir recomp(QDir(buildFolder(gameId)).filePath(QStringLiteral("recomp")));
+    QStringList made;
+    for (const QString& name : recomp.entryList({QStringLiteral("*.buildid")}, QDir::Files)) {
+        QFile f(recomp.filePath(name));
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        for (const QJsonValue& v : QJsonDocument::fromJson(f.readAll()).object().value(QStringLiteral("made_of")).toArray())
+            made << v.toString();
+        break;
+    }
+    if (made.isEmpty()) return false;  // no stamp to compare: leave it as it was
+    // what build.py's build_id() hashes from the package: one "override <name> <sha256>" line per .c and .h file of
+    // overrides\<game> (line ends made \n), and the package's own "3dsrecomp <tree>" line
+    QStringList want;
+    const QDir ov(QDir(gameFolder(gameId)).filePath(QStringLiteral("overrides/") + g->buildGame));
+    for (const QString& name : ov.entryList({QStringLiteral("*.c"), QStringLiteral("*.h")}, QDir::Files)) {
+        QFile f(ov.filePath(name));
+        if (!f.open(QIODevice::ReadOnly)) return false;
+        const QByteArray hash = QCryptographicHash::hash(f.readAll().replace("\r\n", "\n"), QCryptographicHash::Sha256).toHex();
+        want << QStringLiteral("override %1 %2").arg(name, QString::fromLatin1(hash));
+    }
+    QFile pj(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("package.json")));
+    if (pj.open(QIODevice::ReadOnly))
+        for (const QJsonValue& v : QJsonDocument::fromJson(pj.readAll()).object().value(QStringLiteral("3dsrecomp")).toArray())
+            want << v.toString();
+    QStringList have;
+    for (const QString& line : made)
+        if (line.startsWith(QLatin1String("override ")) || line.startsWith(QLatin1String("3dsrecomp "))) have << line;
+    want.sort(); have.sort();
+    return want != have;
+}
+
 QString buildId(const QString& gameId) {
     const Game* g = GameData::instance().game(gameId);
     // a cross battle plays on the One Piece build (the first game they need)
@@ -215,7 +253,7 @@ bool gameReady(const QString& gameId) {
     if (!exe.isFile()) return false;
     if (exe.suffix().compare(QLatin1String("py"), Qt::CaseInsensitive) == 0) return true;  // the stand-in game
     for (const QString& need : g->needs)
-        if (!gameBuilt(need)) return false;
+        if (!gameBuilt(need) || libraryStale(need)) return false;
     return true;
 }
 

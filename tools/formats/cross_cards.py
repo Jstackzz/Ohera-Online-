@@ -24,9 +24,17 @@ VERSUS card loader does not test that byte (docs\engine\CROSS.md), so for a One 
 code notes; not seen in a run). With --op the tool copies One Piece's whole `Bottom/op_char/` (125 files, in the
 One Piece JP base) into a Dragon Ball overlay.
 
+Since round 30 it also lays Dragon Ball's other stages there, so a cross battle can be played on them
+(docs\engine\CROSS.md, "The stages of a cross battle"). One Piece's files have three of Dragon Ball's sixteen
+stages; the other thirteen are `data_n3ds/BG/<name>.bch` in the Dragon Ball JP base, `ucyuichi.bch` in its 1.6.0
+update alone. They go to `BG/` of the One Piece overlay under their own names, and their names for our list of
+stages, which no table of One Piece's has, into `cross-stages.txt` beside `romfs` (a line `<file>=<name>` each:
+our own English, or with --dbz-usa that dump's own, label `Stage_Name<nn>` of its message table). A stage
+whose file the dump lacks or has in another size is left out, and then the app offers none of the thirteen.
+
 The files are copied as they are; nothing of them is in git.
 
-    python -I tools\formats\cross_cards.py --dbz-jp <game>\dbz-jp [--op <game>\op-jp] --out <dir>
+    python -I tools\formats\cross_cards.py --dbz-jp <game>\dbz-jp [--dbz-usa <game>\dbz-usa] [--op <game>\op-jp] --out <dir>
 
 writes `<dir>\000400000018EA00\romfs\data_n3ds\Bottom\char\` (50 fighter cards + 122 assist cards = 172 files)
 and, with --op, `<dir>\0004000000163C00\romfs\data_n3ds\Bottom\op_char\` (125 files). Use the same --out as
@@ -42,6 +50,21 @@ ONE_PIECE = '000400000018EA00'
 DRAGON_BALL = '0004000000163C00'
 CARDS = 'data_n3ds/Bottom/char'
 OP_CARDS = 'data_n3ds/Bottom/op_char'
+STAGES = 'data_n3ds/BG'
+# Dragon Ball's stages that One Piece's files do not have: the file's name, its place in Dragon Ball's own list of
+# stages (from 1, the number in the label of its name) and its size (Zakuro's zakuro-fs cross.rs names the same)
+OTHER_STAGES = [('iwaba', 1, 103400), ('kotou', 3, 123564), ('shigaichi', 4, 102204), ('tenkaich05', 5, 163688),
+                ('shinden', 7, 98892), ('seishintoki', 8, 104760), ('nameck2', 9, 180616), ('nameckend', 10, 68432),
+                ('kaiousei', 11, 88504), ('kaioushinkai', 12, 67496), ('hebi', 13, 98528),
+                ('babidySpaceShip', 14, 56344), ('ucyuichi', 16, 105504)]
+STAGE_NAMES = 'cross-stages.txt'
+# our own English for those stages (no game text): what the list says when the USA dump is not given, or has no
+# name for one (the last stage came with the Japanese update only)
+OUR_STAGE_NAMES = {'iwaba': 'Rocky Field', 'kotou': 'Lonely Island', 'shigaichi': 'City',
+                   'tenkaich05': 'Martial Arts Tournament', 'shinden': 'The Lookout',
+                   'seishintoki': 'Room of Spirit and Time', 'nameck2': 'Namek', 'nameckend': 'Dying Namek',
+                   'kaiousei': "Kaio's Planet", 'kaioushinkai': 'World of the Kais', 'hebi': 'Serpent Road',
+                   'babidySpaceShip': "Babidi's Ship", 'ucyuichi': 'Universe Tournament'}
 HIP_KIND = b'\x01\x00\x00\x40'
 
 
@@ -57,6 +80,47 @@ def find(game, name):
     return None, None
 
 
+def label_id(label):
+    h = 0
+    for c in label.encode('ascii'):
+        h = (h * 0x89 + c) & 0xFFFFFFFF
+    return h
+
+
+def stage_names(dbz_usa):
+    """the thirteen stages' names by file: the USA dump's English when it is given and has the name, else ours"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import build_english as b
+    pack = b.pick_pack(dbz_usa, 'eng') if dbz_usa else None
+    table = b.load_pack(pack)[1].strings if pack else {}
+    names = dict(OUR_STAGE_NAMES)
+    for name, number, _size in OTHER_STAGES:
+        text = table.get(label_id('Stage_Name%02d' % number), '').replace('^n', ' ').strip()
+        if text and not text.startswith('['):
+            names[name] = text
+    return names
+
+
+def copy_stages(dbz_jp, dbz_usa, out):
+    dest = os.path.join(out, ONE_PIECE, 'romfs', *STAGES.split('/'))
+    os.makedirs(dest, exist_ok=True)
+    copied = []
+    for name, _number, size in OTHER_STAGES:
+        for part in ('update', 'base'):
+            src = os.path.join(folder(dbz_jp, part, STAGES), name + '.bch')
+            if os.path.isfile(src) and os.path.getsize(src) == size:
+                shutil.copyfile(src, os.path.join(dest, name + '.bch'))
+                copied.append(name)
+                break
+    names = stage_names(dbz_usa)
+    with open(os.path.join(out, ONE_PIECE, STAGE_NAMES), 'w', encoding='utf-8', newline='\n') as f:
+        for name in copied:
+            if name in names:
+                f.write('%s=%s\n' % (name, names[name]))
+    print('%d of Dragon Ball\'s %d other stages in %s, %d of them named' % (len(copied), len(OTHER_STAGES), dest,
+                                                                         sum(name in names for name in copied)))
+
+
 def copy_card(src, dest, name):
     with open(src, 'rb') as f:
         if f.read(4) != HIP_KIND:
@@ -67,6 +131,7 @@ def copy_card(src, dest, name):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dbz-jp', required=True, help='the Dragon Ball JP dump (base, update)')
+    ap.add_argument('--dbz-usa', help='the Dragon Ball USA dump: the English names of the stages')
     ap.add_argument('--op', help='the One Piece JP dump: also lay its op_char cards into a Dragon Ball overlay')
     ap.add_argument('--out', required=True)
     a = ap.parse_args(argv)
@@ -97,6 +162,7 @@ def main(argv=None):
                                                          dest))
     if stand_in:
         print('no _EX card in the dump (the plain card stands in):', ', '.join(stand_in))
+    copy_stages(a.dbz_jp, a.dbz_usa, a.out)
     if a.op:
         dest_op = os.path.join(a.out, DRAGON_BALL, 'romfs', *OP_CARDS.split('/'))
         os.makedirs(dest_op, exist_ok=True)
