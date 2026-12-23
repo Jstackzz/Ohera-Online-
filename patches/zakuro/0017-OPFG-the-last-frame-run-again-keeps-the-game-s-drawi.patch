@@ -1,7 +1,7 @@
 From b2e09015fc74215f6bba2ff17ea9c904409aee1d Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 06:22:33 -0500
-Subject: [PATCH 17/86] OPFG: the last frame run again keeps the game's
+Subject: [PATCH 17/87] OPFG: the last frame run again keeps the game's
  drawing: no black picture after a correction
 
 The game makes a frame's picture out of what the frame before it prepared in its drawing. With the drawing

@@ -1,7 +1,7 @@
 From a4f17fb437f12483d5468777f82790efa00e27d9 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Fri, 4 Dec 2026 00:06:47 -0500
-Subject: [PATCH 31/86] OPFG: a run w/o settings is never the bottom screen
+Subject: [PATCH 31/87] OPFG: a run w/o settings is never the bottom screen
  under the top one
 
 the default arrangement is follow, not stacked: a run that finds no settings file

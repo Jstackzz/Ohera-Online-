@@ -307,6 +307,11 @@ the tab `plates + 7`, the two GP numbers, and leaves the input to the game.
 Touch on a row moves the cursor there and chooses (C, the update's touch branch sets `+0x240` from the
 touched button). With the pad alone the stage select is complete.
 
+**The top picture's files (round 31, seen in the files and in a run).** The picture of a stage is two halves
+of 186 x 190 in the layout archive `OPMenu/stageselect_top_LZ.bin` (`timg/<stage>_1.bflim`, `_2.bflim`; the
+frame and the name are in them), laid side by side by `blyt/stageselect_top.bflyt` at x 14 to 386, y 29 to 219
+of the top screen. Details and the cross battle's pictures: `CROSS.md`, "The pictures of the stage select".
+
 **The cross mode (round 19, C).** The stage select has a cross mode, the byte **`+0x263`**:
 
 - **What turns it on:** only the object's maker `0x0023EA08`, once, when the object is made. It writes 1 when

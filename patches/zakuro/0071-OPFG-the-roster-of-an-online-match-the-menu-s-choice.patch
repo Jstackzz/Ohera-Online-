@@ -1,7 +1,7 @@
 From ce35c1896f2fd5d6459cdceb5d09fb3de70d6906 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 07:10:12 -0500
-Subject: [PATCH 71/86] OPFG: the roster of an online match: the menu's choice,
+Subject: [PATCH 71/87] OPFG: the roster of an online match: the menu's choice,
  the ready line, whole teams for cross
 
 The launcher's ui.json may offer rosters (roster.values: key, name, grey w/ a why; roster.value): on CASUAL the stick's sides step through them, the row names the one chosen, and the search's ask carries roster=<key> (a Ranked one roster=op). A row of CREATE LOBBY may mark values as off (w/ a why): CREATE is refused w/ one chosen. The select's roster comes from that choice, from the room (lobby.roster) at READY, or from the launcher's hold and start; the status says ready at=select roster=<r>, and every hold line ends w/ cross=1 when the game has Dragon Ball's cost table and cards. W/ the roster cross a team is whole: START and the Yes to the game's question are not taken w/ members of both games, and the app says so.

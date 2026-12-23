@@ -968,6 +968,13 @@ checkout (no `package.json`), and a library with no stamp. The compiler, linker 
 launcher logs `games: op built B, library from an older package S, ready R` at start; `launcher\tools\stale_test.py`
 runs six cases on a fake package.
 
+Round 32 adds `cfg::crossPicturesMissing("op")`: in a package, with `cfg::crossReady()` (Dragon Ball's files given) but without
+the folder `dist\op-jp\appdata\zakuro\mods\000400000018EA00\cross-stage-pictures`, the game is not ready either, and
+SET UP GAMES says "This update adds the pictures of Dragon Ball's stages. Press CHECK AND BUILD once (about 2 minutes)." The
+folder is asked for, not its thirteen files (the coordinator, 2026-12-22): Build game makes it whatever the dump holds, and
+`build.py`'s English step runs again when it is missing, so the press always ends the state. The
+stale library's sentence wins when both hold. No Dragon Ball files, or a checkout: untouched.
+
 ### Offering a later release (round 16, 2026-12-18)
 
 **Tried on this PC with the real 0.1.1 and 0.1.2 packages** (`launcher\tools\update_test.py`, a server and a download

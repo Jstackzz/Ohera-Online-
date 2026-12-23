@@ -1,7 +1,7 @@
 From 9dda75070caa2852c1331053c7a97420e7e78921 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 04:23:37 -0500
-Subject: [PATCH 68/86] OPFG: the cross select's Dragon Ball rows come from the
+Subject: [PATCH 68/87] OPFG: the cross select's Dragon Ball rows come from the
  game's own list call, w/ Dragon Ball's costs
 
 The library's roster_list writes Dragon Ball's rows while the app's side byte is 1, so the app writes no rows: it changes the side and asks the game for its own rebuild (the last tab's byte, the redraw flag). Dragon Ball's 122 assists are one list w/ the cost's filter, priced by Dragon Ball's own table, which the app reads from the files (the build lays it over One Piece's) and lays into the game's memory for the library. The tabs' lit one follows the rows.

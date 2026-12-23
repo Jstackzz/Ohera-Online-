@@ -1,7 +1,7 @@
 From 25f960869be101566956fbf53b12a55f0e6aff51 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 21:35:35 -0500
-Subject: [PATCH 11/86] OPFG: a team outside the game's own rule is refused
+Subject: [PATCH 11/87] OPFG: a team outside the game's own rule is refused
  when the picks meet; the judge's word in the log
 
 A team is three columns, each one fighter or two assists; the check runs on

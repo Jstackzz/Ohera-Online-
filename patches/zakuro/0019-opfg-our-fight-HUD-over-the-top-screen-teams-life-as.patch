@@ -1,7 +1,7 @@
 From bb46633276ef015df6760a7a447b0b2dd93bbbcd Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 06:34:53 -0500
-Subject: [PATCH 19/86] opfg: our fight HUD over the top screen (teams, life,
+Subject: [PATCH 19/87] opfg: our fight HUD over the top screen (teams, life,
  assists, gauge)
 
 While a fight is on and the arrangement leaves the bottom screen out, the app

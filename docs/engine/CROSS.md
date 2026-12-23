@@ -432,11 +432,40 @@ number is one of its six that stands in (`overrides\op-jp\opfg_stages.h`):
   what a side says of itself), and a match is played on one of them only when both sides have the same files:
   else both play the stand-in's stage (`Ids::stage_played`).
 
+### The pictures of the stage select (round 31)
+
+The game's cross stage select has six pictures (a third layout) and shows the one of its own cursor's row, a
+second after every move. Our list has 31 rows. So the app draws the picture of the row under our cursor itself,
+out of the files, where the game draws its own (Zakuro `stage_art.rs`, patch `0087`), and the game's cursor stays
+where it is. Where the pictures are (all (R): decoded and looked at, 2026-12-22):
+
+| Stages | File | Pictures |
+|---|---|---|
+| One Piece's fifteen | `data_n3ds/OPMenu/stageselect_top_LZ.bin` (base; LZ11 around a SARC) | `timg/<stage>_1.bflim` and `_2.bflim`, the left and the right half, 186 x 190 each, ETC1A4, with the silver frame and the scan lines in them |
+| Dragon Ball's three that One Piece has | `data_n3ds/OPMenu/stageselect_texpac_LZ.bin` (update) | `timg/DBZ_heiti_01` / `_02`, `DBZ_cellgame_01` / `_02`, `DBZ_kouya_01` / `_02`, the same shape |
+| Dragon Ball's sixteen, in that game | `data_n3ds/layout/StageSelect_u.arc` (a plain SARC; the 1.6.0 update's has sixteen, the base's fifteen) | `timg/stageSS<nn>.bflim`, nn the stage's place in Dragon Ball's list from 1, 352 x 184, ETC1, no frame |
+
+- `<stage>` is the name of the stage's file (`colosseum` ... `climax2`). The stage's name is drawn into One
+  Piece's pictures; the English build redraws it (`text\en\pictures.txt`), so the app reads the mods folder's
+  copy of the archive first, as the game does.
+- The layout `blyt/stageselect_top.bflyt` has the two halves side by side in a pane 4 under the screen's middle:
+  the whole picture is x 14 to 386, y 29 to 219 of the top screen. Checked against a picture of the window: ours
+  lies on the game's own to the pixel.
+- BFLIM: the pixels first, then a `FLIM` header and an `imag` section in the last 0x28 bytes (width, height,
+  format 10 = ETC1 or 11 = ETC1A4, and a byte 8 = laid on its side: pixel (x, y) is stored at (y, x)); stored
+  height x width, each grown to a power of two.
+- Dragon Ball's thirteen are not shipped: `tools\formats\cross_cards.py` copies them, as they are, out of the
+  player's own Dragon Ball to `cross-stage-pictures\<stage's file>.bflim` beside `romfs` in One Piece's mods
+  folder. That folder is outside what the game reads and outside every hash two players compare. The app draws
+  one as large as it is in the middle of the frame, cut to the frame's inside, on the plain plate; a row whose
+  picture is not there keeps the plate alone.
+- The cursor's sound: the game's cursor does not move any more, so the app asks for the game's own cursor sound
+  (`sys_001`, the stage select's own) on every move of ours, by the byte `0x00526A03` the library's main loop
+  leaf takes (`opfg_online.c`, round 15).
+
 ### Not done
 
 - The VERSUS screen and the music of a stage of ours are the stand-in's for Dragon Ball's thirteen, and the
   music is the stand-in's for One Piece's twelve too (a cross battle has six pieces of music).
-- The stage select shows no picture for the stages past the six: the game's cross stage select has six
-  pictures (a third layout), and its picture of the cursor's row would be another stage's. A plain plate lies
-  over it.
+- (The stage select's pictures of the stages past the six: done in round 31, above.)
 - The three `_floor` files of One Piece's table are not offered: the stage select does not list them either.

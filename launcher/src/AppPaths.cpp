@@ -253,7 +253,7 @@ bool gameReady(const QString& gameId) {
     if (!exe.isFile()) return false;
     if (exe.suffix().compare(QLatin1String("py"), Qt::CaseInsensitive) == 0) return true;  // the stand-in game
     for (const QString& need : g->needs)
-        if (!gameBuilt(need) || libraryStale(need)) return false;
+        if (!gameBuilt(need) || libraryStale(need) || crossPicturesMissing(need)) return false;
     return true;
 }
 
@@ -263,6 +263,16 @@ bool crossReady() {
     // build.py's step english lays Dragon Ball's bottom-screen cards under One Piece's title id when it was given the files
     const QDir cards(QDir(folder).filePath(QStringLiteral("english/000400000018EA00/romfs/data_n3ds/Bottom/char")));
     return !cards.entryList(QDir::Files).isEmpty();
+}
+
+bool crossPicturesMissing(const QString& gameId) {
+    // a package only; One Piece's build only; a player without Dragon Ball's files has nothing to lay
+    if (!paths::isPackage() || gameId != QLatin1String("op") || !gameBuilt(gameId) || !crossReady()) return false;
+    // build.py's cross_cards.py copies Dragon Ball's thirteen stage pictures into the mods folder of One Piece's title id.
+    // The folder is asked for, not the thirteen: Build game makes it whatever the dump holds, so a dump that lacks a
+    // picture keeps that row's plain plate and is never asked to build for ever
+    const QDir pics(QDir(gameFolder(gameId)).filePath(QStringLiteral("dist/op-jp/appdata/zakuro/mods/000400000018EA00/cross-stage-pictures")));
+    return !pics.exists();
 }
 
 QString titlePicture() { return QDir(gameFolder(QStringLiteral("op"))).filePath(QStringLiteral("dist/title-op.png")); }

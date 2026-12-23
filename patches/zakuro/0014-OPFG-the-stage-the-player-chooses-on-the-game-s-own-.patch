@@ -1,7 +1,7 @@
 From 68695017080be379ac3561f76954d7cbcabbccc3 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 22:07:44 -0500
-Subject: [PATCH 14/86] OPFG: the stage the player chooses on the game's own
+Subject: [PATCH 14/87] OPFG: the stage the player chooses on the game's own
  stage select goes into the session
 
 On the stage select only the cursor moves (up and down); A is kept from the

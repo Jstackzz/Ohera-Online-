@@ -1,7 +1,7 @@
 From 0ffbd59328c77c6e61a7218eb589e4cf0043782c Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 07:01:15 -0500
-Subject: [PATCH 21/86] OPFG: a card's button: the switch alone, an assist
+Subject: [PATCH 21/87] OPFG: a card's button: the switch alone, an assist
  after a quarter circle
 
 A touch button of the settings w/ card = 2 or 3 is that card's button in a

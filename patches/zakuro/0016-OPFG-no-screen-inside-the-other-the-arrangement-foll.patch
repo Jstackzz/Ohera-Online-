@@ -1,7 +1,7 @@
 From 4a600df884ed96a98ac98cf8f81623123bb4e171 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 03:52:22 -0500
-Subject: [PATCH 16/86] OPFG: no screen inside the other: the arrangement
+Subject: [PATCH 16/87] OPFG: no screen inside the other: the arrangement
  follows the game, and confirm goes on from the title
 
 ---

@@ -1,0 +1,733 @@
+From b35e71103a32d76c78b0160bc07687c43c9c3ed7 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Tue, 22 Dec 2026 15:55:13 -0500
+Subject: [PATCH 87/87] OPFG: every row of a cross battle's stage list shows
+ its own picture
+
+The game's cross stage select has six pictures and shows the one of its own
+cursor's row a second after every move; our list has 31 rows, and from the
+seventh on it showed a plain plate and made no sound.
+
+The app now draws the picture of the row under our cursor itself, out of the
+files, where the game draws its own (stage_art.rs): One Piece's fifteen from
+OPMenu/stageselect_top_LZ.bin, Dragon Ball's three that One Piece has from
+OPMenu/stageselect_texpac_LZ.bin (the mods folder's copy first, as the game
+reads them), and Dragon Ball's other thirteen from files the player's build
+lays beside the mods folder's romfs (cross-stage-pictures/<stage>.bflim, the
+other game's own pictures as they are; cut to the frame's inside and drawn at
+their own size). A row whose picture is not there keeps the plate.
+
+With the pictures ours, the game's cursor stays where it is and every move of
+our cursor asks for the game's own cursor sound by the byte the library's
+main loop takes. Without them the round 30 way stays: the game's cursor
+follows ours among its six.
+
+Nothing the library or a match's state reads changes.
+---
+ crates/zakuro/examples/online_picture.rs |   2 +-
+ crates/zakuro/src/lib.rs                 |  22 +-
+ crates/zakuro/src/link.rs                |  71 +++-
+ crates/zakuro/src/select.rs              |  33 +-
+ crates/zakuro/src/stage_art.rs           | 421 +++++++++++++++++++++++
+ 5 files changed, 536 insertions(+), 13 deletions(-)
+ create mode 100644 crates/zakuro/src/stage_art.rs
+
+diff --git a/crates/zakuro/examples/online_picture.rs b/crates/zakuro/examples/online_picture.rs
+index a00c35b..2e76557 100644
+--- a/crates/zakuro/examples/online_picture.rs
++++ b/crates/zakuro/examples/online_picture.rs
+@@ -159,7 +159,7 @@ fn main() {
+             }
+             if let Some(list) = &list {
+                 let ctx = ui.ctx().clone();
+-                zakuro::select::paint(&painter, screen, shown, Some(list), names.as_ref(), letters.as_ref(), &mut |id, side| faces.texture(&ctx, id, side));
++                zakuro::select::paint(&painter, screen, shown, Some(list), names.as_ref(), letters.as_ref(), &mut |id, side| faces.texture(&ctx, id, side), &mut |_| None);
+             }
+             match (&after, &select) {
+                 _ if cover.is_some() => zakuro::online::paint_cover(&painter, screen, shown, cover.unwrap_or(""), (number("frame") / 20 % 4) as usize, letters.as_ref()),
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index d1b659a..d7f1800 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -29,6 +29,7 @@ mod scene;
+ pub mod select;
+ mod settings;
+ mod shots;
++pub mod stage_art;
+ mod zig;
+ 
+ use std::path::{Path, PathBuf};
+@@ -145,6 +146,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         showing: scene::Showing::default(),
+         hud: None,
+         faces: faces::Faces::default(),
++        stage_art: stage_art::StageArt::default(),
+         poster: None,
+         cards: cards::Cards::default(),
+         story_rows: false,
+@@ -544,6 +546,8 @@ struct App {
+     story_rows: bool,
+     /// OPFG: the faces on it, from the game's own files
+     faces: faces::Faces,
++    /// the pictures of a cross battle's stages, for the stage select's list of ours
++    stage_art: stage_art::StageArt,
+     /// OPFG: the fighter of the other game whose card stands for the poster on the result screen
+     poster: Option<u32>,
+     /// OPFG: the cards' buttons of a fight, and the motions made b4 them
+@@ -1451,6 +1455,21 @@ impl App {
+             (Some(game), scene::Showing::Stage) if self.layout == Screens::Follow => {
+                 let stages = select::Stages::read(&mut |addr| game.system.memory.peek32(addr));
+                 let cross = self.link.as_ref().or(self.offline.as_ref()).and_then(|link| link.cross_stage());
++                // a cross battle's list is ours, and so is the picture of the stage under its cursor (stage_art.rs):
++                // read when the cursor first comes to the row, the game's own six at once (w/ them the game's
++                // cursor stays where it is: link.rs)
++                if let (Some((_, row)), Some(title)) = (cross.filter(|_| stages.is_some()), game.system.title.as_ref()) {
++                    let mods = game.system.config.data_dir.as_deref().map(|dir| zakuro_core::mods::dir(dir, title.program_id()));
++                    for row in (0..select::CROSS_OWN_ROWS).chain([row]) {
++                        if self.stage_art.want(title, mods.as_deref(), row) == Some(false) {
++                            log::info!(target: "opfg::select", "no picture of the cross battle's stage {row} in the files: its row has the plate");
++                        }
++                    }
++                    let own = self.stage_art.own();
++                    if let Some(link) = self.link.as_mut().or(self.offline.as_mut()) {
++                        link.cross_drawn(own);
++                    }
++                }
+                 stages.map(|stages| select::List::Stages(cross.map_or(stages, |(count, cursor)| stages.cross(count as usize, cursor as usize))))
+             }
+             (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() => {
+@@ -2778,6 +2797,7 @@ impl App {
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let faces = &mut self.faces;
++        let stage_art = &mut self.stage_art;
+         // (Dragon Ball's own HUD: the second side's small faces are the first side's pictures mirrored, see below)
+         let mirror_faces = self.scene.dragon_ball();
+         let letters = &mut self.letters;
+@@ -2835,7 +2855,7 @@ impl App {
+                             font.texture(ui.ctx());
+                         }
+                         let ctx = ui.ctx().clone();
+-                        select::paint(&painter, ui.ctx().viewport_rect(), top, list.as_ref(), names.as_ref(), letters.as_ref(), &mut |id, side| faces.texture(&ctx, id, side));
++                        select::paint(&painter, ui.ctx().viewport_rect(), top, list.as_ref(), names.as_ref(), letters.as_ref(), &mut |id, side| faces.texture(&ctx, id, side), &mut |row| stage_art.texture(&ctx, row));
+                     }
+                     if let Some((asked, top)) = &asked {
+                         let points = ui.ctx().pixels_per_point();
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 4c7e105..3c8c0ac 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -505,6 +505,13 @@ pub struct GameLink {
+     cross_row: u16,
+     cross_held: u32,
+     cross_beat: u32,
++    /// the pictures of the game's six are drawn by us (stage_art.rs): the game's cursor need not follow ours; and
++    /// our cursor moved w/o the game's: the game's cursor sound is asked for
++    cross_drawn: bool,
++    cross_moved: bool,
++    /// the sound was asked for that many passes ago and the game has not taken it yet (0: nothing asked): logged
++    /// when it has
++    cross_asked: u32,
+     stage_files: Option<bool>,
+     /// A went down on the stage select, after it was seen up there
+     confirm: bool,
+@@ -696,6 +703,9 @@ impl GameLink {
+             cross_row: 0,
+             cross_held: 0,
+             cross_beat: 0,
++            cross_drawn: false,
++            cross_moved: false,
++            cross_asked: 0,
+             stage_files: None,
+             cross_flip: false,
+             cross_costs: false,
+@@ -1089,10 +1099,11 @@ impl GameLink {
+ 
+     /// a cross battle's stage select: the list is ours, w/ more stages than the game's own list of them has (the game's
+     /// other stages, and the other game's when the player has their files). Up and Down, and the stick, move our cursor
+-    /// and not the game's. the game's own follows ours among its six, so its picture of the stage is the right one there
+-    /// (one that stands further down, where another mode's list left it, comes up), and stays where it is on the other
+-    /// rows, whose picture the game has not (select.rs covers it). what the stage is goes to the library by our byte
+-    /// (`cross_said`)
++    /// and not the game's. the picture of the stage under our cursor is drawn by the app (stage_art.rs, round 31), so the
++    /// game's own cursor stays where it is among its six (one that stands further down, where another mode's list left
++    /// it, comes up), and every move of ours asks for the game's cursor sound (`cross_said`). w/o those pictures (files
++    /// that are not as expected) the game's cursor follows ours among its six as in round 30, so its picture is the
++    /// right one there, and makes the sound itself. what the stage is goes to the library by our byte (`cross_said`)
+     fn cross_list(&mut self, input: &mut InputState) {
+         let (Some(own), Some(stages)) = (self.of.cross_stages.filter(|_| self.cross), self.cross_stages()) else { return };
+         let up = input.buttons.contains(PadState::UP) || input.circle_y > 0.5;
+@@ -1101,13 +1112,15 @@ impl GameLink {
+         let row = cross_step(self.cross_row, stages, if up { -1 } else { 1 }, self.cross_held);
+         if row != self.cross_row {
+             self.cross_row = row;
++            // (the game's own cursor makes the sound when it goes there too)
++            self.cross_moved = self.cross_drawn || row >= own || self.cursor == Some(row);
+             log::info!(target: "opfg::link", "the cross battle's stage under the cursor: {row}");
+         }
+         // (a press of four frames in eight: the game moves once for each)
+         self.cross_beat = self.cross_beat.wrapping_add(1);
+         let keep = match self.cursor {
+             Some(cursor) if cursor >= own => PadState::UP,
+-            Some(cursor) if self.cross_row < own && cursor != self.cross_row && self.cross_beat % 8 < 4 => if cursor > self.cross_row { PadState::UP } else { PadState::DOWN },
++            Some(cursor) if !self.cross_drawn && self.cross_row < own && cursor != self.cross_row && self.cross_beat % 8 < 4 => if cursor > self.cross_row { PadState::UP } else { PadState::DOWN },
+             _ => PadState::empty(),
+         };
+         input.buttons = (input.buttons - (PadState::UP | PadState::DOWN)) | keep;
+@@ -1126,6 +1139,27 @@ impl GameLink {
+             self.stage_files = Some(files);
+             log::info!(target: "opfg::link", "a cross battle's stages: {}", if files { "every stage of the two games" } else { "the game's own, and Dragon Ball's three of them (its others are not in the mods folder)" });
+         }
++        // our cursor moved where the game's did not: the game's own cursor sound, which the library plays in the
++        // game's next frame (online.rs, `SOUND`)
++        // (the game takes it in its main loop's next pass, which can be a pass or two of ours later)
++        if self.cross_asked > 0 {
++            let mut asked = [0u8; 1];
++            system.memory.read_bytes(crate::online::SOUND, &mut asked);
++            if asked[0] == 0 {
++                log::info!(target: "opfg::link", "the cursor's sound: the game took it (asked {} of our passes ago)", self.cross_asked);
++                self.cross_asked = 0;
++            } else {
++                self.cross_asked += 1;
++                if self.cross_asked == 120 {
++                    log::warn!(target: "opfg::link", "the cursor's sound: the game has not taken it in 120 passes");
++                }
++            }
++        }
++        if std::mem::take(&mut self.cross_moved) {
++            system.memory.write_bytes(crate::online::SOUND, &[crate::online::Sound::Cursor as u8]);
++            self.cross_asked = self.cross_asked.max(1);
++            log::info!(target: "opfg::link", "the cursor's sound is asked of the game (stage {})", self.cross_row);
++        }
+         let Some((_, row)) = self.cross_stage().filter(|_| self.training() == Some(Place::Stage) || self.picked && self.select && matches!(self.at, At::Ready | At::Picking)) else { return };
+         let mut said = [0u8; 1];
+         system.memory.read_bytes(CROSS_STAGE, &mut said);
+@@ -1157,6 +1191,14 @@ impl GameLink {
+         self.of.cross_stages.filter(|_| self.cross).map(|own| own + CROSS_MORE.0 + if self.stage_files == Some(true) { CROSS_MORE.1 } else { 0 })
+     }
+ 
++    /// the app draws the pictures of the game's six itself, or not
++    pub fn cross_drawn(&mut self, drawn: bool) {
++        if drawn != self.cross_drawn {
++            self.cross_drawn = drawn;
++            log::info!(target: "opfg::link", "a cross battle's stage pictures: {}", if drawn { "ours on every row, the game's cursor stays" } else { "the game's own on its six rows, its cursor follows ours" });
++        }
++    }
++
+     /// that, and the row our cursor is on
+     pub fn cross_stage(&self) -> Option<(u16, u16)> {
+         self.cross_stages().map(|stages| (stages, self.cross_row.min(stages - 1)))
+@@ -2816,6 +2858,25 @@ mod tests {
+         link.cross_row = 9;
+         link.cross_list(&mut input);
+         assert_eq!(input.buttons, PadState::empty());
++        // w/ the pictures of the six drawn by us (round 31) the game's cursor stays there too, and every move of
++        // ours asks for the game's cursor sound
++        link.cursor = Some(1);
++        link.cross_row = 3;
++        link.cross_drawn(true);
++        let mut input = InputState { buttons: PadState::DOWN, ..InputState::default() };
++        (link.cross_held, link.cross_beat, link.cross_moved) = (0, 7, false);
++        link.cross_list(&mut input);
++        assert_eq!((link.cross_row, input.buttons, link.cross_moved), (4, PadState::empty(), true));
++        // w/o them the game's cursor follows among its six and makes the sound itself; ours asks past them
++        link.cross_drawn(false);
++        let mut input = InputState { buttons: PadState::DOWN, ..InputState::default() };
++        (link.cross_held, link.cross_beat, link.cross_moved) = (0, 7, false);
++        link.cross_list(&mut input);
++        assert_eq!((link.cross_row, input.buttons, link.cross_moved), (5, PadState::DOWN, false));
++        let mut input = InputState { buttons: PadState::DOWN, ..InputState::default() };
++        (link.cross_held, link.cross_beat) = (0, 7);
++        link.cross_list(&mut input);
++        assert_eq!((link.cross_row, input.buttons, link.cross_moved), (6, PadState::empty(), true));
+         link.cross = false;
+         assert_eq!((link.cross_stages(), link.cross_stage()), (None, None));
+     }
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index 76351cc..eb1d547 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -256,6 +256,9 @@ pub struct Crews {
+     pub cursor: Option<usize>,
+ }
+ 
++/// the rows of a cross battle's list whose pictures the game has itself
++pub const CROSS_OWN_ROWS: u16 = crate::names::CROSS_OWN as u16;
++
+ /// the stage select's list
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+ pub struct Stages {
+@@ -883,7 +886,16 @@ fn member_row(canvas: &Canvas, face: Option<egui::TextureId>, name: &str, mark:
+ /// egui's points): all of the window that is not the top screen gets the menus' dark red, and the list stands at
+ /// the top screen's right. `face` gives a member's picture where the game has one. w/o a list (the game is between
+ /// the two screens, or its list is not there yet) the room is there w/ nothing in it
+-pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, names: Option<&Names>, letters: Option<&Font>, face: &mut dyn FnMut(u32, usize) -> Option<egui::TextureId>) {
++pub fn paint(
++    painter: &Painter,
++    window: Rect,
++    top: Rect,
++    list: Option<&List>,
++    names: Option<&Names>,
++    letters: Option<&Font>,
++    face: &mut dyn FnMut(u32, usize) -> Option<egui::TextureId>,
++    stage: &mut dyn FnMut(u16) -> Option<(egui::TextureId, bool)>,
++) {
+     // the ground: everything around the game's picture
+     let ground = Color32::from_rgb(0x1E, 0x03, 0x04);
+     for rect in [
+@@ -1022,11 +1034,20 @@ pub fn paint(painter: &Painter, window: Rect, top: Rect, list: Option<&List>, na
+             // the name of the stage under the cursor on the game's picture of it, where the game has it: the picture
+             // is away for a second after every move while the game loads the next one, and the name with it
+             let here = (stages.first + stages.cursor) as u32;
+-            // a cross battle's other stages (round 30): the game has no picture of them on this screen, and its own
+-            // shows another stage: a plain plate lies over it, inside the picture's frame
+-            if stages.cross && stages.up && here >= crate::names::CROSS_OWN {
+-                for (x, y, wide, high, round) in STAGE_PICTURE {
+-                    canvas.fill(x, y, wide, high, round, RED_DARK, 1.0);
++            // a cross battle's list is ours (rounds 30 and 31), and the picture of the stage under its cursor w/ it:
++            // the game's own art out of the files (stage_art.rs), where the game draws its own, which shows the
++            // stage its own cursor is on. One Piece's has the frame in it; one of Dragon Ball's others is cut to the
++            // frame's inside and lies on a plain plate, which alone is there for a row w/o a picture
++            if stages.cross && stages.up {
++                let picture = stage(here as u16);
++                if here >= crate::names::CROSS_OWN && picture.is_none_or(|(_, guest)| guest) {
++                    for (x, y, wide, high, round) in STAGE_PICTURE {
++                        canvas.fill(x, y, wide, high, round, RED_DARK, 1.0);
++                    }
++                }
++                if let Some((texture, _)) = picture {
++                    let (x, y, wide, high) = crate::stage_art::PLACE;
++                    canvas.image(texture, x, y, wide, high);
+                 }
+             }
+             if let Some(name) = names.filter(|_| stages.up).and_then(|names| if stages.cross { names.cross_stage(here) } else { names.stage(here) }) {
+diff --git a/crates/zakuro/src/stage_art.rs b/crates/zakuro/src/stage_art.rs
+new file mode 100644
+index 0000000..f45336f
+--- /dev/null
++++ b/crates/zakuro/src/stage_art.rs
+@@ -0,0 +1,421 @@
++//! OPFG: the pictures of a cross battle's stages on the stage select (the owner, 2026-12-22: "I just want it to be
++//! when you're scrolling through the stages on stage select in a cross battle match that all the stages' photos are
++//! visible"). the game's cross stage select has six pictures and loads one for a second after every move; our list
++//! has 31 rows (link.rs). so the picture under the cursor is ours on every row, the game's own art as the files have
++//! it, drawn where the game draws its own:
++//!
++//! - One Piece's fifteen stages: `OPMenu/stageselect_top_LZ.bin`, two halves a stage, `timg/<stage>_1.bflim` and
++//!   `_2.bflim`, 186 x 190 each, w/ the silver frame in them;
++//! - the three of Dragon Ball's that One Piece has: `OPMenu/stageselect_texpac_LZ.bin`, `timg/DBZ_<stage>_01.bflim`
++//!   and `_02.bflim`, the same shape;
++//! - Dragon Ball's other thirteen: that game's own stage select has them, 352 x 184 w/o a frame. the player's build
++//!   lays them beside the mods folder's `romfs` (tools\formats\cross_cards.py in the OPFG repository: outside what
++//!   the game reads and what two players compare), `cross-stage-pictures/<stage's file>.bflim`. one is drawn as large
++//!   as it is, in the middle of the frame and cut to the frame's inside.
++//!
++//! the files are the game's layout archives: LZ11 around a SARC, the pictures BFLIM (the pixels first, a `FLIM`
++//! header and an `imag` section in the last 0x28 bytes), ETC1 or ETC1A4, laid on their side. nothing of them is in
++//! the app: a row whose picture is not there keeps the plain plate (select.rs)
++
++use std::collections::HashMap;
++use std::path::{Path, PathBuf};
++
++use zakuro_gpu::texture::{TextureFormat, sample_texel};
++
++use crate::faces::{self, Picture};
++
++/// One Piece's fifteen stages by their place in its own list (the names of its stage files, and of these pictures)
++const ONE_PIECE: [&str; 15] = [
++    "colosseum", "gyoncold", "marineford", "rocketman", "shabondy", "punkhazard", "sandy", "skypia", "impeldown", "thrillerbark", "casino", "zou", "checkpoint_isle", "climax1", "climax2",
++];
++/// a cross battle's six stages: three of One Piece's by that place, and Dragon Ball's three by their pictures' names
++const OWN: [Result<usize, &str>; 6] = [Ok(4), Ok(7), Ok(11), Err("DBZ_heiti"), Err("DBZ_cellgame"), Err("DBZ_kouya")];
++/// One Piece's other twelve by that place (the library's opfg_stages.h in the OPFG repository)
++const MORE: [usize; 12] = [0, 1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 14];
++const TOP: &str = "data_n3ds/OPMenu/stageselect_top_LZ.bin";
++const TEXPAC: &str = "data_n3ds/OPMenu/stageselect_texpac_LZ.bin";
++/// where the build lays Dragon Ball's other pictures in the mods folder, beside `romfs`
++pub const GUEST_FOLDER: &str = "cross-stage-pictures";
++
++/// a half of the game's picture, and the whole: the layout's two panes side by side (`stageselect_top.bflyt`: the
++/// pane `stage` 4 under the screen's middle, `stg01_l` to its left and `stg01_r` to its right)
++const HALF: (usize, usize) = (186, 190);
++/// where the whole picture is on the top screen: x, y, width, height
++pub const PLACE: (f32, f32, f32, f32) = (14.0, 29.0, 372.0, 190.0);
++/// Dragon Ball's picture of a stage
++const GUEST: (usize, usize) = (352, 184);
++
++/// the inside of the picture's frame on the top screen (the plate of select.rs covers the same): a box 23 to 378.5
++/// by 36 to 211 whose corners are a step in from each side, w/ a quarter of a circle of 24.5 between the steps
++fn inside(x: f32, y: f32) -> bool {
++    if !(23.0..=378.5).contains(&x) || !(35.7..=211.3).contains(&y) {
++        return false;
++    }
++    let (near_x, near_y) = (if x < 200.75 { 55.0 } else { 346.5 }, if y < 123.5 { 66.0 } else { 181.0 });
++    let (out_x, out_y) = (if x < 200.75 { x < 54.0 } else { x > 347.5 }, if y < 123.5 { y < 66.0 } else { y > 181.0 });
++    !(out_x && out_y) || (x - near_x).powi(2) + (y - near_y).powi(2) <= 24.5 * 24.5
++}
++
++/// a file as the game reads it: the mods folder's when it has one (the English build draws the stages' names into
++/// these pictures), else the update's, else the game's
++fn file(title: &zakuro_fs::Title, path: &str) -> Option<Vec<u8>> {
++    let titles = [title.update().map(|update| &update.title), Some(title)];
++    titles
++        .into_iter()
++        .flatten()
++        .filter_map(|title| title.layered.as_ref())
++        .find_map(|layered| Some(layered.modded_files(|laid| laid.eq_ignore_ascii_case(path)).into_iter().next()?.1.to_vec()))
++        .or_else(|| faces::bytes(title, path))
++}
++
++/// an LZ11 stream whole (the console's: a byte 0x11, the size in three bytes, then flags and runs)
++pub fn lz11(data: &[u8]) -> Option<Vec<u8>> {
++    if data.first() != Some(&0x11) || data.len() < 8 {
++        return None;
++    }
++    let mut size = u32::from_le_bytes([data[1], data[2], data[3], 0]) as usize;
++    let mut at = 4;
++    if size == 0 {
++        size = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
++        at = 8;
++    }
++    // (a layout archive of the game is 2 MB; nothing of them is near this)
++    if size > 64 << 20 {
++        return None;
++    }
++    let mut out = Vec::with_capacity(size);
++    while out.len() < size {
++        let flags = *data.get(at)?;
++        at += 1;
++        for bit in (0..8).rev() {
++            if out.len() >= size {
++                break;
++            }
++            if flags >> bit & 1 == 0 {
++                out.push(*data.get(at)?);
++                at += 1;
++                continue;
++            }
++            let first = *data.get(at)? as usize;
++            let (length, back) = match first >> 4 {
++                0 => {
++                    let (b1, b2) = (*data.get(at + 1)? as usize, *data.get(at + 2)? as usize);
++                    at += 3;
++                    (((first & 0xF) << 4 | b1 >> 4) + 0x11, ((b1 & 0xF) << 8 | b2) + 1)
++                }
++                1 => {
++                    let (b1, b2, b3) = (*data.get(at + 1)? as usize, *data.get(at + 2)? as usize, *data.get(at + 3)? as usize);
++                    at += 4;
++                    (((first & 0xF) << 12 | b1 << 4 | b2 >> 4) + 0x111, ((b2 & 0xF) << 8 | b3) + 1)
++                }
++                run => {
++                    let b1 = *data.get(at + 1)? as usize;
++                    at += 2;
++                    (run + 1, ((first & 0xF) << 8 | b1) + 1)
++                }
++            };
++            let from = out.len().checked_sub(back)?;
++            for i in 0..length {
++                out.push(out[from + i]);
++            }
++        }
++    }
++    out.truncate(size);
++    Some(out)
++}
++
++/// a file of a SARC by its name (the archive's table of files, then their names, then the files)
++pub fn sarc<'a>(archive: &'a [u8], name: &str) -> Option<&'a [u8]> {
++    let word = |at: usize| Some(u32::from_le_bytes(archive.get(at..at + 4)?.try_into().ok()?) as usize);
++    if archive.get(0..4)? != b"SARC" || archive.get(6..8)? != [0xFF, 0xFE] || archive.get(0x14..0x18)? != b"SFAT" {
++        return None;
++    }
++    let files = word(0x0C)?;
++    let count = u16::from_le_bytes(archive.get(0x1A..0x1C)?.try_into().ok()?) as usize;
++    let names = 0x20 + 16 * count + 8;
++    if archive.get(names - 8..names - 4)? != b"SFNT" {
++        return None;
++    }
++    (0..count).find_map(|file| {
++        let node = 0x20 + 16 * file;
++        let named = word(node + 4)?;
++        if named >> 24 == 0 {
++            return None;
++        }
++        let at = names + (named & 0xFF_FFFF) * 4;
++        let end = at + archive.get(at..)?.iter().position(|&byte| byte == 0)?;
++        if &archive[at..end] != name.as_bytes() {
++            return None;
++        }
++        archive.get(files + word(node + 8)?..files + word(node + 12)?)
++    })
++}
++
++/// a BFLIM as a picture: ETC1 or ETC1A4, laid on its side (pixel (x, y) is stored at (y, x)), as every picture of
++/// the two games' stage selects is; None for any other
++pub fn bflim(file: &[u8]) -> Option<Picture> {
++    let head = file.len().checked_sub(0x28)?;
++    if &file[head..head + 4] != b"FLIM" || &file[head + 0x14..head + 0x18] != b"imag" {
++        return None;
++    }
++    let half = |at: usize| u16::from_le_bytes([file[head + at], file[head + at + 1]]) as usize;
++    let (width, height, kind, laid) = (half(0x1C), half(0x1E), file[head + 0x22], file[head + 0x23]);
++    let format = match kind {
++        10 => TextureFormat::Etc1,
++        11 => TextureFormat::Etc1A4,
++        _ => return None,
++    };
++    if laid != 8 || width == 0 || height == 0 || width > 1024 || height > 1024 {
++        return None;
++    }
++    // stored height x width, each grown to a power of two
++    let (stored_wide, stored_high) = (height.next_power_of_two().max(8), width.next_power_of_two().max(8));
++    let bytes = stored_wide * stored_high * if kind == 11 { 8 } else { 4 } / 8;
++    let data = file.get(..bytes)?;
++    let mut rgba = Vec::with_capacity(width * height * 4);
++    for y in 0..height {
++        for x in 0..width {
++            rgba.extend(sample_texel(data, format, stored_wide as u32, y as u32, x as u32));
++        }
++    }
++    Some(Picture { width, height, rgba })
++}
++
++/// two halves side by side
++fn whole(left: &Picture, right: &Picture) -> Option<Picture> {
++    if (left.width, left.height) != HALF || (right.width, right.height) != HALF {
++        return None;
++    }
++    let mut rgba = Vec::with_capacity(HALF.0 * 2 * HALF.1 * 4);
++    for y in 0..HALF.1 {
++        for half in [left, right] {
++            rgba.extend_from_slice(&half.rgba[y * HALF.0 * 4..(y + 1) * HALF.0 * 4]);
++        }
++    }
++    Some(Picture { width: HALF.0 * 2, height: HALF.1, rgba })
++}
++
++/// Dragon Ball's picture of a stage as one of the whole picture's shape: in its middle, as large as it is, and
++/// nothing of it outside the frame's inside (what is left of the inside, a line at each side, is the plate's)
++fn framed(guest: &Picture) -> Option<Picture> {
++    if (guest.width, guest.height) != GUEST {
++        return None;
++    }
++    let (wide, high) = (PLACE.2 as usize, PLACE.3 as usize);
++    let (left, top) = ((wide - GUEST.0) / 2, (high - GUEST.1) / 2);
++    let mut rgba = vec![0u8; wide * high * 4];
++    for y in 0..GUEST.1 {
++        for x in 0..GUEST.0 {
++            if inside(PLACE.0 + (left + x) as f32 + 0.5, PLACE.1 + (top + y) as f32 + 0.5) {
++                let (to, from) = (((top + y) * wide + left + x) * 4, (y * GUEST.0 + x) * 4);
++                rgba[to..to + 4].copy_from_slice(&guest.rgba[from..from + 4]);
++            }
++        }
++    }
++    Some(Picture { width: wide, height: high, rgba })
++}
++
++/// what a row of a cross battle's list shows: a stage of One Piece's own archive, of its three of Dragon Ball's, or
++/// a file of the mods folder
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum From {
++    Top(&'static str),
++    Texpac(&'static str),
++    Guest(usize),
++}
++
++fn from(row: u16) -> Option<From> {
++    let row = row as usize;
++    Some(match row {
++        0..6 => match OWN[row] {
++            Ok(place) => From::Top(ONE_PIECE[place]),
++            Err(name) => From::Texpac(name),
++        },
++        6..18 => From::Top(ONE_PIECE[MORE[row - 6]]),
++        _ => From::Guest(row.checked_sub(18).filter(|&guest| guest < zakuro_fs::cross::stage_names().count())?),
++    })
++}
++
++/// the pictures of a cross battle's stages, each read once when its row is first under the cursor
++#[derive(Default)]
++pub struct StageArt {
++    /// One Piece's two archives, unpacked: None for one that is not there or not as expected
++    top: Option<Option<Vec<u8>>>,
++    texpac: Option<Option<Vec<u8>>>,
++    pictures: HashMap<u16, Option<Picture>>,
++    textures: HashMap<u16, egui::TextureHandle>,
++}
++
++impl StageArt {
++    /// reads the picture of that row of the list when it is not here yet; whether it read one now, and found it
++    pub fn want(&mut self, title: &zakuro_fs::Title, mods: Option<&Path>, row: u16) -> Option<bool> {
++        if self.pictures.contains_key(&row) {
++            return None;
++        }
++        let picture = from(row).and_then(|from| match from {
++            From::Top(name) => {
++                let archive = self.top.get_or_insert_with(|| file(title, TOP).and_then(|file| lz11(&file))).as_deref()?;
++                whole(&bflim(sarc(archive, &format!("timg/{name}_1.bflim"))?)?, &bflim(sarc(archive, &format!("timg/{name}_2.bflim"))?)?)
++            }
++            From::Texpac(name) => {
++                let archive = self.texpac.get_or_insert_with(|| file(title, TEXPAC).and_then(|file| lz11(&file))).as_deref()?;
++                whole(&bflim(sarc(archive, &format!("timg/{name}_01.bflim"))?)?, &bflim(sarc(archive, &format!("timg/{name}_02.bflim"))?)?)
++            }
++            From::Guest(guest) => framed(&bflim(&std::fs::read(guest_file(mods?, guest)?).ok()?)?),
++        });
++        let found = picture.is_some();
++        self.pictures.insert(row, picture);
++        Some(found)
++    }
++
++    /// the six pictures the game shows itself are ours too: the game's cursor need not go where ours is
++    pub fn own(&self) -> bool {
++        (0..OWN.len() as u16).all(|row| self.pictures.get(&row).is_some_and(|picture| picture.is_some()))
++    }
++
++    /// the picture of that row as the window's painter takes it, and whether it is one of Dragon Ball's others (cut
++    /// to the frame's inside: the plate lies under it)
++    pub fn texture(&mut self, ctx: &egui::Context, row: u16) -> Option<(egui::TextureId, bool)> {
++        let guest = matches!(from(row), Some(From::Guest(_)));
++        if let Some(texture) = self.textures.get(&row) {
++            return Some((texture.id(), guest));
++        }
++        let picture = self.pictures.get(&row)?.as_ref()?;
++        let image = egui::ColorImage::from_rgba_unmultiplied([picture.width, picture.height], &picture.rgba);
++        let texture = ctx.load_texture(format!("opfg stage {row}"), image, egui::TextureOptions::LINEAR);
++        let id = texture.id();
++        self.textures.insert(row, texture);
++        Some((id, guest))
++    }
++}
++
++/// the file of Dragon Ball's picture of its `guest`th other stage in that mods folder
++fn guest_file(mods: &Path, guest: usize) -> Option<PathBuf> {
++    let name = zakuro_fs::cross::stage_names().nth(guest)?;
++    Some(mods.join(GUEST_FOLDER).join(format!("{name}.bflim")))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// an LZ11 stream of literals and one run, as the console's own packer writes them
++    #[test]
++    fn an_lz11_stream_unpacks() {
++        // "abcabcabcabc" + "!": three literals, a run of nine three back, a literal
++        let packed = [0x11, 13, 0, 0, 0b0001_0000, b'a', b'b', b'c', 0x80, 0x02, b'!'];
++        assert_eq!(lz11(&packed).as_deref(), Some(&b"abcabcabcabc!"[..]));
++        // a run that reaches back before the start, and a stream that ends early, are refused
++        assert_eq!(lz11(&[0x11, 4, 0, 0, 0b1000_0000, 0x20, 0x05, 0, 0]), None);
++        assert_eq!(lz11(&[0x11, 9, 0, 0, 0, b'a', b'b', 0]), None);
++        assert_eq!(lz11(b"SARC...."), None);
++    }
++
++    fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
++        let mut names = Vec::new();
++        let mut nodes = Vec::new();
++        let mut data = Vec::new();
++        for (name, bytes) in files {
++            nodes.extend(0u32.to_le_bytes());
++            nodes.extend((0x0100_0000 | (names.len() / 4) as u32).to_le_bytes());
++            nodes.extend((data.len() as u32).to_le_bytes());
++            nodes.extend(((data.len() + bytes.len()) as u32).to_le_bytes());
++            names.extend(name.as_bytes());
++            names.push(0);
++            names.resize(names.len().next_multiple_of(4), 0);
++            data.extend_from_slice(bytes);
++            data.resize(data.len().next_multiple_of(4), 0);
++        }
++        let start = 0x20 + nodes.len() + 8 + names.len();
++        let mut out = b"SARC".to_vec();
++        out.extend([0x14, 0, 0xFF, 0xFE]);
++        out.extend(((start + data.len()) as u32).to_le_bytes());
++        out.extend((start as u32).to_le_bytes());
++        out.extend([0, 1, 0, 0]);
++        out.extend(b"SFAT");
++        out.extend([0x0C, 0]);
++        out.extend((files.len() as u16).to_le_bytes());
++        out.extend(0x65u32.to_le_bytes());
++        out.extend(nodes);
++        out.extend(b"SFNT");
++        out.extend([8, 0, 0, 0]);
++        out.extend(names);
++        out.extend(data);
++        out
++    }
++
++    #[test]
++    fn a_sarc_gives_a_file_by_its_name() {
++        let made = archive(&[("timg/zou_1.bflim", b"left"), ("timg/zou_2.bflim", b"right half")]);
++        assert_eq!(sarc(&made, "timg/zou_2.bflim"), Some(&b"right half"[..]));
++        assert_eq!(sarc(&made, "timg/zou_1.bflim"), Some(&b"left"[..]));
++        assert_eq!(sarc(&made, "timg/zou_3.bflim"), None);
++        assert_eq!(sarc(b"not one", "timg/zou_1.bflim"), None);
++    }
++
++    /// a BFLIM of one colour (an ETC1 block of the individual mode w/ both halves the same colour and table 0, all
++    /// pixels the first modifier), w/ its footer
++    fn flat(width: u16, height: u16, alpha: bool) -> Vec<u8> {
++        let (stored_wide, stored_high) = ((height as usize).next_power_of_two().max(8), (width as usize).next_power_of_two().max(8));
++        let mut file = Vec::new();
++        for _ in 0..stored_wide * stored_high / 16 {
++            if alpha {
++                file.extend([0xFF; 8]);
++            }
++            // (the block's eight bytes, the last first: pixel bits 0, then the two colours 8 8 8 of four bits each)
++            file.extend([0, 0, 0, 0, 0x00, 0x88, 0x88, 0x88]);
++        }
++        file.extend(b"FLIM");
++        file.extend([0xFF, 0xFE, 0x14, 0, 0, 0, 2, 2]);
++        file.extend(((file.len() + 0x1C) as u32).to_le_bytes());
++        file.extend([1, 0, 0, 0]);
++        file.extend(b"imag");
++        file.extend(0x10u32.to_le_bytes());
++        file.extend(width.to_le_bytes());
++        file.extend(height.to_le_bytes());
++        file.extend([0x80, 0, if alpha { 11 } else { 10 }, 8]);
++        file.extend(((stored_wide * stored_high * if alpha { 8 } else { 4 } / 8) as u32).to_le_bytes());
++        file
++    }
++
++    #[test]
++    fn a_picture_of_the_stage_select_is_read() {
++        let half = bflim(&flat(186, 190, true)).expect("ETC1A4");
++        assert_eq!((half.width, half.height, half.rgba.len()), (186, 190, 186 * 190 * 4));
++        assert_eq!(half.rgba[3], 0xFF);
++        let both = whole(&half, &half).expect("two halves");
++        assert_eq!((both.width, both.height), (372, 190));
++        // another kind, another lie, another size: not ours
++        let mut other = flat(186, 190, true);
++        let end = other.len();
++        other[end - 5] = 4;
++        assert!(bflim(&other).is_none());
++        assert!(whole(&half, &bflim(&flat(184, 190, true)).unwrap()).is_none());
++        assert!(bflim(b"short").is_none());
++    }
++
++    #[test]
++    fn dragon_ball_s_picture_is_cut_to_the_frame_s_inside() {
++        let guest = bflim(&flat(352, 184, false)).expect("ETC1");
++        assert_eq!((guest.width, guest.height), GUEST);
++        let framed = framed(&guest).expect("its size");
++        assert_eq!((framed.width, framed.height), (372, 190));
++        let solid = |x: usize, y: usize| framed.rgba[(y * 372 + x) * 4 + 3];
++        // the middle is the picture; the frame's bars, top and bottom, and its corners are not covered
++        assert_eq!((solid(186, 95), solid(186, 3), solid(186, 186), solid(12, 10), solid(360, 180)), (0xFF, 0, 0, 0, 0));
++        // inside the frame's top edge (36 on the screen is row 7 of the picture), and the round corner
++        assert_eq!((solid(186, 8), solid(22, 12), solid(30, 20), solid(40, 16)), (0xFF, 0, 0xFF, 0xFF));
++        assert!(super::framed(&bflim(&flat(186, 190, true)).unwrap()).is_none());
++    }
++
++    #[test]
++    fn every_row_has_where_its_picture_is() {
++        assert_eq!((from(0), from(3), from(5)), (Some(From::Top("shabondy")), Some(From::Texpac("DBZ_heiti")), Some(From::Texpac("DBZ_kouya"))));
++        assert_eq!((from(6), from(9), from(17)), (Some(From::Top("colosseum")), Some(From::Top("rocketman")), Some(From::Top("climax2"))));
++        assert_eq!((from(18), from(30), from(31)), (Some(From::Guest(0)), Some(From::Guest(12)), None));
++        let mods = Path::new("mods");
++        assert_eq!(guest_file(mods, 0), Some(mods.join("cross-stage-pictures").join("iwaba.bflim")));
++        assert_eq!(guest_file(mods, 11), Some(mods.join("cross-stage-pictures").join("babidySpaceShip.bflim")));
++        assert!(!StageArt::default().own());
++    }
++}
+-- 
+2.55.0.windows.2
+

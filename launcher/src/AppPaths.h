@@ -49,6 +49,8 @@ QString buildFolder(const QString& gameId);
 bool gameBuilt(const QString& gameId);
 // built, but not from this package's hand-written functions or recompiler: an update changed the game; press CHECK AND BUILD
 bool libraryStale(const QString& gameId);
+// the cross battle is ready but the folder of Dragon Ball's stage pictures is not there (0.1.6 adds it): CHECK AND BUILD once
+bool crossPicturesMissing(const QString& gameId);
 // the game build's id (decision 5 in docs/STATUS.md): OPFG_BUILD_ID (tests), else the "id" of build/<build game>/recomp/<title id>.buildid, else
 // "" (no stamp: meets only other unstamped builds, the stand-in game among them)
 QString buildId(const QString& gameId);

@@ -1,7 +1,7 @@
 From cef9d5095703048cc3e49bc55fad26b83634f640 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 17:31:42 -0500
-Subject: [PATCH 53/86] OPFG: the OpenGL presenter reads a test's picture back
+Subject: [PATCH 53/87] OPFG: the OpenGL presenter reads a test's picture back
  too
 
 Dragon Ball's play build names no renderer and presents through OpenGL: the

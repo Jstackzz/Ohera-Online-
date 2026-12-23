@@ -1,7 +1,7 @@
 From e43c7a055b1d55a69a43683416e9f2c0f703945d Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 00:07:23 -0500
-Subject: [PATCH 40/86] Rollback: the team rule takes the library's own ids
+Subject: [PATCH 40/87] Rollback: the team rule takes the library's own ids
  (opfg_ids)
 
 A library names the ids of its program's fighters, assists and guests (ighters=0..25;assists=25..155);

@@ -1,7 +1,7 @@
 From 2cb2aa1153f186123b1fd9448f9cce977d9a9480 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 18:46:03 -0500
-Subject: [PATCH 06/86] OPFG: the session layer from netplay\session of the
+Subject: [PATCH 06/87] OPFG: the session layer from netplay\session of the
  repository this tree sits in
 
 ---

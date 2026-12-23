@@ -1,7 +1,7 @@
 From ca3ff2a820ce9ea7a87f199f2e0011d0c879966a Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 18:45:56 -0500
-Subject: [PATCH 05/86] OPFG: matches of a session: the end of one, another
+Subject: [PATCH 05/87] OPFG: matches of a session: the end of one, another
  from the kept start state, leaving
 
 The driver notes the session frame that brought the result screen up, asks both

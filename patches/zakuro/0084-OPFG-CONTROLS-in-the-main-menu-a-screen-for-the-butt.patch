@@ -1,7 +1,7 @@
 From 7b93b50627eed7a7797a6c76ed8d39cb85dbfb7d Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 22 Dec 2026 02:02:02 -0500
-Subject: [PATCH 84/86] OPFG: CONTROLS in the main menu, a screen for the
+Subject: [PATCH 84/87] OPFG: CONTROLS in the main menu, a screen for the
  buttons that a stick can use
 
 ---

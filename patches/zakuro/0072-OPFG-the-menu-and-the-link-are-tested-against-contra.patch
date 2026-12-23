@@ -1,7 +1,7 @@
 From 00c62a70fdc0796c16a06bdac2b55fb6c77f9191 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 15 Dec 2026 04:00:30 -0500
-Subject: [PATCH 72/86] OPFG: the menu and the link are tested against
+Subject: [PATCH 72/87] OPFG: the menu and the link are tested against
  contract/link.json
 
 The one description of ui.json, ask.txt, cmd.txt and status.txt in the OPFG

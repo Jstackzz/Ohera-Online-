@@ -1,7 +1,7 @@
 From d085785dba408b5d8f174f0262bcce56f3acdfb8 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 11:06:39 -0500
-Subject: [PATCH 24/86] OPFG: the setting wide: a fight of One Piece shows
+Subject: [PATCH 24/87] OPFG: the setting wide: a fight of One Piece shows
  16:9, the menus and the pause as b4
 
 off by default. w/ wide = true the fight's own scene (while its objects exist and the pause menu is not up)

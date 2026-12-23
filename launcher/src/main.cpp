@@ -210,9 +210,9 @@ int main(int argc, char* argv[]) {
     opts.autoUpdate = cli.isSet(autoUpdateOpt);
 
     // the state the home and SET UP GAMES go by (tools\stale_test.py reads it)
-    applog::write(QStringLiteral("games: op built %1, library from an older package %2, ready %3")
+    applog::write(QStringLiteral("games: op built %1, library from an older package %2, ready %3, stage pictures missing %4")
                       .arg(cfg::gameBuilt(QStringLiteral("op"))).arg(cfg::libraryStale(QStringLiteral("op")))
-                      .arg(cfg::gameReady(QStringLiteral("op"))));
+                      .arg(cfg::gameReady(QStringLiteral("op"))).arg(cfg::crossPicturesMissing(QStringLiteral("op"))));
     MainWindow window(opts);
     window.show();
     // --play: the player's own game at once, as PLAY will start it (the sign-in goes on as usual meanwhile)

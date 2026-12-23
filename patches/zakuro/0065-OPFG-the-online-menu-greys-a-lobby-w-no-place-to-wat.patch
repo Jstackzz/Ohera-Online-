@@ -1,7 +1,7 @@
 From 80990959b77efc4fb9f500f06f034b7c75e328de Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 02:22:18 -0500
-Subject: [PATCH 65/86] OPFG: the online menu greys a lobby w/ no place to
+Subject: [PATCH 65/87] OPFG: the online menu greys a lobby w/ no place to
  watch, and says why a sign-in was refused
 
 - a lobby row of the launcher's has `watchers`, the places left to watch (launcher round 13). a lobby that is not

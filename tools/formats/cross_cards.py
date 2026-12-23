@@ -32,6 +32,14 @@ stages, which no table of One Piece's has, into `cross-stages.txt` beside `romfs
 our own English, or with --dbz-usa that dump's own, label `Stage_Name<nn>` of its message table). A stage
 whose file the dump lacks or has in another size is left out, and then the app offers none of the thirteen.
 
+Since round 31 it lays the pictures of those thirteen stages too, for the app's own drawing of a cross battle's
+stage select (Zakuro's stage_art.rs; docs/engine/CROSS.md, "The pictures of the stage select"): Dragon Ball's own
+stage select has one picture a stage, `timg/stageSS<nn>.bflim` (nn the stage's place in its list, 352 x 184,
+ETC1) in the layout archive `data_n3ds/layout/StageSelect_u.arc`, a SARC; the 1.6.0 update's copy has all
+sixteen, the base's fifteen. They go to `cross-stage-pictures/<file>.bflim` beside `romfs`, as they are: outside
+what the game reads and outside what two players compare, so a mods folder without them plays the same matches
+and its list shows a plain plate on those rows.
+
 The files are copied as they are; nothing of them is in git.
 
     python -I tools\formats\cross_cards.py --dbz-jp <game>\dbz-jp [--dbz-usa <game>\dbz-usa] [--op <game>\op-jp] --out <dir>
@@ -58,6 +66,12 @@ OTHER_STAGES = [('iwaba', 1, 103400), ('kotou', 3, 123564), ('shigaichi', 4, 102
                 ('kaiousei', 11, 88504), ('kaioushinkai', 12, 67496), ('hebi', 13, 98528),
                 ('babidySpaceShip', 14, 56344), ('ucyuichi', 16, 105504)]
 STAGE_NAMES = 'cross-stages.txt'
+# Dragon Ball's own pictures of its stages: the archive, a picture's name in it by the stage's number, where they
+# go beside romfs, and what one must be (width, height, format ETC1, laid on its side)
+STAGE_PICTURES = 'data_n3ds/layout/StageSelect_u.arc'
+STAGE_PICTURE = 'timg/stageSS%02d.bflim'
+STAGE_PICTURE_FOLDER = 'cross-stage-pictures'
+STAGE_PICTURE_IS = (352, 184, 10, 8)
 # our own English for those stages (no game text): what the list says when the USA dump is not given, or has no
 # name for one (the last stage came with the Japanese update only)
 OUR_STAGE_NAMES = {'iwaba': 'Rocky Field', 'kotou': 'Lonely Island', 'shigaichi': 'City',
@@ -121,6 +135,40 @@ def copy_stages(dbz_jp, dbz_usa, out):
                                                                          sum(name in names for name in copied)))
 
 
+def copy_stage_pictures(dbz_jp, out):
+    """Dragon Ball's own pictures of the thirteen stages, out of its stage select's archive, beside romfs"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bflim
+    import sarc
+    archives = []
+    for part in ('update', 'base'):
+        src = folder(dbz_jp, part, STAGE_PICTURES)
+        if os.path.isfile(src):
+            with open(src, 'rb') as f:
+                data = f.read()
+            if sarc.is_sarc(data):
+                archives.append({f.name: f.data for f in sarc.parse(data).files})
+    dest = os.path.join(out, ONE_PIECE, STAGE_PICTURE_FOLDER)
+    os.makedirs(dest, exist_ok=True)
+    laid = 0
+    for name, number, _size in OTHER_STAGES:
+        target = os.path.join(dest, name + '.bflim')
+        if os.path.exists(target):
+            os.remove(target)
+        for files in archives:
+            picture = files.get(STAGE_PICTURE % number)
+            try:
+                info = bflim.info(picture) if picture else None
+            except ValueError:
+                info = None
+            if info and (info['width'], info['height'], info['format'], info['swizzle']) == STAGE_PICTURE_IS:
+                with open(target, 'wb') as f:
+                    f.write(picture)
+                laid += 1
+                break
+    print('%d of the %d pictures of those stages in %s' % (laid, len(OTHER_STAGES), dest))
+
+
 def copy_card(src, dest, name):
     with open(src, 'rb') as f:
         if f.read(4) != HIP_KIND:
@@ -163,6 +211,7 @@ def main(argv=None):
     if stand_in:
         print('no _EX card in the dump (the plain card stands in):', ', '.join(stand_in))
     copy_stages(a.dbz_jp, a.dbz_usa, a.out)
+    copy_stage_pictures(a.dbz_jp, a.out)
     if a.op:
         dest_op = os.path.join(a.out, DRAGON_BALL, 'romfs', *OP_CARDS.split('/'))
         os.makedirs(dest_op, exist_ok=True)

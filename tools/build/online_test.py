@@ -259,6 +259,8 @@ class Test:
                 shutil.rmtree(os.path.join(files, "BG"), ignore_errors=True)
                 if os.path.isfile(os.path.join(own, "cross-stages.txt")):
                     os.remove(os.path.join(own, "cross-stages.txt"))
+                # (nor those stages' pictures for the stage select, round 31)
+                shutil.rmtree(os.path.join(own, "cross-stage-pictures"), ignore_errors=True)
                 if a.b_english:     # and its English is of another build: what build_english.py made without those dumps
                     shutil.rmtree(own)
                     shutil.copytree(os.path.join(a.b_english, "000400000018EA00"), own)

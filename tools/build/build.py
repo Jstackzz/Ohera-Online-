@@ -553,7 +553,9 @@ def step_english(a):
         if f and not os.path.exists(f):
             sys.exit(f"refused: {f} is not there any more.")
     made = english_made_of(a, given)
-    if os.path.exists(stamp) and not a.force:
+    # (the folder of Dragon Ball's stage pictures is asked for by the launcher: without it the files are made again)
+    pictures = not other or os.path.isdir(os.path.join(target, f"{g['title_id']:016X}", "cross-stage-pictures"))
+    if os.path.exists(stamp) and pictures and not a.force:
         with open(stamp, encoding="ascii") as f:
             if f.read().strip() == made:
                 print("the English files are current")

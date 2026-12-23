@@ -232,6 +232,8 @@ void BuildPage::refreshInfo() {
         stateInfo_->setText(text);
     } else if (cfg::libraryStale(gameId_)) {
         stateInfo_->setText(tr("This update changed the game. Press CHECK AND BUILD once (about 4 minutes)."));
+    } else if (cfg::crossPicturesMissing(gameId_)) {
+        stateInfo_->setText(tr("This update adds the pictures of Dragon Ball's stages. Press CHECK AND BUILD once (about 2 minutes)."));
     } else {
         stateInfo_->setText(tr("Not built yet: choose your game and its update and press CHECK AND BUILD."));
     }

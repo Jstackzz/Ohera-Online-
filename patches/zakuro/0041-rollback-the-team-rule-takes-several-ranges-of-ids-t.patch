@@ -1,7 +1,7 @@
 From b95b073b5aea1bc63a30f67ec2bb93c3697f8282 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 00:07:23 -0500
-Subject: [PATCH 41/86] rollback: the team rule takes several ranges of ids to
+Subject: [PATCH 41/87] rollback: the team rule takes several ranges of ids to
  a name
 
 opfg_ids may name up to eight ranges a kind (assists=25..49,51..104,...), so a library whose table has

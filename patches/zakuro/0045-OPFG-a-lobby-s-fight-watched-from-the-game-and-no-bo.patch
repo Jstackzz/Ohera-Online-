@@ -1,7 +1,7 @@
 From 531c705736e994fab3c96482cfdcceded6bd2337 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 01:47:48 -0500
-Subject: [PATCH 45/86] OPFG: a lobby's fight watched from the game, and no
+Subject: [PATCH 45/87] OPFG: a lobby's fight watched from the game, and no
  bottom screen in an online session
 
 link.rs: start ... watch=1 feed=<file> (docs\LAUNCHER.md 4.5 of the OPFG repository, Watching) plays the

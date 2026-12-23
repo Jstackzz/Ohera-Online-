@@ -610,6 +610,10 @@ class Try(Test):
                 # stages (tools\formats\cross_cards.py) in its mods folder
                 stages = os.path.join(data, "mods", "000400000018EA00", "romfs", "data_n3ds", "BG")
                 shutil.rmtree(stages, ignore_errors=True)
+            if a.without_pictures == ("a" if who == "a" else "stand-in") or a.without_stages == ("a" if who == "a" else "stand-in"):
+                # that player built the game before round 31: none of the pictures of those stages for the stage
+                # select's list (they lie beside romfs: outside what the two games compare)
+                shutil.rmtree(os.path.join(data, "mods", "000400000018EA00", "cross-stage-pictures"), ignore_errors=True)
             env = {name: value for name, value in os.environ.items() if not name.startswith(("OPFG_", "OP_NET"))}
             env.update(OPFG_DEV_PASSWORD=password, OPFG_NO_ART_GRAB="1", APPDATA=os.path.join(folder, "appdata"),
                        LOCALAPPDATA=os.path.join(folder, "appdata", "local"))
@@ -1592,6 +1596,8 @@ def main():
     p.add_argument("--without-stages", choices=("a", "stand-in"), help="that player's game has none of Dragon Ball's other "
                    "stages in its mods folder: its list is shorter, and a cross battle the other one hosts on one of them is "
                    "played on a stage both have")
+    p.add_argument("--without-pictures", choices=("a", "stand-in"), help="that player's game has none of the pictures of Dragon "
+                   "Ball's other stages (a game built before round 31): its stage list shows a plate on their rows")
     p.add_argument("--time", type=int, default=40, help="--test: the clock of each match, a count of 120 frames")
     p.add_argument("--silent", action="store_true", help="the player's game without sound too")
     p.add_argument("--stand-in-leaves", type=int, default=0, metavar="N",

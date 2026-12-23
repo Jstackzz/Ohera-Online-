@@ -1,7 +1,7 @@
 From 0a9e9b1210dda398f21302d0aab9a6bb12ae554e Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 10:31:19 -0500
-Subject: [PATCH 02/86] OPFG: harness switches for determinism tests
+Subject: [PATCH 02/87] OPFG: harness switches for determinism tests
 
 boot.rs: ZAKURO_RECORD (inputs as the frontend records them), ZAKURO_PLAY (a seeded made up player for a fight),
 ZAKURO_HASH / ZAKURO_HASH_REGIONS / ZAKURO_WATCH (a line of state hashes per frame), ZAKURO_POKE, ZAKURO_MAPS,

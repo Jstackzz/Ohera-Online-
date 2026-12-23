@@ -34,7 +34,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.5.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.6.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -44,7 +44,7 @@ The zip `Ohera-Online-0.1.5.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.5.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.6.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -62,8 +62,10 @@ so again. Check the zip against `Ohera-Online-0.1.5.zip.sha256` (`certutil -hash
 new version over the old folder and press CHECK AND BUILD once more: it takes a few seconds, builds nothing again, and
 opens everything in the save you have. Nothing else in your save changes.
 
-**Coming from 0.1.4 or older:** 0.1.5 changed the game's code, so press **CHECK AND BUILD** once more after the update
-(about four minutes; the launcher tells you). Your save and your settings stay.
+**Coming from an older version:** press **CHECK AND BUILD** once more after the update; the launcher tells you when it
+is needed. From 0.1.4 or older it builds the game's changed code again (about four minutes); from 0.1.5 it only lays the
+pictures of Dragon Ball's stages for the cross battle's stage select (about two minutes). Your save and your settings
+stay.
 
 If the build stops, the launcher says why (a wrong file, a file cut short, a full disk). Fix that and press the button
 again; it carries on from what it already made.
@@ -101,7 +103,7 @@ differs, set its buttons in the game's CONTROLS; the lever and two buttons are e
   then relayed through the server.
 - Both players must have **the same version** of Ohera Online and the same built game. The launcher compares them before a
   match and says in words which part differs (another version, another mods folder, another save or game file). A player
-  on 0.1.5 and one on 0.1.4 or older do not meet until the older one has updated and built the game again.
+  on 0.1.6 and one on 0.1.5 or older do not meet until the older one has updated.
 - Matches have only been played between two games on **one PC** so far. A match between two PCs, at home or across the
   Internet, is not tested yet.
 
@@ -114,8 +116,7 @@ differs, set its buttons in the game's CONTROLS; the lever and two buttons are e
   Japanese. A thin vertical line can show in the middle of some menu pictures.
 - Dragon Ball has no game of its own here: its fighters, assists and stages come into One Piece's cross battle.
 - Cross Battle Training, the CONTROLS screen and the added cross battle stages have been tried with scripted input only,
-  not yet with a controller in hand. On an added stage the music is one of a cross battle's six pieces, and the stage
-  select shows a plain plate with the name in place of a picture.
+  not yet with a controller in hand. On an added stage the music is one of a cross battle's six pieces.
 - Windows only, 64-bit. No Linux or macOS build.
 - The launcher updates itself: when a newer version is out, it offers it once it is connected. Unzipping the next zip over
   the folder does the same by hand.

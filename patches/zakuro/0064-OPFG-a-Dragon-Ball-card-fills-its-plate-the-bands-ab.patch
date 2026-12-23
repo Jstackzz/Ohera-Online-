@@ -1,7 +1,7 @@
 From 8ec7183a8674186f0214db8f28b841e387984b31 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 02:20:49 -0500
-Subject: [PATCH 64/86] OPFG: a Dragon Ball card fills its plate; the bands
+Subject: [PATCH 64/87] OPFG: a Dragon Ball card fills its plate; the bands
  above and below the picture; no list while the select closes
 
 - the card on a Dragon Ball fighter's plate is the card's own 100 x 160 of the file's 128 x 256, over the whole plate
