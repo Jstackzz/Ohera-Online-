@@ -1,7 +1,7 @@
 From 294ae6825c5014dd5ceba3a03aa24f7606779ba9 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 05:54:01 -0500
-Subject: [PATCH 49/87] OPFG: the game's saving message is no box
+Subject: [PATCH 49/88] OPFG: the game's saving message is no box
 
 One Piece's message box is 'shown' for ten frames w/ the label MSG_AutoSave at the boot and at each save, w/o a
 button: the app drew a box w/ Yes and No for those frames. A box has one button or two.

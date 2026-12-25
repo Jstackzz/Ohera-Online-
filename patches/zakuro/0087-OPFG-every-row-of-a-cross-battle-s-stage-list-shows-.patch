@@ -1,7 +1,7 @@
 From b35e71103a32d76c78b0160bc07687c43c9c3ed7 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 22 Dec 2026 15:55:13 -0500
-Subject: [PATCH 87/87] OPFG: every row of a cross battle's stage list shows
+Subject: [PATCH 87/88] OPFG: every row of a cross battle's stage list shows
  its own picture
 
 The game's cross stage select has six pictures and shows the one of its own

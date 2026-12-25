@@ -1,7 +1,7 @@
 From f1f0e632d80c9926c16d76317348290da9c3200b Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 18:01:23 -0500
-Subject: [PATCH 57/87] OPFG: Dragon Ball's netplay save has every fighter and
+Subject: [PATCH 57/88] OPFG: Dragon Ball's netplay save has every fighter and
  assist
 
 The first boot's three profiles (SYSTEM0..2.DAT) get the unlock bits of the 25

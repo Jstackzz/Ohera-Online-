@@ -1,7 +1,7 @@
 From 01edd8c3a0a3790a07a6e67f44057a280cd09577 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 15 Dec 2026 07:41:08 -0500
-Subject: [PATCH 75/87] OPFG: a game without its update says so
+Subject: [PATCH 75/88] OPFG: a game without its update says so
 
 The recompiled code is the update's program. Without the update beside the cart's image the first boot crashed and the
 launcher heard that no save was written. Now the app names the missing update: in the window when it was opened by hand,

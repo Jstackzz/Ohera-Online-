@@ -1,7 +1,7 @@
 From 6ad19bacd66bec03a823a1c96ae64df17f96af89 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 11:10:42 -0500
-Subject: [PATCH 25/87] OPFG: the wider view: what goes from side to side of
+Subject: [PATCH 25/88] OPFG: the wider view: what goes from side to side of
  the console's screen goes from side to side of it
 
 a draw at one depth w/ every vertex at or past a side of the console's view (not only 1 % past it) is not

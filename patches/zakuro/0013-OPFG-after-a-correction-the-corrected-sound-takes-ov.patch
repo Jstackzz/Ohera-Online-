@@ -1,7 +1,7 @@
 From ed55c04d84d0aa8aeb287a0f1dd2d768baa2db90 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 2 Dec 2026 21:35:36 -0500
-Subject: [PATCH 13/87] OPFG: after a correction the corrected sound takes over
+Subject: [PATCH 13/88] OPFG: after a correction the corrected sound takes over
  without a click; the sound counted and written out
 
 The step between the last sample heard and the corrected fight's sound is

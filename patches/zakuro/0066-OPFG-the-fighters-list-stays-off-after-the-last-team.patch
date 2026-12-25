@@ -1,7 +1,7 @@
 From 9a97ab9ab9a3595f9442e1d42f7df10c1488bd2f Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 10 Dec 2026 03:21:48 -0500
-Subject: [PATCH 66/87] OPFG: the fighters' list stays off after the last
+Subject: [PATCH 66/88] OPFG: the fighters' list stays off after the last
  team's select has closed
 
 after the closing the select's step falls back below 6 for two frames b4 the object goes, and the list flashed up

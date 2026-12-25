@@ -15,6 +15,12 @@ added, press Right on CASUAL, RANKED or TRAINING in the game's main menu to get 
 Training** is training with the fighters, assists and stages of both games. A cross battle is played on every stage
 of the two games, 31 in all; thirteen of Dragon Ball's are taken by Build game from your own Dragon Ball files.
 
+**ARCADE**, a row of the game's main menu, is fight after fight against the CPU: **One Piece Arcade** and **Cross Battle
+Arcade** are eight fights, **One Piece Unlimited** and **Cross Battle Unlimited** go on until you lose and keep your
+best streak. You choose your team once; the CPU's team and the stage are new each fight, and the CPU gets harder as you
+go (its level from the game's easy to its hard, and its team from one fighter to three). After a loss you choose
+REMATCH, NEW CHARACTERS or QUIT. The two cross battle modes need Dragon Ball's files and give the CPU mixed teams.
+
 **This project does not contain, offer or link to any game.** You need your own copy of each game, dumped from a
 3DS you own. The launcher turns your files into a game on your own PC; nothing leaves your PC while it does.
 
@@ -34,7 +40,7 @@ or Dragon Ball Z: Extreme Butoden, or to Nintendo. All names belong to their own
 
 ## What the package holds
 
-The zip `Ohera-Online-0.1.6.zip` unpacks to one folder, **Ohera Online**:
+The zip `Ohera-Online-0.1.7.zip` unpacks to one folder, **Ohera Online**:
 
 | What | Is |
 |---|---|
@@ -44,7 +50,7 @@ The zip `Ohera-Online-0.1.6.zip` unpacks to one folder, **Ohera Online**:
 | `licenses\`, `NOTICE.txt`, `LICENSE` | every licence, and which part is under which |
 
 The package holds nothing of the games. The check that makes it fails if it finds anything of them, and `NOTICE.txt` says
-so again. Check the zip against `Ohera-Online-0.1.6.zip.sha256` (`certutil -hashfile <file> SHA256`).
+so again. Check the zip against `Ohera-Online-0.1.7.zip.sha256` (`certutil -hashfile <file> SHA256`).
 
 ## Install and Build game
 
@@ -64,8 +70,8 @@ opens everything in the save you have. Nothing else in your save changes.
 
 **Coming from an older version:** press **CHECK AND BUILD** once more after the update; the launcher tells you when it
 is needed. From 0.1.4 or older it builds the game's changed code again (about four minutes); from 0.1.5 it only lays the
-pictures of Dragon Ball's stages for the cross battle's stage select (about two minutes). Your save and your settings
-stay.
+pictures of Dragon Ball's stages for the cross battle's stage select (about two minutes). From 0.1.6 nothing is needed:
+update and play. Your save and your settings stay.
 
 If the build stops, the launcher says why (a wrong file, a file cut short, a full disk). Fix that and press the button
 again; it carries on from what it already made.
@@ -103,7 +109,7 @@ differs, set its buttons in the game's CONTROLS; the lever and two buttons are e
   then relayed through the server.
 - Both players must have **the same version** of Ohera Online and the same built game. The launcher compares them before a
   match and says in words which part differs (another version, another mods folder, another save or game file). A player
-  on 0.1.6 and one on 0.1.5 or older do not meet until the older one has updated.
+  on 0.1.7 and one on 0.1.6 or older do not meet until the older one has updated.
 - Matches have only been played between two games on **one PC** so far. A match between two PCs, at home or across the
   Internet, is not tested yet.
 
@@ -117,6 +123,9 @@ differs, set its buttons in the game's CONTROLS; the lever and two buttons are e
 - Dragon Ball has no game of its own here: its fighters, assists and stages come into One Piece's cross battle.
 - Cross Battle Training, the CONTROLS screen and the added cross battle stages have been tried with scripted input only,
   not yet with a controller in hand. On an added stage the music is one of a cross battle's six pieces.
+- ARCADE has been tried with scripted input only. The CPU has the game's own three levels, so it gets harder in steps.
+  Every Arcade fight counts as a VS Battle fight in the game's records, and the game shows its result, stage select and
+  loading screens between two fights.
 - Windows only, 64-bit. No Linux or macOS build.
 - The launcher updates itself: when a newer version is out, it offers it once it is connected. Unzipping the next zip over
   the folder does the same by hand.

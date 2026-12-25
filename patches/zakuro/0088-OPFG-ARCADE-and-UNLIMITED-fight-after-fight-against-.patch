@@ -1,0 +1,1570 @@
+From bffef5ba5024816934bfdb3bffa0bfcf7b4c9900 Mon Sep 17 00:00:00 2001
+From: opfg <opfg@localhost>
+Date: Thu, 24 Dec 2026 17:26:30 -0500
+Subject: [PATCH 88/88] OPFG: ARCADE and UNLIMITED, fight after fight against
+ the CPU
+
+A row of ours in One Piece's main menu, in the player's own game alone (not the
+launcher's), opens a screen with four modes: One Piece or cross battle, Arcade
+(8 fights) or Unlimited. A mode is the game's own VS Battle, driven from
+arcade.rs: one character select (the game's, or the cross select's four tabs),
+then at each stage select the CPU's team (random, legal by the game's Grand
+Power table, of both games in a cross battle), the CPU's level (the game's own
+word for it, 1 to 3, by the table RAMP) and a random stage are written and the
+fight comes. After a win the select the game puts up is closed with the
+player's team under a card of ours; after a loss a menu of ours lies over the
+result: REMATCH, NEW CHARACTERS, QUIT. What was reached is kept in the app's
+own arcade.toml. The level word is 0 whenever no run is on.
+
+A test decides fights by the environment (OPFG_TEST_ARCADE): never in a
+launcher's game, which has no run.
+---
+ crates/zakuro/src/arcade.rs | 1139 +++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs    |  166 ++++-
+ crates/zakuro/src/link.rs   |    5 +
+ crates/zakuro/src/scene.rs  |   32 +
+ crates/zakuro/src/select.rs |   18 +-
+ 5 files changed, 1346 insertions(+), 14 deletions(-)
+ create mode 100644 crates/zakuro/src/arcade.rs
+
+diff --git a/crates/zakuro/src/arcade.rs b/crates/zakuro/src/arcade.rs
+new file mode 100644
+index 0000000..af6a97f
+--- /dev/null
++++ b/crates/zakuro/src/arcade.rs
+@@ -0,0 +1,1139 @@
++//! OPFG: ARCADE and UNLIMITED (the owner, 2026-12-24: "a regular one piece arcade and a cross battle arcade ... just
++//! like a cpu fight into another ... and also have a unlimited mode ... and in both modes the cpu gets harder and
++//! harder but not too hard"; decision 143 of the OPFG repository). a row of ours in One Piece's main menu opens a
++//! screen of ours w/ the four modes; a mode is the game's own VS Battle, driven from here:
++//!
++//! - one character select, the player's (the game's own, or the cross select's four tabs for a cross battle);
++//! - the CPU's team is written into the fight's setup when the stage select comes: ours to choose, at random, legal
++//!   by Grand Power; the CPU's level by the game's own word for it; the stage at random;
++//! - after a win the game puts up its character select: it is closed at once w/ the player's team, under a card of
++//!   ours, and the next fight comes; after a loss a menu of ours lies over the game's result;
++//! - Arcade ends after `FIGHTS` wins, Unlimited never; what was reached is kept in a file of the app's own.
++//!
++//! nothing of the game's library, files or save is changed by it. every address is One Piece 1.1.0's
++//! (docs\engine\MAP.md, MENUS.md and the study in docs\RUNTIME.md, round 32, of the OPFG repository)
++
++use std::collections::VecDeque;
++use std::path::PathBuf;
++
++use egui::{Align2, Painter, Rect};
++use serde::{Deserialize, Serialize};
++use zakuro_core::System;
++use zakuro_core::services::hid::{InputState, PadState};
++
++use crate::font::Font;
++use crate::online::{AfterView, Canvas, GOLD, Pad, RED_DARK, Row, Sound, View, WHITE};
++use crate::scene::Place;
++
++/// the main menu's row, and what stands under the list while the cursor is on it
++pub const ROW: &str = "ARCADE";
++pub const NOTE: &str = "=Fight after fight, harder each time.";
++
++/// how many fights an Arcade is
++pub const FIGHTS: u32 = 8;
++
++/// THE RAMP, one row a fight: the CPU's level (1, 2, 3: the game's own Easy, Normal and Hard, 20, 50 and 80 % of
++/// its strength), how many fighters its team has, and how many assists at most. Arcade plays the first `FIGHTS`
++/// rows; Unlimited goes on to the last row and stays there
++pub const RAMP: [(u8, u8, u8); 9] = [(1, 1, 0), (1, 2, 0), (1, 3, 0), (2, 1, 2), (2, 2, 2), (2, 3, 0), (3, 1, 4), (3, 2, 2), (3, 3, 0)];
++/// of One Piece's 23 fighters, sorted by Grand Power, the cheapest so many are the CPU's to take in each row
++const POOL: [usize; 9] = [8, 10, 12, 14, 16, 18, 20, 23, 23];
++
++/// the ramp's row of a fight, counted from 1
++pub fn step(fight: u32) -> (u8, u8, u8) {
++    RAMP[(fight.max(1) as usize - 1).min(RAMP.len() - 1)]
++}
++
++/// the fight's setup: the first team (the player's) and the second (the CPU's), `TEAM_SIZE` bytes each, w/ two
++/// words before each that the select's commit clears; the crew's index of each team
++const SETUP_TEAM: u32 = 0x0068_25E4;
++const TEAM_SIZE: u32 = 0x174;
++const SETUP_CREW: u32 = 0x0068_2944;
++/// the game's word that overrides the difficulty of its Options when it is not 0: 1, 2, 3 (`0x00242270`; nothing
++/// in the game writes it). ours while a run is on, 0 otherwise
++pub const LEVEL: u32 = 0x0052_13BC;
++/// the character select's object: its step (1 the picking, 2 its end, 6 the closing after the Yes), "done" (1: the
++/// stage select is next, 0: back to the VS menu) and the team being picked
++const CHARSEL: u32 = 0x0052_69C8;
++const CHARSEL_STEP: u32 = 0x248;
++const CHARSEL_DONE: u32 = 0x24E;
++const CHARSEL_TEAM: u32 = 0x25A;
++const STEP_PICKING: u8 = 1;
++const STEP_END: u8 = 2;
++const STEP_CLOSING: u8 = 6;
++/// the fight's rules in the object manager: the phase (3 the round runs, 4 and on it is decided, 8 the match is
++/// over) and who won (0 the first team, 1 the second)
++const OM_PHASE: u32 = 0x5_6DB4;
++const OM_WINNER: u32 = 0x5_6DC8;
++const CHAR_LIFE: u32 = 0x904;
++/// the result screen's object and its state: 3 is its one button, NEXT, which waits for A
++const RESULT_SCREEN: u32 = 0x0052_6A20;
++const RESULT_STATE: u32 = 0x23C;
++const RESULT_NEXT: u8 = 3;
++/// the main menu's cursor (1 to 8; 3 is VS Battle, 8 Records, its last row), and the row A takes
++const MAIN_CURSOR: u32 = 0x0052_6A00;
++const MAIN_VS: u8 = 3;
++const MAIN_LAST: u8 = 8;
++/// the stage select's object: the row of the five on the screen, and how far the list of fifteen is scrolled
++const STAGE_SCREEN: u32 = 0x0052_6A58;
++const STAGE_ROW: u32 = 0x240;
++const STAGES: u16 = 15;
++const STAGE_ROWS: u16 = 5;
++
++/// the game's table of what its members cost (Grand Power): a head of 68 bytes w/ the two counts at 4 and 5, then
++/// a byte for each fighter (from id 500) and each assist (from id 523)
++const COSTS_FILE: &str = "data_n3ds/OP_AllCharRatioList_JP.dat";
++const FIRST_FIGHTER: u16 = 500;
++const FIRST_ASSIST: u16 = 523;
++const FIGHTERS: u16 = 23;
++/// Dragon Ball's fighters and assists as a cross battle's fight has them
++const GUESTS: u16 = 25;
++const GUEST_ASSISTS: std::ops::Range<u16> = 25..155;
++
++/// frames a card of ours stays at least, and at most, once the game is back at its main menu
++const CARD_TAKES: u32 = 60;
++const CARD_STAYS: u32 = 360;
++/// frames the menu after a loss is up b4 it takes a press, and b4 a test's choice is taken
++const MENU_TAKES: u32 = 30;
++const TEST_TAKES: u32 = 150;
++/// a held direction moves again after so many frames, and then every so many
++const REPEAT: (u32, u32) = (24, 6);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Roster {
++    OnePiece,
++    Cross,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Kind {
++    Arcade,
++    Unlimited,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Mode {
++    pub roster: Roster,
++    pub kind: Kind,
++}
++
++/// the four modes, as our screen lists them
++const MODES: [Mode; 4] = [
++    Mode { roster: Roster::OnePiece, kind: Kind::Arcade },
++    Mode { roster: Roster::OnePiece, kind: Kind::Unlimited },
++    Mode { roster: Roster::Cross, kind: Kind::Arcade },
++    Mode { roster: Roster::Cross, kind: Kind::Unlimited },
++];
++
++impl Mode {
++    pub fn name(self) -> &'static str {
++        match (self.roster, self.kind) {
++            (Roster::OnePiece, Kind::Arcade) => "ONE PIECE ARCADE",
++            (Roster::OnePiece, Kind::Unlimited) => "ONE PIECE UNLIMITED",
++            (Roster::Cross, Kind::Arcade) => "CROSS BATTLE ARCADE",
++            (Roster::Cross, Kind::Unlimited) => "CROSS BATTLE UNLIMITED",
++        }
++    }
++
++    pub fn cross(self) -> bool {
++        self.roster == Roster::Cross
++    }
++
++    fn about(self) -> &'static str {
++        match (self.roster, self.kind) {
++            (Roster::OnePiece, Kind::Arcade) => "8 FIGHTS AGAINST ONE PIECE TEAMS",
++            (Roster::OnePiece, Kind::Unlimited) => "ONE PIECE TEAMS, FIGHT AFTER FIGHT, NO END",
++            (Roster::Cross, Kind::Arcade) => "8 FIGHTS AGAINST MIXED TEAMS",
++            (Roster::Cross, Kind::Unlimited) => "MIXED TEAMS, FIGHT AFTER FIGHT, NO END",
++        }
++    }
++}
++
++/// what is kept of one roster's two modes
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Record {
++    /// Unlimited: the most wins in a row
++    pub streak: u32,
++    /// Arcade: the furthest fight won, and whether all of them were
++    pub furthest: u32,
++    pub cleared: bool,
++}
++
++/// the app's own file of them, `arcade.toml` beside its settings
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Records {
++    pub one_piece: Record,
++    pub cross: Record,
++    #[serde(skip)]
++    file: Option<PathBuf>,
++}
++
++impl Records {
++    pub fn load() -> Records {
++        let file = crate::settings::file().map(|settings| settings.with_file_name("arcade.toml"));
++        let read = file.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
++        let mut records: Records = match read.as_deref().map(toml::from_str) {
++            Some(Ok(records)) => records,
++            Some(Err(error)) => {
++                log::warn!(target: "opfg::arcade", "the records' file is not read ({error}): they begin anew");
++                Records::default()
++            }
++            None => Records::default(),
++        };
++        records.file = file;
++        log::info!(target: "opfg::arcade", "the records: {records}");
++        records
++    }
++
++    fn save(&self) {
++        let Some(file) = &self.file else { return };
++        let written = toml::to_string_pretty(self).map_err(|error| error.to_string()).and_then(|text| {
++            if let Some(dir) = file.parent() {
++                let _ = std::fs::create_dir_all(dir);
++            }
++            std::fs::write(file, text).map_err(|error| error.to_string())
++        });
++        match written {
++            Ok(()) => log::info!(target: "opfg::arcade", "the records are written: {self}"),
++            Err(error) => log::warn!(target: "opfg::arcade", "the records are not written to {}: {error}", file.display()),
++        }
++    }
++
++    fn of(&mut self, roster: Roster) -> &mut Record {
++        match roster {
++            Roster::OnePiece => &mut self.one_piece,
++            Roster::Cross => &mut self.cross,
++        }
++    }
++
++    fn read(&self, roster: Roster) -> Record {
++        match roster {
++            Roster::OnePiece => self.one_piece,
++            Roster::Cross => self.cross,
++        }
++    }
++
++    /// a fight was won: `fight` of an Arcade, or the `streak`th in a row of an Unlimited. true: something is new
++    fn won(&mut self, mode: Mode, fight: u32, streak: u32) -> bool {
++        let record = self.of(mode.roster);
++        let was = *record;
++        match mode.kind {
++            Kind::Arcade => {
++                record.furthest = record.furthest.max(fight.min(FIGHTS));
++                record.cleared |= fight >= FIGHTS;
++            }
++            Kind::Unlimited => record.streak = record.streak.max(streak),
++        }
++        let new = *record != was;
++        if new {
++            self.save();
++        }
++        new
++    }
++
++    /// the words of a mode's record on our screen
++    fn words(&self, mode: Mode) -> String {
++        let record = self.read(mode.roster);
++        match mode.kind {
++            Kind::Arcade if record.cleared => "CLEARED".to_owned(),
++            Kind::Arcade if record.furthest > 0 => format!("FIGHT {} OF {FIGHTS}", record.furthest),
++            Kind::Unlimited if record.streak > 0 => format!("BEST {} IN A ROW", record.streak),
++            _ => "NOT PLAYED".to_owned(),
++        }
++    }
++}
++
++impl std::fmt::Display for Records {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let one = |record: Record| format!("Arcade's furthest fight {}{}, Unlimited's best streak {}", record.furthest, if record.cleared { " (cleared)" } else { "" }, record.streak);
++        write!(f, "One Piece: {}; Cross Battle: {}", one(self.one_piece), one(self.cross))
++    }
++}
++
++/// what a press on our screen came to
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Act {
++    Close,
++    Start(Mode),
++}
++
++/// our screen over the main menu: the four modes, each w/ what was reached in it
++#[derive(Default)]
++pub struct Screen {
++    cursor: usize,
++    last: Pad,
++    held: u32,
++    armed: bool,
++    sound: Option<Sound>,
++}
++
++impl Screen {
++    pub fn open(cursor: usize) -> Screen {
++        Screen { cursor: cursor.min(MODES.len() - 1), ..Screen::default() }
++    }
++
++    /// the row of a mode, for the screen that comes back after a run of it
++    pub fn row(mode: Mode) -> usize {
++        MODES.iter().position(|&other| other == mode).unwrap_or(0)
++    }
++
++    /// one frame of the pad: Up and Down, A takes the row, B closes. `cross`: Dragon Ball's files are there, w/o
++    /// them the two cross battle rows can't be taken
++    pub fn press(&mut self, pad: Pad, cross: bool) -> Option<Act> {
++        let last = std::mem::replace(&mut self.last, pad);
++        if !self.armed {
++            // the A that opened the screen is still down
++            self.armed = !pad.any();
++            return None;
++        }
++        let step = i32::from(pad.down) - i32::from(pad.up);
++        self.held = if step != 0 && (pad.up, pad.down) == (last.up, last.down) { self.held + 1 } else { 0 };
++        if step != 0 && (self.held == 0 || self.held >= REPEAT.0 && (self.held - REPEAT.0) % REPEAT.1 == 0) {
++            self.cursor = (self.cursor as i32 + step).rem_euclid(MODES.len() as i32) as usize;
++            self.sound = Some(Sound::Cursor);
++        }
++        if pad.b && !last.b {
++            self.sound = Some(Sound::Back);
++            return Some(Act::Close);
++        }
++        if pad.a && !last.a {
++            let mode = MODES[self.cursor];
++            if mode.cross() && !cross {
++                self.sound = Some(Sound::Refused);
++                return None;
++            }
++            self.sound = Some(Sound::Choose);
++            return Some(Act::Start(mode));
++        }
++        None
++    }
++
++    pub fn take_sound(&mut self) -> Option<Sound> {
++        self.sound.take()
++    }
++
++    pub fn view(&self, records: &Records, cross: bool) -> View {
++        let mode = MODES[self.cursor];
++        let grey = |mode: Mode| mode.cross() && !cross;
++        View {
++            title: ROW.to_owned(),
++            server: "THE CPU GETS HARDER EACH FIGHT".to_owned(),
++            // each mode w/ what was reached in it
++            rows: MODES.iter().map(|&mode| Row { name: mode.name().to_owned(), value: if grey(mode) { String::new() } else { records.words(mode) }, grey: grey(mode) }).collect(),
++            cursor: self.cursor,
++            wide: true,
++            foot: if grey(mode) { "NEEDS DRAGON BALL'S FILES" } else { mode.about() }.to_owned(),
++            keys: "A CHOOSE    B BACK".to_owned(),
++            ..View::default()
++        }
++    }
++}
++
++/// what the player took after a loss
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Choice {
++    Rematch,
++    Select,
++    Quit,
++}
++
++const LOST: [(&str, Choice); 3] = [("REMATCH", Choice::Rematch), ("NEW CHARACTERS", Choice::Select), ("QUIT", Choice::Quit)];
++
++/// the menu after a loss, over the game's result screen
++#[derive(Default)]
++struct Lost {
++    cursor: usize,
++    last: Pad,
++    held: u32,
++    frames: u32,
++    armed: bool,
++    /// a test's choice, taken w/o a press once the menu was seen
++    test: Option<Choice>,
++}
++
++impl Lost {
++    fn press(&mut self, pad: Pad) -> (Option<Choice>, Option<Sound>) {
++        self.frames += 1;
++        if let Some(choice) = self.test {
++            self.cursor = LOST.iter().position(|(_, other)| *other == choice).unwrap_or(0);
++            return (Some(choice).filter(|_| self.frames >= TEST_TAKES), None);
++        }
++        let last = std::mem::replace(&mut self.last, pad);
++        if !self.armed || self.frames <= MENU_TAKES {
++            self.armed |= !pad.any();
++            return (None, None);
++        }
++        let mut sound = None;
++        let step = i32::from(pad.down) - i32::from(pad.up);
++        self.held = if step != 0 && (pad.up, pad.down) == (last.up, last.down) { self.held + 1 } else { 0 };
++        if step != 0 && (self.held == 0 || self.held >= REPEAT.0 && (self.held - REPEAT.0) % REPEAT.1 == 0) {
++            self.cursor = (self.cursor as i32 + step).rem_euclid(LOST.len() as i32) as usize;
++            sound = Some(Sound::Cursor);
++        }
++        if pad.b && !last.b && self.cursor != LOST.len() - 1 {
++            // (B puts the cursor on QUIT w/o taking it)
++            self.cursor = LOST.len() - 1;
++            sound = Some(Sound::Cursor);
++        }
++        if pad.a && !last.a {
++            return (Some(LOST[self.cursor].1), Some(Sound::Choose));
++        }
++        (None, sound)
++    }
++}
++
++/// what the game's table says its members cost
++pub struct Costs {
++    fighters: Vec<u8>,
++    assists: Vec<u8>,
++}
++
++impl Costs {
++    pub fn read(system: &System) -> Option<Costs> {
++        let file = system.title.as_ref().and_then(|title| crate::faces::bytes(title, COSTS_FILE));
++        let costs = file.as_deref().and_then(Costs::parse);
++        match &costs {
++            Some(costs) => log::info!(target: "opfg::arcade", "the game's Grand Power table: {} fighters (the first costs {}), {} assists", costs.fighters.len(), costs.fighters[0], costs.assists.len()),
++            None => log::warn!(target: "opfg::arcade", "no Grand Power table in the game's files ({COSTS_FILE}): the CPU's One Piece teams have no assists"),
++        }
++        costs
++    }
++
++    fn parse(file: &[u8]) -> Option<Costs> {
++        let (fighters, assists) = (usize::from(*file.get(4)?), usize::from(*file.get(5)?));
++        let costs = file.get(68..68 + fighters + assists)?;
++        (fighters >= usize::from(FIGHTERS)).then(|| Costs { fighters: costs[..fighters].to_vec(), assists: costs[fighters..].to_vec() })
++    }
++
++    fn fighter(&self, id: u16) -> u32 {
++        id.checked_sub(FIRST_FIGHTER).and_then(|at| self.fighters.get(usize::from(at))).map_or(0, |&cost| u32::from(cost))
++    }
++
++    fn assist(&self, id: u16) -> Option<u32> {
++        id.checked_sub(FIRST_ASSIST).and_then(|at| self.assists.get(usize::from(at))).map(|&cost| u32::from(cost))
++    }
++}
++
++/// a team as the fight's setup has it: One Piece's fighters from 500 and its assists from 523, Dragon Ball's
++/// fighters 0 to 24 and its assists 25 to 154
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Team {
++    pub fighters: Vec<u16>,
++    pub assists: Vec<u16>,
++}
++
++impl std::fmt::Display for Team {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let names = |ids: &[u16]| ids.iter().map(|&id| crate::faces::name(u32::from(id)).map_or_else(|| id.to_string(), str::to_owned)).collect::<Vec<_>>().join(", ");
++        write!(f, "{}", names(&self.fighters))?;
++        if !self.assists.is_empty() {
++            write!(f, " w/ {}", names(&self.assists))?;
++        }
++        Ok(())
++    }
++}
++
++/// a small generator of our own: the CPU's teams and the stages need no more
++struct Rng(u64);
++
++impl Rng {
++    fn new(seed: u64) -> Rng {
++        Rng(seed | 1)
++    }
++
++    fn next(&mut self) -> u64 {
++        self.0 ^= self.0 << 13;
++        self.0 ^= self.0 >> 7;
++        self.0 ^= self.0 << 17;
++        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16
++    }
++
++    fn below(&mut self, most: usize) -> usize {
++        (self.next() % most.max(1) as u64) as usize
++    }
++
++    fn take(&mut self, from: &mut Vec<u16>) -> Option<u16> {
++        (!from.is_empty()).then(|| from.swap_remove(self.below(from.len())))
++    }
++}
++
++/// the CPU's team of the ramp's row `row`: `fighters` of them and up to `assists` assists. One Piece's fighters
++/// are of the row's pool, the cheapest first; a cross battle's team is of both games, a fighter of each when it
++/// has two. the assists together cost no more than the fighters' Grand Power (the game's own rule; a cross
++/// battle's fighters count 99 each, so there any go). `not`: the fighter who led the last team leads no second time
++fn cpu_team(rng: &mut Rng, cross: bool, row: usize, costs: Option<&Costs>, not: Option<u16>) -> Team {
++    let (_, fighters, assists) = RAMP[row.min(RAMP.len() - 1)];
++    let mut own: Vec<u16> = (FIRST_FIGHTER..FIRST_FIGHTER + FIGHTERS).collect();
++    if let Some(costs) = costs {
++        own.sort_by_key(|&id| costs.fighter(id));
++        own.truncate(POOL[row.min(POOL.len() - 1)]);
++    }
++    let mut guests: Vec<u16> = (0..GUESTS).collect();
++    for pool in [&mut own, &mut guests] {
++        pool.retain(|&id| Some(id) != not);
++    }
++    let mut team = Team { fighters: Vec::new(), assists: Vec::new() };
++    let first = rng.below(2) == 0;
++    for at in 0..usize::from(fighters) {
++        // a cross battle's team: one of each game first, then either
++        let guest = cross && match at {
++            0 => first,
++            1 => !first,
++            _ => rng.below(2) == 0,
++        };
++        if let Some(id) = rng.take(if guest { &mut guests } else { &mut own }) {
++            team.fighters.push(id);
++        }
++    }
++    let most = usize::from(assists).min((3 - team.fighters.len().min(3)) * 2);
++    let mut own: Vec<u16> = costs.map_or_else(Vec::new, |costs| (FIRST_ASSIST..FIRST_ASSIST + costs.assists.len() as u16).filter(|&id| crate::faces::name(u32::from(id)).is_some()).collect());
++    let mut guests: Vec<u16> = if cross { GUEST_ASSISTS.filter(|&id| crate::faces::name(u32::from(id)).is_some()).collect() } else { Vec::new() };
++    let mut left: u32 = team.fighters.iter().map(|&id| if cross { 99 } else { costs.map_or(0, |costs| costs.fighter(id)) }).sum();
++    for _ in 0..most * 8 {
++        if team.assists.len() == most {
++            break;
++        }
++        let guest = cross && rng.below(2) == 0;
++        let Some(id) = rng.take(if guest { &mut guests } else { &mut own }) else { continue };
++        let cost = if guest { 1 } else { costs.and_then(|costs| costs.assist(id)).unwrap_or(u32::MAX) };
++        if cost >= 1 && cost <= left {
++            left -= cost;
++            team.assists.push(id);
++        }
++    }
++    team
++}
++
++/// the second team's place in the setup w/ this team in it, the CPU's: what the game's own second select commits
++/// (docs\engine\MAP.md section 6 and the notes of rounds 3 and 21 of the OPFG repository), w/ a cross battle's
++/// marks on Dragon Ball's fighters
++fn seat_cpu(system: &mut System, team: &Team) {
++    let base = SETUP_TEAM + TEAM_SIZE;
++    let mut block = vec![0u8; TEAM_SIZE as usize];
++    system.memory.read_bytes(base, &mut block);
++    let mut word = |at: usize, value: u32| block[at..at + 4].copy_from_slice(&value.to_le_bytes());
++    // (0: the CPU has it)
++    word(0x00, 0);
++    word(0x04, 0);
++    for at in 0..3 {
++        let id = team.fighters.get(at).copied();
++        word(0x10 + 4 * at, id.map_or(0xFFFF, u32::from));
++        word(0x1C + 4 * at, if id.is_some_and(|id| id < GUESTS) { 7 } else { 0 });
++    }
++    for at in 0..4 {
++        word(0x28 + 4 * at, team.assists.get(at).map_or(0xFFFF, |&id| u32::from(id)));
++    }
++    word(0x48, team.fighters.len() as u32 | (team.assists.len() as u32) << 16);
++    // the five members' records as a commit clears them
++    for record in 0..5 {
++        let at = 0x50 + record * 0x1C;
++        word(at, 0);
++        word(at + 4, 0xFFFF_0000);
++        for rest in 2..7 {
++            word(at + rest * 4, 0xFFFF_FFFF);
++        }
++    }
++    for at in 0..3 {
++        block[0x4C + at] = u8::from(team.fighters.get(at).is_some_and(|&id| id < GUESTS));
++    }
++    // (the second five records, which a commit leaves empty)
++    block[0xDC..0xDC + 0x8C].fill(0);
++    system.memory.write_bytes(base - 8, &[0u8; 4]);
++    system.memory.write_bytes(base, &block);
++    system.memory.write_bytes(SETUP_CREW + 2, &0xFFFFu16.to_le_bytes());
++}
++
++fn byte(system: &mut System, addr: u32) -> u8 {
++    let mut byte = [0u8; 1];
++    system.memory.read_bytes(addr, &mut byte);
++    byte[0]
++}
++
++/// where a run is
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Phase {
++    /// from the main menu thru the VS menu to the character select
++    Enter,
++    /// the player picks
++    Select,
++    /// the select the game put up after a result is closed w/ the player's team
++    Again,
++    /// the stage select: the CPU's team, its level and the stage are written, and A is pressed
++    Stage,
++    /// the VERSUS screen and the fight
++    Fight,
++    /// the game's result screen
++    Result,
++    /// a choice after a loss was taken: the result's NEXT is pressed
++    Next(Choice),
++    /// out: to the main menu. `cleared`: w/ the card of an Arcade won
++    Leave { cleared: bool },
++}
++
++/// a run of a mode: fight after fight
++pub struct Run {
++    pub mode: Mode,
++    /// the game's frame, for the log
++    pub clock: u64,
++    phase: Phase,
++    place: Place,
++    /// frames in this phase and place
++    frames: u32,
++    /// the frames of this phase and place did what they are for (a write that is made once)
++    acted: bool,
++    /// the fight of the ramp being played, from 1, and the wins in a row
++    fight: u32,
++    streak: u32,
++    /// the player's team as the select committed it
++    team: Option<Vec<u8>>,
++    /// the CPU's team of this fight, its level, and the stage (a row of the game's list, or of a cross battle's)
++    cpu: Option<Team>,
++    level: u8,
++    stage: u16,
++    /// how the fight ended: the player won
++    won: Option<bool>,
++    /// frames the round has run
++    fought: u32,
++    lost: Option<Lost>,
++    /// frames a card of ours has been up, and A ended it
++    card: u32,
++    rng: Rng,
++    /// a test's outcomes of the fights to come (w/ the choice after a loss), and its stage (`OPFG_TEST_ARCADE`)
++    test: VecDeque<(bool, Option<Choice>)>,
++    test_choice: Option<Choice>,
++    test_stage: Option<u16>,
++    sound: Option<Sound>,
++}
++
++impl Run {
++    pub fn new(mode: Mode) -> Run {
++        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9E37_79B9, |now| now.as_nanos() as u64);
++        // a test's script of how the fights end (and what is taken after a loss) and of the stage's row,
++        // `win,win,lose,lose=quit,stage=20`: a player's game never has the variable
++        let script = std::env::var("OPFG_TEST_ARCADE").unwrap_or_default();
++        let test: VecDeque<(bool, Option<Choice>)> = script.split(',').filter_map(|word| match word.trim() {
++            "win" => Some((true, None)),
++            "lose" => Some((false, None)),
++            "lose=rematch" => Some((false, Some(Choice::Rematch))),
++            "lose=select" => Some((false, Some(Choice::Select))),
++            "lose=quit" => Some((false, Some(Choice::Quit))),
++            _ => None,
++        }).collect();
++        let test_stage = script.split(',').find_map(|word| word.trim().strip_prefix("stage=")?.parse().ok());
++        // (and `seed=7`: the same teams and stages every time)
++        let seed = script.split(',').find_map(|word| word.trim().strip_prefix("seed=")?.parse().ok()).unwrap_or(seed);
++        if !script.is_empty() {
++            log::warn!(target: "opfg::arcade", "a test decides the next {} fights and the stage {test_stage:?} (OPFG_TEST_ARCADE)", test.len());
++        }
++        log::info!(target: "opfg::arcade", "{} begins", mode.name());
++        Run { mode, clock: 0, phase: Phase::Enter, place: Place::Main, frames: 0, acted: false, fight: 1, streak: 0, team: None, cpu: None, level: 0, stage: 0, won: None, fought: 0, lost: None, card: 0, rng: Rng::new(seed), test, test_choice: None, test_stage, sound: None }
++    }
++
++    /// a cross battle's select, stages and rules are wanted (link.rs, `offline`): from the select on
++    pub fn cross(&self) -> bool {
++        self.mode.cross() && self.phase != Phase::Enter
++    }
++
++    /// the row of a cross battle's list of stages the next fight is on, while the stage select is ours
++    pub fn cross_row(&self) -> Option<u16> {
++        (self.mode.cross() && self.phase == Phase::Stage && self.acted).then_some(self.stage)
++    }
++
++    fn go(&mut self, phase: Phase) {
++        log::info!(target: "opfg::arcade", "frame {}: {:?} -> {phase:?}", self.clock, self.phase);
++        (self.phase, self.frames, self.acted) = (phase, 0, false);
++    }
++
++    /// what stands on our cards: the fight to come
++    fn count(&self) -> String {
++        match self.mode.kind {
++            Kind::Arcade => format!("FIGHT {} OF {FIGHTS}", self.fight.min(FIGHTS)),
++            Kind::Unlimited if self.streak > 0 => format!("FIGHT {}    {} IN A ROW", self.fight, self.streak),
++            Kind::Unlimited => format!("FIGHT {}", self.fight),
++        }
++    }
++
++    /// one frame, after the game's: reads where the game is and writes what the run needs. `cross_stages`: how
++    /// many stages a cross battle's list has for this player. Some: the run is over, and whether our screen
++    /// comes up again (not after the pause menu's way to the main menu or the title)
++    pub fn frame(&mut self, system: &mut System, place: Place, costs: Option<&Costs>, cross_stages: u16, records: &mut Records) -> Option<bool> {
++        if place != self.place {
++            log::info!(target: "opfg::arcade", "frame {}: the game is at {place:?}", self.clock);
++            (self.place, self.frames, self.acted) = (place, 0, false);
++        } else {
++            self.frames += 1;
++        }
++        if matches!(self.phase, Phase::Stage | Phase::Fight) && self.level != 0 && system.memory.peek32(LEVEL) != u32::from(self.level) {
++            system.memory.write_bytes(LEVEL, &u32::from(self.level).to_le_bytes());
++        }
++        match (self.phase, place) {
++            // in: the main menu's cursor goes to VS Battle, A; the VS menu's first row, A (`input`)
++            (Phase::Enter, Place::Main) => {
++                if !self.acted {
++                    self.acted = true;
++                    system.memory.write_bytes(MAIN_CURSOR, &[MAIN_VS]);
++                }
++                if self.frames > 600 {
++                    log::warn!(target: "opfg::arcade", "the game did not leave its main menu: the run is given up");
++                    return Some(true);
++                }
++            }
++            (Phase::Enter, Place::Select) => self.go(Phase::Select),
++            (Phase::Enter, _) => {}
++            // the pause menu's ways out, and Start and B from anywhere else: the run is over
++            (Phase::Leave { cleared }, Place::Main) => {
++                if !cleared || self.card >= CARD_STAYS {
++                    return Some(true);
++                }
++            }
++            (_, Place::Main) => {
++                log::info!(target: "opfg::arcade", "the player left for the main menu: the run is over");
++                return Some(false);
++            }
++            (_, Place::Title) => {
++                log::info!(target: "opfg::arcade", "the player left for the title: the run is over");
++                return Some(false);
++            }
++            // B on the select, and Yes to its question: the game is at its VS menu
++            (Phase::Select | Phase::Again | Phase::Stage, Place::VsMenu) => self.go(Phase::Leave { cleared: false }),
++            (Phase::Select, Place::Select) => {
++                // the Yes to "Go with these members?": the team is committed, and w/ the team byte at 1 b4 the
++                // closing is over the game goes on to the stage select, not round for the CPU's select
++                let charsel = system.memory.peek32(CHARSEL);
++                if charsel != 0 && byte(system, charsel + CHARSEL_STEP) == STEP_CLOSING {
++                    if byte(system, charsel + CHARSEL_TEAM) == 0 {
++                        system.memory.write_bytes(charsel + CHARSEL_TEAM, &[1]);
++                        log::info!(target: "opfg::arcade", "the player's team is taken: the stage select is next, no second select");
++                    }
++                    // (as the select committed it, b4 a cross battle's link seats Dragon Ball's members for the fight)
++                    let mut team = vec![0u8; TEAM_SIZE as usize];
++                    system.memory.read_bytes(SETUP_TEAM, &mut team);
++                    self.team = Some(team);
++                }
++            }
++            (Phase::Select | Phase::Again, Place::Stage) => self.go(Phase::Stage),
++            (Phase::Again, Place::Select) => {
++                let Some(team) = &self.team else {
++                    self.go(Phase::Select);
++                    return None;
++                };
++                let charsel = system.memory.peek32(CHARSEL);
++                if !self.acted && charsel != 0 && byte(system, charsel + CHARSEL_STEP) == STEP_PICKING {
++                    // the writes of the game's own commit, and the select's own end (run in round 21)
++                    self.acted = true;
++                    system.memory.write_bytes(SETUP_TEAM - 8, &[0u8; 8]);
++                    system.memory.write_bytes(SETUP_TEAM, team);
++                    system.memory.write_bytes(SETUP_CREW, &0xFFFFu16.to_le_bytes());
++                    system.memory.write_bytes(charsel + CHARSEL_DONE, &[1]);
++                    system.memory.write_bytes(charsel + CHARSEL_STEP, &[STEP_END]);
++                    log::info!(target: "opfg::arcade", "the select is closed w/ the player's team");
++                } else if self.frames > 900 {
++                    log::warn!(target: "opfg::arcade", "the select did not close: the player picks");
++                    self.go(Phase::Select);
++                }
++            }
++            (Phase::Stage, Place::Stage) => {
++                if !self.acted {
++                    self.acted = true;
++                    let row = self.fight as usize - 1;
++                    (self.level, _, _) = step(self.fight);
++                    // (an Arcade's rematch is against the same team: `again` has kept it)
++                    let not = self.cpu.as_ref().and_then(|team| team.fighters.first().copied());
++                    let cpu = self.cpu.take().filter(|_| self.won == Some(false)).unwrap_or_else(|| cpu_team(&mut self.rng, self.mode.cross(), row, costs, not));
++                    let stages = if self.mode.cross() { cross_stages.max(1) } else { STAGES };
++                    self.stage = self.test_stage.unwrap_or_else(|| self.rng.below(usize::from(stages)) as u16).min(stages - 1);
++                    log::info!(target: "opfg::arcade", "fight {} (the ramp's row {}): the CPU's team is {cpu}, its level {}, the stage {}", self.fight, row.min(RAMP.len() - 1) + 1, self.level, self.stage);
++                    self.cpu = Some(cpu);
++                    (self.won, self.fought) = (None, 0);
++                    system.memory.write_bytes(LEVEL, &u32::from(self.level).to_le_bytes());
++                }
++                // (every frame: a cross battle's link seats the selects' teams when the stage select comes)
++                if let Some(cpu) = &self.cpu {
++                    seat_cpu(system, cpu);
++                }
++                system.memory.write_bytes(SETUP_TEAM, &1u32.to_le_bytes());
++                // the game's own cursor: on the stage's row (the row of the five shown, and how far the list is
++                // scrolled: the stage is their sum, seen). a cross battle's stage is the link's to say, and the
++                // game's cursor stays on its first row
++                let screen = system.memory.peek32(STAGE_SCREEN);
++                if screen != 0 {
++                    let stage = if self.mode.cross() { 0 } else { self.stage };
++                    let scroll = stage.min(STAGES - STAGE_ROWS);
++                    system.memory.write_bytes(screen + STAGE_ROW, &[(stage - scroll) as u8, scroll as u8]);
++                }
++                if self.frames > 1800 {
++                    log::warn!(target: "opfg::arcade", "the stage select did not go on: the run is given up");
++                    self.go(Phase::Leave { cleared: false });
++                }
++            }
++            (Phase::Stage, Place::Versus | Place::Battle) => self.go(Phase::Fight),
++            (Phase::Fight, Place::Versus | Place::Battle) => {
++                let om = system.memory.peek32(crate::hud::OBJMGR);
++                if om == 0 {
++                    return None;
++                }
++                let phase = system.memory.peek32(om + OM_PHASE);
++                if phase == 3 && self.won.is_none() {
++                    self.fought += 1;
++                    // a test's fight is decided two seconds in: the fighters of the side that is to lose have no
++                    // life left (its fighters alone: the team's assists come after them in the fight's list, and
++                    // one that is called w/o life stops the game, seen)
++                    if self.fought == 120 {
++                        if let Some((win, choice)) = self.test.pop_front() {
++                            self.test_choice = choice;
++                            let chars = system.memory.peek32(om + crate::hud::OM_CHARS);
++                            let fighters = (system.memory.peek32(SETUP_TEAM + u32::from(win) * TEAM_SIZE + 0x48) & 0xFFFF).min(3);
++                            for member in 0..fighters {
++                                system.memory.write_bytes(chars + (u32::from(win) * 5 + member) * crate::hud::CHAR_SIZE + CHAR_LIFE, &0u32.to_le_bytes());
++                            }
++                            log::warn!(target: "opfg::arcade", "a test ends this fight: the player {}", if win { "wins" } else { "loses" });
++                        }
++                    }
++                }
++                if (4..=8).contains(&phase) && self.won.is_none() {
++                    let winner = system.memory.peek32(om + OM_WINNER);
++                    self.won = Some(winner == 0);
++                    log::info!(target: "opfg::arcade", "fight {} is over after {} frames: {}", self.fight, self.fought, match winner {
++                        0 => "the player won",
++                        1 => "the CPU won",
++                        _ => "nobody won",
++                    });
++                }
++            }
++            (Phase::Fight, Place::Result) => {
++                match self.won {
++                    Some(true) => {
++                        self.streak += 1;
++                        if records.won(self.mode, self.fight, self.streak) {
++                            log::info!(target: "opfg::arcade", "a new record");
++                        }
++                    }
++                    _ => self.streak = 0,
++                }
++                self.go(Phase::Result);
++            }
++            // the pause menu's character select, in the middle of a fight: the fight is given up, and w/ it an
++            // Unlimited's streak and place; an Arcade's fight is played again
++            (Phase::Fight, Place::Select) => {
++                log::info!(target: "opfg::arcade", "the player left the fight for the character select");
++                self.again(Choice::Select);
++                self.go(Phase::Select);
++            }
++            (Phase::Result, Place::Result) => {
++                // a loss: our menu once the game's result has its button up
++                if self.won != Some(true) && self.lost.is_none() {
++                    let screen = system.memory.peek32(RESULT_SCREEN);
++                    if screen != 0 && byte(system, screen + RESULT_STATE) == RESULT_NEXT {
++                        self.lost = Some(Lost { test: self.test_choice.take(), ..Lost::default() });
++                        log::info!(target: "opfg::arcade", "frame {}: the menu after a loss is up", self.clock);
++                    }
++                }
++            }
++            // a win, and the player went thru the result: the game is at its select
++            (Phase::Result, Place::Select) => {
++                if self.won == Some(true) && self.mode.kind == Kind::Arcade && self.fight >= FIGHTS {
++                    log::info!(target: "opfg::arcade", "{} is cleared", self.mode.name());
++                    self.go(Phase::Leave { cleared: true });
++                } else if self.won == Some(true) {
++                    self.fight += 1;
++                    self.go(Phase::Again);
++                } else {
++                    // (a result left w/o our menu: as NEW CHARACTERS)
++                    self.again(Choice::Select);
++                    self.go(Phase::Select);
++                }
++            }
++            (Phase::Next(choice), Place::Select) => {
++                self.again(choice);
++                self.go(match choice {
++                    Choice::Rematch => Phase::Again,
++                    Choice::Select => Phase::Select,
++                    Choice::Quit => Phase::Leave { cleared: false },
++                });
++            }
++            (Phase::Leave { .. }, Place::Select) => {
++                // the select's own end w/ "done" at 0: the game goes back to its VS menu
++                let charsel = system.memory.peek32(CHARSEL);
++                if !self.acted && charsel != 0 && byte(system, charsel + CHARSEL_STEP) == STEP_PICKING {
++                    self.acted = true;
++                    system.memory.write_bytes(charsel + CHARSEL_DONE, &[0]);
++                    system.memory.write_bytes(charsel + CHARSEL_STEP, &[STEP_END]);
++                }
++            }
++            // the main menu comes up w/ its cursor on its last row, the one over ours
++            (Phase::Leave { .. }, Place::VsMenu) => system.memory.write_bytes(MAIN_CURSOR, &[MAIN_LAST]),
++            _ => {}
++        }
++        if matches!(self.phase, Phase::Leave { cleared: true }) {
++            self.card += 1;
++        }
++        None
++    }
++
++    /// what a fight that is not won leads to. an Arcade's fight is played again: by a rematch against the same
++    /// team, w/ new characters against another. an Unlimited is over, and both begin it anew, at its first fight
++    fn again(&mut self, choice: Choice) {
++        self.lost = None;
++        if choice != Choice::Rematch || self.mode.kind == Kind::Unlimited {
++            self.cpu = None;
++        }
++        if self.mode.kind == Kind::Unlimited {
++            (self.fight, self.streak) = (1, 0);
++        }
++        log::info!(target: "opfg::arcade", "a fight that was not won, then {choice:?}: fight {} is next", self.fight);
++    }
++
++    /// the pad of the frame to come: the player's where the game is the player's, ours where the run goes on by
++    /// itself (a press of four frames, again and again till the game has gone on)
++    pub fn input(&mut self, input: &mut InputState, pad: Pad) {
++        let tap = |on: bool, button: PadState| InputState { buttons: if on { button } else { PadState::empty() }, ..InputState::default() };
++        let beat = |frames: u32, from: u32, every: u32| frames >= from && (frames - from) % every < 4;
++        match (self.phase, self.place) {
++            (Phase::Enter, Place::Main) => *input = tap(beat(self.frames, 2, 16), PadState::A),
++            // (Up first: the VS menu's cursor may stand on its second row, the crew's fight)
++            (Phase::Enter, Place::VsMenu) => *input = if (12..16).contains(&self.frames) { tap(true, PadState::UP) } else { tap(beat(self.frames, 30, 16), PadState::A) },
++            (Phase::Enter, _) => *input = InputState::default(),
++            (Phase::Select | Phase::Fight, _) => {}
++            (Phase::Again, _) => *input = InputState::default(),
++            (Phase::Stage, Place::Stage) => *input = tap(self.acted && beat(self.frames, 40, 20), PadState::A),
++            (Phase::Stage, _) => *input = InputState::default(),
++            (Phase::Result, _) => {
++                if let Some(lost) = &mut self.lost {
++                    let (choice, sound) = lost.press(pad);
++                    self.sound = sound.or(self.sound);
++                    *input = InputState::default();
++                    if let Some(choice) = choice {
++                        log::info!(target: "opfg::arcade", "the menu after a loss: {}", LOST.iter().find(|(_, other)| *other == choice).map_or("?", |(name, _)| name));
++                        self.go(Phase::Next(choice));
++                    }
++                }
++            }
++            (Phase::Next(_), Place::Result) => *input = tap(beat(self.frames, 4, 16), PadState::A),
++            (Phase::Next(_), _) => *input = InputState::default(),
++            (Phase::Leave { .. }, Place::Result) => *input = tap(beat(self.frames, 4, 16), PadState::A),
++            (Phase::Leave { .. }, Place::VsMenu) => *input = tap(beat(self.frames, 20, 16), PadState::B),
++            (Phase::Leave { cleared }, _) => {
++                // A ends the card of an Arcade won, once it was seen
++                if cleared && self.place == Place::Main && self.card >= CARD_TAKES && pad.a {
++                    self.card = CARD_STAYS;
++                }
++                *input = InputState::default();
++            }
++        }
++    }
++
++    pub fn take_sound(&mut self) -> Option<Sound> {
++        self.sound.take()
++    }
++
++    /// the lines of our card, which covers the game where the run goes on by itself
++    pub fn card(&self) -> Option<[String; 2]> {
++        let name = self.mode.name().to_owned();
++        match (self.phase, self.place) {
++            (Phase::Enter, _) => Some([name, String::new()]),
++            (Phase::Again | Phase::Stage, _) => Some([name, self.count()]),
++            (Phase::Next(_), Place::Result) | (Phase::Leave { .. }, Place::Result) => None,
++            (Phase::Next(Choice::Rematch), _) => Some([name, self.count()]),
++            (Phase::Next(_), _) => None,
++            (Phase::Leave { cleared: true }, _) => Some([format!("{name} CLEARED"), format!("ALL {FIGHTS} FIGHTS WON")]),
++            (Phase::Leave { cleared: false }, _) => Some([name, String::new()]),
++            _ => None,
++        }
++    }
++
++    /// the menu after a loss, as the after-match menu online is drawn
++    pub fn lost(&self, records: &Records) -> Option<(AfterView, u32)> {
++        let lost = self.lost.as_ref()?;
++        let record = records.read(self.mode.roster);
++        let (title, score, next) = match self.mode.kind {
++            Kind::Arcade => ("ARCADE", format!("YOU LOST FIGHT {} OF {FIGHTS}", self.fight), "A REMATCH PLAYS THIS FIGHT AGAIN".to_owned()),
++            Kind::Unlimited => ("UNLIMITED", format!("YOU WON {} IN A ROW", self.fight - 1), format!("YOUR BEST: {} IN A ROW", record.streak)),
++        };
++        let view = AfterView {
++            title: title.to_owned(),
++            score,
++            next,
++            rows: LOST.iter().map(|(name, _)| Row { name: (*name).to_owned(), ..Row::default() }).collect(),
++            cursor: lost.cursor,
++            time: if self.mode.cross() { "CROSS BATTLE" } else { "ONE PIECE" }.to_owned(),
++            keys: "A CHOOSE".to_owned(),
++            ..AfterView::default()
++        };
++        Some((view, lost.frames))
++    }
++}
++
++/// draws a card of ours: the whole window dark, and in the middle of the top screen a plate in the menus' look w/
++/// the mode's name and what comes
++pub fn paint_card(painter: &Painter, whole: Rect, top: Rect, lines: &[String; 2], letters: Option<&Font>) {
++    painter.rect_filled(whole, 0.0, egui::Color32::from_rgb(0x10, 0x02, 0x02));
++    let canvas = Canvas::new(painter, top, 1.0, letters);
++    canvas.framed(60.0, 94.0, 280.0, 52.0, RED_DARK, 1.0);
++    let alone = lines[1].is_empty();
++    canvas.text_in(200.0, if alone { 120.0 } else { 111.0 }, Align2::CENTER_CENTER, &lines[0], 14.0, GOLD, 264.0);
++    if !alone {
++        canvas.text_in(200.0, 131.0, Align2::CENTER_CENTER, &lines[1], 11.0, WHITE, 264.0);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn costs() -> Costs {
++        // (fighters of 3 to 9, assists of 1 to 7)
++        Costs { fighters: (0..23).map(|at| 3 + at % 7).collect(), assists: (0..102).map(|at| 1 + at % 7).collect() }
++    }
++
++    #[test]
++    fn the_ramp_climbs_and_stays_at_its_top() {
++        assert_eq!(step(1), (1, 1, 0));
++        assert_eq!(step(FIGHTS), (3, 2, 2), "an Arcade's last fight is one row below the top");
++        assert_eq!(step(9), (3, 3, 0));
++        assert_eq!(step(40), step(9), "an Unlimited stays at the top");
++        // no row asks for more than a team can have, and the level never falls
++        for (row, &(level, fighters, assists)) in RAMP.iter().enumerate() {
++            assert!((1..=3).contains(&level) && (1..=3).contains(&fighters) && usize::from(assists) <= (3 - usize::from(fighters)) * 2, "row {row}");
++            assert!(row == 0 || RAMP[row - 1].0 <= level, "row {row}");
++        }
++    }
++
++    #[test]
++    fn a_one_piece_team_is_one_piece_s_and_legal_by_grand_power() {
++        let costs = costs();
++        let mut rng = Rng::new(7);
++        for round in 0..400 {
++            let row = round % RAMP.len();
++            let team = cpu_team(&mut rng, false, row, Some(&costs), None);
++            let (_, fighters, assists) = RAMP[row];
++            assert_eq!(team.fighters.len(), usize::from(fighters));
++            assert!(team.assists.len() <= usize::from(assists));
++            assert!(team.fighters.iter().all(|id| (500..523).contains(id)) && team.assists.iter().all(|id| (523..625).contains(id)), "{team:?}");
++            let mut all = team.fighters.clone();
++            all.extend(&team.assists);
++            all.sort_unstable();
++            all.dedup();
++            assert_eq!(all.len(), team.fighters.len() + team.assists.len(), "nobody twice: {team:?}");
++            let power: u32 = team.fighters.iter().map(|&id| costs.fighter(id)).sum();
++            let cost: u32 = team.assists.iter().map(|&id| costs.assist(id).unwrap()).sum();
++            assert!(cost <= power, "{team:?}: {cost} over {power}");
++        }
++    }
++
++    #[test]
++    fn the_first_rows_take_the_cheap_fighters() {
++        let costs = costs();
++        let mut rng = Rng::new(3);
++        let dearest = (0..200).map(|_| costs.fighter(cpu_team(&mut rng, false, 0, Some(&costs), None).fighters[0])).max().unwrap();
++        assert!(dearest <= 4, "of 23 fighters of 3 to 9 the cheapest 8 cost 3 or 4, not {dearest}");
++    }
++
++    #[test]
++    fn a_cross_battle_s_team_is_of_both_games() {
++        let costs = costs();
++        let mut rng = Rng::new(11);
++        let (mut guests, mut guest_assists) = (0, 0);
++        for round in 0..300 {
++            let row = round % RAMP.len();
++            let team = cpu_team(&mut rng, true, row, Some(&costs), None);
++            assert_eq!(team.fighters.len(), usize::from(RAMP[row].1));
++            if team.fighters.len() >= 2 {
++                assert!(team.fighters.iter().any(|&id| id < 25) && team.fighters.iter().any(|&id| id >= 500), "a fighter of each game: {team:?}");
++            }
++            assert!(team.assists.iter().all(|&id| crate::faces::name(u32::from(id)).is_some()), "{team:?}");
++            guests += team.fighters.iter().filter(|&&id| id < 25).count();
++            guest_assists += team.assists.iter().filter(|&&id| id < 500).count();
++        }
++        assert!(guests > 100 && guest_assists > 20);
++    }
++
++    #[test]
++    fn the_last_team_s_leader_leads_no_second_time() {
++        let mut rng = Rng::new(5);
++        for _ in 0..200 {
++            assert_ne!(cpu_team(&mut rng, false, 0, None, Some(504)).fighters[0], 504);
++        }
++    }
++
++    #[test]
++    fn w_o_the_table_a_one_piece_team_has_no_assists() {
++        let mut rng = Rng::new(9);
++        let team = cpu_team(&mut rng, false, 6, None, None);
++        assert_eq!((team.fighters.len(), team.assists.len()), (1, 0));
++    }
++
++    #[test]
++    fn the_table_is_read() {
++        let mut file = vec![0u8; 68];
++        (file[4], file[5]) = (23, 102);
++        file.extend((0..125).map(|at| at as u8 % 9 + 1));
++        let costs = Costs::parse(&file).unwrap();
++        assert_eq!((costs.fighter(500), costs.fighter(501), costs.assist(523), costs.assist(700)), (1, 2, Some(6), None));
++        assert!(Costs::parse(&file[..100]).is_none(), "a short file is no table");
++    }
++
++    #[test]
++    fn the_records_keep_the_best() {
++        let mut records = Records::default();
++        let arcade = Mode { roster: Roster::OnePiece, kind: Kind::Arcade };
++        let unlimited = Mode { roster: Roster::Cross, kind: Kind::Unlimited };
++        assert!(records.won(arcade, 3, 3));
++        assert!(!records.won(arcade, 2, 1), "a fight not as far is nothing new");
++        assert!(records.won(unlimited, 5, 4));
++        assert!(!records.won(unlimited, 9, 2));
++        assert_eq!((records.words(arcade), records.words(unlimited)), ("FIGHT 3 OF 8".to_owned(), "BEST 4 IN A ROW".to_owned()));
++        assert_eq!(records.words(Mode { roster: Roster::Cross, kind: Kind::Arcade }), "NOT PLAYED");
++        assert!(records.won(arcade, 8, 8));
++        assert_eq!(records.words(arcade), "CLEARED");
++        // the file's text, and back
++        let text = toml::to_string_pretty(&records).unwrap();
++        assert_eq!(toml::from_str::<Records>(&text).unwrap(), records);
++        assert_eq!(toml::from_str::<Records>("[cross]\nstreak = 2\n").unwrap().cross.streak, 2, "a file w/ less in it is read");
++    }
++
++    const NONE: Pad = Pad { up: false, down: false, left: false, right: false, a: false, b: false };
++
++    #[test]
++    fn our_screen_takes_a_mode_and_no_cross_battle_w_o_its_files() {
++        let mut screen = Screen::open(0);
++        let a = Pad { a: true, ..NONE };
++        let down = Pad { down: true, ..NONE };
++        assert_eq!(screen.press(a, true), None, "the A that opened it is still down");
++        assert_eq!(screen.press(NONE, true), None);
++        assert_eq!(screen.press(a, true), Some(Act::Start(MODES[0])));
++        for _ in 0..2 {
++            screen.press(NONE, false);
++            screen.press(down, false);
++        }
++        screen.press(NONE, false);
++        assert_eq!(screen.press(a, false), None, "a cross battle w/o Dragon Ball's files");
++        assert_eq!(screen.take_sound(), Some(Sound::Refused));
++        let view = screen.view(&Records::default(), false);
++        assert_eq!((view.title.as_str(), view.rows.len(), view.cursor, view.rows[2].grey, view.rows[0].grey), ("ARCADE", 4, 2, true, false));
++        screen.press(NONE, true);
++        assert_eq!(screen.press(a, true), Some(Act::Start(MODES[2])));
++        screen.press(NONE, true);
++        assert_eq!(screen.press(Pad { b: true, ..NONE }, true), Some(Act::Close));
++    }
++
++    #[test]
++    fn the_menu_after_a_loss_takes_a_choice_once_it_was_seen() {
++        let mut lost = Lost::default();
++        let a = Pad { a: true, ..NONE };
++        for _ in 0..MENU_TAKES {
++            assert_eq!(lost.press(a).0, None, "the fight's button is still down");
++        }
++        lost.press(NONE);
++        assert_eq!(lost.press(a).0, Some(Choice::Rematch));
++        lost.press(NONE);
++        lost.press(Pad { down: true, ..NONE });
++        lost.press(NONE);
++        assert_eq!(lost.press(a).0, Some(Choice::Select));
++        lost.press(NONE);
++        lost.press(Pad { b: true, ..NONE });
++        lost.press(NONE);
++        assert_eq!(lost.press(a).0, Some(Choice::Quit), "B puts the cursor on QUIT");
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index d7f1800..57da928 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2,6 +2,7 @@
+ //! plus the loop that drives the emulated console one frame at a time
+ 
+ mod alone;
++mod arcade;
+ mod audio;
+ mod camera;
+ mod cards;
+@@ -231,6 +232,11 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         cross_armed: false,
+         cross_held: false,
+         offline: None,
++        arcade_row: false,
++        arcade_screen: None,
++        arcade: None,
++        arcade_records: None,
++        arcade_costs: None,
+         maximized_before_full_screen: false,
+         resize_after_full_screen: false,
+     };
+@@ -515,6 +521,14 @@ struct App {
+     cross_held: bool,
+     /// OPFG: that training runs: the link's cross select, w/ nobody to talk to (link.rs, `offline`)
+     offline: Option<link::GameLink>,
++    /// OPFG: ARCADE (arcade.rs; decision 143 of the OPFG repository), a row of ours in One Piece's main menu, under
++    /// the game's own and over CONTROLS: the cursor is on it; the screen it opens, w/ the four modes; a run of one
++    /// of them; the app's own file of what was reached; and the game's table of what its members cost, read once
++    arcade_row: bool,
++    arcade_screen: Option<arcade::Screen>,
++    arcade: Option<arcade::Run>,
++    arcade_records: Option<arcade::Records>,
++    arcade_costs: Option<Option<arcade::Costs>>,
+     game: Option<Running>,
+     library: Library,
+     menus: Menus,
+@@ -1004,6 +1018,7 @@ impl App {
+         }
+         self.game = Some(game);
+         self.scene.forget();
++        (self.arcade, self.arcade_screen, self.arcade_row, self.arcade_costs) = (None, None, false, None);
+         // the new game's cameras see what the settings say, and it plays in the room the player's in
+         self.camera = None;
+         self.apply_camera();
+@@ -1302,6 +1317,8 @@ impl App {
+             // (the pause menu: not in an online session, which has no list of ours for it)
+             // Dragon Ball's main menu behind our online menu: no list of its rows
+             Screens::Follow if self.showing == scene::Showing::Listed && self.online.is_some() => zakuro_gpu::ScreenLayout::TopOnly,
++            // ARCADE's screen over the main menu, and its cards over whatever the game shows under them
++            Screens::Follow if self.arcade_screen.is_some() || self.arcade.as_ref().is_some_and(|run| run.card().is_some()) => zakuro_gpu::ScreenLayout::TopOnly,
+             Screens::Follow if self.showing.listed() && !(self.showing == (scene::Showing::Fight { paused: true }) && self.in_session()) => zakuro_gpu::ScreenLayout::TopBeside,
+             layout => layout.screens(),
+         }
+@@ -1472,13 +1489,14 @@ impl App {
+                 }
+                 stages.map(|stages| select::List::Stages(cross.map_or(stages, |(count, cursor)| stages.cross(count as usize, cursor as usize))))
+             }
+-            (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() => {
++            (Some(game), scene::Showing::Listed) if self.layout == Screens::Follow && self.online.is_none() && self.arcade_screen.is_none() => {
+                 let stages = self.names.as_ref().map_or(0, |names| (1..=60).take_while(|at| names.labelled(&format!("Stage_Name{at:02}")).is_some()).count());
+                 let rows = select::Rows::read(self.scene.class(), stages, &mut |addr| game.system.memory.peek32(addr));
+                 // (TRAINING's two items, where this game has no launcher over it)
+                 let two = self.link.is_none() && self.scene.class() == select::OP_MAIN;
+                 let ninth = self.scene.class() == select::OP_MAIN;
+                 rows.map(|rows| if two { rows.training_item(self.cross_training, self.cross_files != Some(false)) } else { rows })
++                    .map(|rows| if two { rows.arcade_item(self.arcade_row) } else { rows })
+                     .map(|rows| if ninth { rows.controls_item(self.controls_row) } else { rows })
+                     .map(select::List::Rows)
+             }
+@@ -1589,7 +1607,8 @@ impl App {
+         }
+         self.online_menu.tick(self.link.as_ref().and_then(|link| link.ui()));
+         self.follow_training(menu);
+-        if up || self.link.as_ref().is_some_and(|link| link.online_select() || link.connecting().is_some() || link.after().is_some()) {
++        self.follow_arcade();
++        if up || self.arcade_screen.is_some() || self.arcade.is_some() || self.link.as_ref().is_some_and(|link| link.online_select() || link.connecting().is_some() || link.after().is_some()) {
+             self.ask_letters();
+         }
+     }
+@@ -1625,6 +1644,48 @@ impl App {
+         }
+     }
+ 
++    /// OPFG: ARCADE (arcade.rs): a run's frame, after the game's. a cross battle's run has the link's cross select,
++    /// stages and rules from its character select on, as cross battle training has them (`follow_training`, which
++    /// drops them when the game is back at a menu). only in the player's own game of One Piece: the launcher's game
++    /// (a search, a lobby, a match) has no ARCADE row, so neither runs while the other does. the game's word for
++    /// the CPU's level is ours alone and is 0 whenever no run is on
++    fn follow_arcade(&mut self) {
++        let Some(game) = &mut self.game else { return };
++        if self.link.is_some() || !self.scene.known() {
++            (self.arcade, self.arcade_screen, self.arcade_row) = (None, None, false);
++            return;
++        }
++        let Some(run) = &mut self.arcade else {
++            if game.system.memory.peek32(arcade::LEVEL) != 0 {
++                game.system.memory.write_bytes(arcade::LEVEL, &0u32.to_le_bytes());
++                log::info!(target: "opfg::arcade", "the CPU's level is the game's own again");
++            }
++            return;
++        };
++        let place = scene::place(&mut game.system);
++        run.clock = game.frame;
++        if run.cross() && self.offline.is_none() && place == scene::Place::Select {
++            log::info!(target: "opfg::arcade", "a cross battle's select, stages and rules are on");
++            let mut offline = link::GameLink::offline();
++            offline.offline_frame(&mut game.system);
++            self.offline = Some(offline);
++        }
++        if let (Some(row), Some(offline)) = (run.cross_row(), &mut self.offline) {
++            offline.cross_row(row);
++        }
++        let stages = self.offline.as_ref().and_then(|offline| offline.cross_stages()).unwrap_or(0);
++        let costs = self.arcade_costs.get_or_insert_with(|| arcade::Costs::read(&game.system));
++        let records = self.arcade_records.get_or_insert_with(arcade::Records::load);
++        if let Some(back) = run.frame(&mut game.system, place, costs.as_ref(), stages, records) {
++            let mode = run.mode;
++            self.arcade = None;
++            game.system.memory.write_bytes(arcade::LEVEL, &0u32.to_le_bytes());
++            log::info!(target: "opfg::arcade", "{} is over: the game's word for the CPU's level reads {}{}", mode.name(), game.system.memory.peek32(arcade::LEVEL), if back { ", our screen is up" } else { "" });
++            // (after the pause menu's way to the main menu the cursor is the game's, on VS Battle)
++            (self.arcade_screen, self.arcade_row, self.controls_row) = (back.then(|| arcade::Screen::open(arcade::Screen::row(mode))), back, false);
++        }
++    }
++
+     /// OPFG: the letters of our screens, once: the game's own where its font is in its files
+     fn ask_letters(&mut self) {
+         if self.letters_asked || self.game.is_none() {
+@@ -2315,6 +2376,21 @@ impl App {
+                 self.controls_said.clear();
+                 log::info!(target: "opfg::controls", "our controls screen is closed: B");
+             }
++        } else if let Some(screen) = &mut self.arcade_screen {
++            // OPFG: our ARCADE screen has the pad and the game a still one
++            input = zakuro_core::services::hid::InputState::default();
++            let act = screen.press(pad, self.cross_files != Some(false));
++            sound = screen.take_sound();
++            match act {
++                Some(arcade::Act::Close) => {
++                    (self.arcade_screen, self.online_held) = (None, true);
++                    log::info!(target: "opfg::arcade", "our arcade screen is closed: B");
++                }
++                Some(arcade::Act::Start(mode)) => {
++                    (self.arcade_screen, self.arcade) = (None, Some(arcade::Run::new(mode)));
++                }
++                None => {}
++            }
+         } else if let Some(frames) = self.online {
+             input = zakuro_core::services::hid::InputState::default();
+             // the menu takes the pad once it is drawn
+@@ -2371,11 +2447,13 @@ impl App {
+                 }
+             }
+         }
+-        // OPFG: CONTROLS, our row of One Piece's main menu under its last one (the game's cursor stops at both ends,
+-        // seen): Down from the last row comes to it and the game does not get that Down, Up leaves it for the last
+-        // row again, A opens the screen, B is the game's as on any row
++        // OPFG: ARCADE and CONTROLS, our rows of One Piece's main menu under its last one (the game's cursor stops
++        // at both ends, seen): Down from the last row comes to the first of them and the game does not get that
++        // Down, Up from it leaves for the last row again, A opens the row's screen, B is the game's as on any row.
++        // ARCADE is a row of the player's own game alone, as TRAINING's second item
+         let menu = self.scene.class() == select::OP_MAIN && self.scene.main_menu(self.showing);
+-        let main = menu && self.controls.is_none() && self.offline.is_none() && self.online.is_none() && !self.online_held;
++        let main = menu && self.controls.is_none() && self.offline.is_none() && self.online.is_none() && !self.online_held && self.arcade_screen.is_none() && self.arcade.is_none();
++        let arcade = self.link.is_none();
+         match select::main_row(&mut |addr| game.system.memory.peek32(addr)).filter(|_| main) {
+             Some((row, last)) => {
+                 use zakuro_core::services::hid::PadState;
+@@ -2387,12 +2465,21 @@ impl App {
+                     input.buttons.remove(PadState::UP | PadState::DOWN);
+                     input.circle_y = 0.0;
+                 }
+-                if self.controls_row {
++                if self.controls_row || self.arcade_row {
+                     let mut still = zakuro_core::services::hid::InputState::default();
+                     still.buttons = input.buttons & PadState::B;
+                     if up && !moved {
+-                        (self.controls_row, self.controls_strip) = (false, true);
++                        // from CONTROLS to ARCADE, from the first of ours to the game's last
++                        (self.arcade_row, self.controls_row, self.controls_strip) = (self.controls_row && arcade, false, true);
++                        sound = Some(online::Sound::Cursor);
++                    } else if down && !moved && self.arcade_row {
++                        (self.arcade_row, self.controls_row) = (false, true);
+                         sound = Some(online::Sound::Cursor);
++                    } else if pad.a && !pressed && self.arcade_row {
++                        self.cross_files.get_or_insert_with(|| link::cross_files(&game.system));
++                        self.arcade_screen = Some(arcade::Screen::open(0));
++                        sound = Some(online::Sound::Choose);
++                        log::info!(target: "opfg::arcade", "our arcade screen is open");
+                     } else if pad.a && !pressed {
+                         self.controls = Some(controls::Screen::open());
+                         sound = Some(online::Sound::Choose);
+@@ -2403,13 +2490,13 @@ impl App {
+                     input.buttons.remove(PadState::UP | PadState::DOWN);
+                     input.circle_y = 0.0;
+                     if !moved {
+-                        (self.controls_row, self.controls_strip) = (true, true);
++                        (self.arcade_row, self.controls_row, self.controls_strip) = (arcade, !arcade, true);
+                         sound = Some(online::Sound::Cursor);
+                     }
+                 }
+             }
+             // (the row is still ours when its screen closes; away from the main menu it is not)
+-            None => (self.controls_row, self.controls_was) = (self.controls_row && menu, (pad.up || pad.down, pad.a)),
++            None => (self.controls_row, self.arcade_row, self.controls_was) = (self.controls_row && menu, self.arcade_row && (menu || self.arcade.is_some()), (pad.up || pad.down, pad.a)),
+         }
+         // OPFG: cross battle training: its select's and stage select's buttons; and on the main menu's TRAINING Left
+         // and Right switch between the two items, as the rosters of a search in our online menu. the grey item
+@@ -2431,6 +2518,13 @@ impl App {
+                 sound = Some(online::Sound::Refused);
+             }
+         }
++        // OPFG: a run of ARCADE: the pad is the player's where the game is, and ours where the run goes on by
++        // itself (the menus on the way in and out, the select the game puts up after a result, the stage select)
++        // and on its menu after a loss
++        if let Some(run) = &mut self.arcade {
++            run.input(&mut input, pad);
++            sound = run.take_sound().or(sound);
++        }
+         // the library plays it in the frame that runs now (a library w/o that override leaves the byte alone)
+         if let Some(sound) = sound.filter(|_| self.scene.known()) {
+             game.system.memory.write_bytes(online::SOUND, &[sound as u8]);
+@@ -2751,6 +2845,24 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (screen.view(&self.settings), top))
+         });
++        // OPFG: ARCADE's screen and its menu after a loss, over the top screen as the online menu and the
++        // after-match menu are; and its card, over the whole window
++        let arcade_screen = self.arcade_screen.as_ref().filter(|_| self.game.is_some()).zip(self.window.as_ref()).and_then(|(screen, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            let records = self.arcade_records.clone().unwrap_or_default();
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (screen.view(&records, self.cross_files != Some(false)), top))
++        });
++        let arcade_lost = self.arcade.as_ref().filter(|_| self.game.is_some()).and_then(|run| run.lost(&self.arcade_records.clone().unwrap_or_default())).zip(self.window.as_ref()).and_then(|((view, frames), window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            top.filter(|_| self.orientation == Orientation::North).map(|top| (view, top, (frames as f32 / online::COMES_IN as f32).min(1.0)))
++        });
++        let arcade_card = self.arcade.as_ref().filter(|_| self.game.is_some()).and_then(|run| run.card()).zip(self.window.as_ref()).map(|(lines, window)| {
++            let size = window.inner_size();
++            let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
++            (lines, top.filter(|_| self.orientation == Orientation::North))
++        });
+         // OPFG: the cover over a game that a script of the link prepares: one line, in the middle of the top screen
+         let cover = self.link.as_ref().filter(|_| self.game.is_some()).and_then(|link| link.covered()).zip(self.window.as_ref()).map(|(line, window)| {
+             let size = window.inner_size();
+@@ -2773,9 +2885,9 @@ impl App {
+             let (top, _) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_width(), self.active.integer_scale);
+             top.filter(|_| self.orientation == Orientation::North).map(|top| (id, top))
+         });
+-        let (hud, online, online_select, after, listed, asked, poster) = match cover {
+-            Some(_) => (None, None, None, None, None, None, None),
+-            None => (hud, online, online_select, after, listed, asked, poster),
++        let (hud, online, online_select, after, listed, asked, poster) = match (&cover, &arcade_card) {
++            (None, None) => (hud, online, online_select, after, listed, asked, poster),
++            _ => (None, None, None, None, None, None, None),
+         };
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+@@ -2902,6 +3014,34 @@ impl App {
+                         }
+                         controls::paint(&painter, top, view, letters.as_ref());
+                     }
++                    if let Some((view, top)) = &arcade_screen {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        online::paint(&painter, top, view, 1.0, letters.as_ref());
++                    }
++                    if let Some((view, top, shown)) = &arcade_lost {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let top = egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        online::paint_after(&painter, top, view, *shown, letters.as_ref());
++                    }
++                    if let Some((lines, top)) = &arcade_card {
++                        let points = ui.ctx().pixels_per_point();
++                        let painter = ui.ctx().layer_painter(egui::LayerId::background());
++                        let whole = ui.ctx().viewport_rect();
++                        let top = top.as_ref().map_or(whole, |top| egui::Rect::from_min_size(egui::pos2(top.x / points, top.y / points), egui::vec2(top.width / points, top.height / points)));
++                        if let Some(font) = letters {
++                            font.texture(ui.ctx());
++                        }
++                        arcade::paint_card(&painter, whole, top, lines, letters.as_ref());
++                    }
+                     if let Some((line, top, dots)) = &cover {
+                         let points = ui.ctx().pixels_per_point();
+                         let painter = ui.ctx().layer_painter(egui::LayerId::background());
+diff --git a/crates/zakuro/src/link.rs b/crates/zakuro/src/link.rs
+index 3c8c0ac..039b394 100644
+--- a/crates/zakuro/src/link.rs
++++ b/crates/zakuro/src/link.rs
+@@ -1199,6 +1199,11 @@ impl GameLink {
+         }
+     }
+ 
++    /// ARCADE's stage of a cross battle (arcade.rs): our cursor is put on that row of the list
++    pub fn cross_row(&mut self, row: u16) {
++        self.cross_row = row;
++    }
++
+     /// that, and the row our cursor is on
+     pub fn cross_stage(&self) -> Option<(u16, u16)> {
+         self.cross_stages().map(|stages| (stages, self.cross_row.min(stages - 1)))
+diff --git a/crates/zakuro/src/scene.rs b/crates/zakuro/src/scene.rs
+index 99af3e6..de98cff 100644
+--- a/crates/zakuro/src/scene.rs
++++ b/crates/zakuro/src/scene.rs
+@@ -325,6 +325,38 @@ pub fn training(system: &mut System) -> Training {
+     }
+ }
+ 
++/// where One Piece is, by its scene: for ARCADE (arcade.rs), which drives the game's own VS Battle
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Place {
++    Main,
++    VsMenu,
++    Select,
++    Stage,
++    Versus,
++    Battle,
++    Result,
++    /// the logos, the opening film and the title
++    Title,
++    /// between two scenes, or a scene that is none of these
++    Other,
++}
++
++/// for a caller that knows the game is One Piece
++pub fn place(system: &mut System) -> Place {
++    let mut read = |addr: u32| system.memory.peek32(addr);
++    match scene(&mut read, APP).map(&mut read) {
++        Some(MAIN_MENU) => Place::Main,
++        Some(VS_MENU) => Place::VsMenu,
++        Some(CHARACTER_SELECT) => Place::Select,
++        Some(STAGE_SELECT) => Place::Stage,
++        Some(VERSUS) => Place::Versus,
++        Some(BATTLE) => Place::Battle,
++        Some(RESULT) => Place::Result,
++        Some(BOOT) => Place::Title,
++        _ => Place::Other,
++    }
++}
++
+ /// the scene's task: the last one of the scenes' priority in the game's task list, the newer of two
+ fn scene(read: &mut impl FnMut(u32) -> u32, app: u32) -> Option<u32> {
+     let app = read(app);
+diff --git a/crates/zakuro/src/select.rs b/crates/zakuro/src/select.rs
+index eb1d547..65d4a3d 100644
+--- a/crates/zakuro/src/select.rs
++++ b/crates/zakuro/src/select.rs
+@@ -432,7 +432,17 @@ impl Rows {
+         self
+     }
+ 
+-    /// One Piece's main menu w/ a ninth row, ours: CONTROLS (controls.rs). `on`: the cursor is on it
++    /// One Piece's main menu w/ a row of ours under its own: ARCADE (arcade.rs). `on`: the cursor is on it
++    pub fn arcade_item(mut self, on: bool) -> Rows {
++        self.rows.push(Line { ours: crate::arcade::ROW, ..Line::default() });
++        self.count += 1;
++        if on {
++            (self.cursor, self.keys, self.note) = (self.count - 1, "A CHOOSE    B BACK", crate::arcade::NOTE.to_owned());
++        }
++        self
++    }
++
++    /// One Piece's main menu w/ its last row, ours: CONTROLS (controls.rs). `on`: the cursor is on it
+     pub fn controls_item(mut self, on: bool) -> Rows {
+         self.rows.push(Line { ours: crate::controls::ROW, ..Line::default() });
+         self.count += 1;
+@@ -1455,6 +1465,12 @@ mod tests {
+         let on = Rows::read(OP_MAIN, 15, &mut read).unwrap().controls_item(true);
+         assert_eq!((on.cursor, on.note.as_str(), on.keys), (8, crate::controls::NOTE, "A CHOOSE    B BACK"));
+         assert_eq!(List::Rows(on).to_string(), "MAIN MENU, 9 rows, the cursor on row 8 (CONTROLS)");
++        // the player's own game: ARCADE between the game's last row and CONTROLS
++        let ten = Rows::read(OP_MAIN, 15, &mut read).unwrap().arcade_item(true).controls_item(false);
++        assert_eq!((ten.count, ten.rows.len(), ten.cursor, ten.rows[8].ours, ten.rows[9].ours, ten.note.as_str()), (10, 10, 8, "ARCADE", "CONTROLS", crate::arcade::NOTE));
++        let ten = Rows::read(OP_MAIN, 15, &mut read).unwrap().arcade_item(false).controls_item(true);
++        assert_eq!((ten.cursor, ten.note.as_str()), (9, crate::controls::NOTE));
++        assert_eq!(List::Rows(Rows::read(OP_MAIN, 15, &mut read).unwrap().arcade_item(true).controls_item(false)).to_string(), "MAIN MENU, 10 rows, the cursor on row 8 (ARCADE)");
+     }
+ 
+     #[test]
+-- 
+2.55.0.windows.2
+

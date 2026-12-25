@@ -1,7 +1,7 @@
 From 5d841fe0e231ffefabb0ad8ea3acd675c2a09ad6 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 07:37:28 -0500
-Subject: [PATCH 22/87] OPFG: the fight HUD shows the members' faces from the
+Subject: [PATCH 22/88] OPFG: the fight HUD shows the members' faces from the
  player's own game, and the triggers' marks
 
 A fighter's plate shows the face of the game's own life bar, an assist's square the head of its card: the

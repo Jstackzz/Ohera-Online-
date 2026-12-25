@@ -1,7 +1,7 @@
 From 69666e57c6d7fdf5510d2e4b32268e5d34a7c09a Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 06:10:49 -0500
-Subject: [PATCH 50/87] OPFG: Dragon Ball's menus as lists of ours
+Subject: [PATCH 50/88] OPFG: Dragon Ball's menus as lists of ours
 
 The main menu, the versus menu, the character select and the stage select
 of Dragon Ball are a new Showing::Listed: their rows are read out of the

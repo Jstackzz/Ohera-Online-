@@ -1,7 +1,7 @@
 From 218adae8f1b7d6f4bb7ec7a6e3bbe763d6d7a4ea Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 00:07:22 -0500
-Subject: [PATCH 38/87] OPFG: a fight played from a feed of both players' words
+Subject: [PATCH 38/88] OPFG: a fight played from a feed of both players' words
  (watching, replays); the greeting says what differs
 
 A session's log is a feed: its f, m, w, h lines and a new e line at the end

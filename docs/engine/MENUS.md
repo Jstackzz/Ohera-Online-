@@ -197,6 +197,34 @@ row. Two ways, in order of preference:
 
 Not run (R). The lock byte must also be honoured by the app (do not move onto 2 while `menu + 0x261`).
 
+### ARCADE, a row of ours, and what it drives (round 33; C = seen in a run)
+
+The app's list of the main menu has two rows of ours under the game's eight: **ARCADE** (only in the player's
+own game, not the launcher's) and **CONTROLS**. The game's cursor stays on row 8 while ours is on one of them:
+Down from 8 is kept from the game, Up from the first of ours gives the cursor back (C). Ten rows keep the size
+the rows had with nine (C, picture `work\opfg-runtime\seen\round33\main-menu-ten-rows.png`).
+
+ARCADE's four modes are the game's own VS Battle, driven by the app (`arcade.rs` in Zakuro patch `0088`). What
+that needed of the menus, all C:
+
+| Step | What the app does | What the game does |
+|---|---|---|
+| Into VS Battle | writes the cursor byte `0x00526A00` = 3 between frames, presses A | A takes the row the byte holds (the top picture stays on the old row: covered by our card); the VS menu comes |
+| The VS menu (class `0x00502AE4`) | Up, then A | "VS CPU: Normal" starts the character select |
+| One select | in the select's closing after the Yes (step `+0x248` = 6) writes the team byte `+0x25A` = 1; keeps the first team's block `0x006825E4` (0x174 bytes) | goes on to the stage select, no select for the CPU |
+| The stage select (`*0x00526A58`) | writes the row `+0x240` and the scroll `+0x241` (the stage is their sum, 0 to 14), the second team's block and the level word `0x005213BC`; presses A | the stage of the written row is loaded (C: the setup's stage word follows the two bytes) |
+| The VERSUS screen | nothing | stands about 16 s unless A is pressed |
+| After the fight | reads the winner (`om + 0x56DC8`) | the result screen (class `0x00503424`, object `*0x00526A20`): its pages take A or go on after 240 frames; its state `+0x23C` = 3 is the NEXT button, which only A presses; then the character select |
+| The next fight | at the select's step 1: the kept team block, `+0x24E` = 1, the step = 2 | the select ends as after a commit: the stage select |
+| Out | at the select's step 1: `+0x24E` = 0, the step = 2; then B on the VS menu, with the cursor byte = 8 written while the VS menu is up | the VS menu, then the main menu with its cursor on row 8 (C: the Records panel shows) |
+
+**The pause menu of a VS fight** (C, picture `pause-menu-character-select-then-main-menu.png`): Character Select,
+Title Screen, Main Menu, Resume, the cursor on Resume. Each of the first three asks "Your progress will not be
+saved. …?" with OK and CANCEL, the cursor on CANCEL. Character Select leads to the select (step 0, empty),
+Main Menu to the main menu with the cursor on VS Battle, Title Screen to the title.
+
+**B on VS Battle's select** with nobody picked leads straight to the VS menu, no question (C).
+
 ## 3. The character select: the facts for a design
 
 **Bottom layout** `battle_charselect_under`, 320 × 240 (origin in the middle, y up):

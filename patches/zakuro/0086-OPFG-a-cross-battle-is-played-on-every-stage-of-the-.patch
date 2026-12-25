@@ -1,7 +1,7 @@
 From 147f8418d4938cffe19a1b09b5aec6d5580a2985 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 22 Dec 2026 04:01:00 -0500
-Subject: [PATCH 86/87] OPFG: a cross battle is played on every stage of the
+Subject: [PATCH 86/88] OPFG: a cross battle is played on every stage of the
  two games
 
 The game's list of a cross battle's stages has six, and its table of

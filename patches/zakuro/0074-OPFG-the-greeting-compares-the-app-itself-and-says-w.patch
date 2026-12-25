@@ -1,7 +1,7 @@
 From 7ade651e2f68df82908aee606cb78170d2404a06 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 15 Dec 2026 04:36:41 -0500
-Subject: [PATCH 74/87] OPFG: the greeting compares the app itself, and says
+Subject: [PATCH 74/88] OPFG: the greeting compares the app itself, and says
  which version is wanted
 
 The build id is the library's alone. The app's own bytes are one more name of the session's

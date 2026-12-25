@@ -1,7 +1,7 @@
 From c79c07b64d500512a022fd0bf817633bd5369bf8 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Tue, 15 Dec 2026 04:36:41 -0500
-Subject: [PATCH 73/87] OPFG: the result screen has the player's own first
+Subject: [PATCH 73/88] OPFG: the result screen has the player's own first
  fighter, a guest's card for one of the other game
 
 The game's poster is the save's captain, Luffy for everybody online. The library sets it to the

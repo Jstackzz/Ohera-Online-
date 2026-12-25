@@ -1,7 +1,7 @@
 From e73ee6bf6f64e12596c55fea52194a7b8136489b Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 23:43:15 -0500
-Subject: [PATCH 29/87] OPFG: the online menu's letters are the game's own,
+Subject: [PATCH 29/88] OPFG: the online menu's letters are the game's own,
  read from its layout font
 
 font.rs reads data_n3ds/layout/LayoutFont.bffnt of the player's game when the menu

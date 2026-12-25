@@ -1,7 +1,7 @@
 From 94862a189952c88055aa610dee0b9097f4411c63 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Thu, 3 Dec 2026 23:54:19 -0500
-Subject: [PATCH 30/87] OPFG: the online menu: two lines that did not fit in
+Subject: [PATCH 30/88] OPFG: the online menu: two lines that did not fit in
  the game's letters
 
 the note on LOBBIES is shorter, and the line that calls for a pick has no dots

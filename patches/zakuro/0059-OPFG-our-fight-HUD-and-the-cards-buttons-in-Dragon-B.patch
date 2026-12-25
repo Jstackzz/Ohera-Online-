@@ -1,7 +1,7 @@
 From 4ea1c88544b82038d23e778b7f8974248d5a3aa8 Mon Sep 17 00:00:00 2001
 From: opfg <opfg@localhost>
 Date: Wed, 9 Dec 2026 18:22:00 -0500
-Subject: [PATCH 59/87] OPFG: our fight HUD and the cards' buttons in Dragon
+Subject: [PATCH 59/88] OPFG: our fight HUD and the cards' buttons in Dragon
  Ball's fight
 
 Dragon Ball's fight is One Piece's in another place (docs\engine\DBZ.md in the
